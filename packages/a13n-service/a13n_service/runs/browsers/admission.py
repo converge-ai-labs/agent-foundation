@@ -1,8 +1,10 @@
 """Browser admission and leased page/inventory serialization."""
 
+import asyncio
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
+import anyio
 from a13n_harness import RunConfiguration
 from a13n_harness.capabilities.browser import BrowserError, BrowserHumanControl, BrowserRuntimeChanged
 from a13n_harness.tool_execution import current_execution
@@ -57,84 +59,93 @@ async def admit(
     expected_generation: int | None = None,
 ) -> Permit:
     permit: Permit | None = None
-    async with transaction(runtime.storage) as session:
-        run, row, current = await checked(session, runtime, lease, binding)
-        if row.control != "automation":
-            if not register_blocked:
-                raise BrowserHumanControl(GUIDANCE)
-            await register(session, row, run)
-        else:
-            if expected_generation is not None and expected_generation != row.generation:
-                raise BrowserRuntimeChanged("Browser runtime changed.")
-            if row.status == "stopping":
-                raise BrowserError("The browser is stopping. No call was dispatched.")
-            selection = await session.get(BrowserSelectionRow, (row.id, lease.thread_id))
-            selected_id = (
-                selection.target_id if selection is not None and selection.generation == row.generation else None
-            )
-            if not inventory and selected_id is None:
-                raise BrowserError("No selected page. List tabs, then explicitly select or open a tab.")
-            target_id = None if inventory or browser_wide else selected_id
-            pending = (
-                select(BrowserOperationRow.id)
-                .join(RunRow, RunRow.id == BrowserOperationRow.run_id)
-                .join(AttemptRow, AttemptRow.id == BrowserOperationRow.attempt_id)
-                .outerjoin(ToolExecutionRow, ToolExecutionRow.id == BrowserOperationRow.execution_id)
-                .where(
-                    BrowserOperationRow.browser_id == row.id,
-                    BrowserOperationRow.settled_at.is_(None),
-                    BrowserOperationRow.generation == row.generation,
-                    or_(
-                        and_(
-                            BrowserOperationRow.execution_id.is_(None),
-                            RunRow.current_attempt_id == AttemptRow.id,
-                            RunRow.status == "running",
-                            AttemptRow.status.in_(("leased", "running")),
-                            AttemptRow.lease_expires_at > current,
-                        ),
-                        and_(
-                            ToolExecutionRow.completed_at.is_(None),
-                            ToolExecutionRow.lease_expires_at > current,
-                        ),
-                    ),
+    try:
+        async with transaction(runtime.storage) as session:
+            run, row, current = await checked(session, runtime, lease, binding)
+            if row.control != "automation":
+                if not register_blocked:
+                    raise BrowserHumanControl(GUIDANCE)
+                await register(session, row, run)
+            else:
+                if expected_generation is not None and expected_generation != row.generation:
+                    raise BrowserRuntimeChanged("Browser runtime changed.")
+                if row.status == "stopping":
+                    raise BrowserError("The browser is stopping. No call was dispatched.")
+                selection = await session.get(BrowserSelectionRow, (row.id, lease.thread_id))
+                selected_id = (
+                    selection.target_id if selection is not None and selection.generation == row.generation else None
                 )
-            )
-            if target_id is not None:
-                pending = pending.where(
-                    or_(
-                        BrowserOperationRow.target_id.is_(None),
-                        BrowserOperationRow.target_id == target_id,
-                        RunRow.thread_id == lease.thread_id,
+                if not inventory and selected_id is None:
+                    raise BrowserError("No selected page. List tabs, then explicitly select or open a tab.")
+                target_id = None if inventory or browser_wide else selected_id
+                pending = (
+                    select(BrowserOperationRow.id)
+                    .join(RunRow, RunRow.id == BrowserOperationRow.run_id)
+                    .join(AttemptRow, AttemptRow.id == BrowserOperationRow.attempt_id)
+                    .outerjoin(ToolExecutionRow, ToolExecutionRow.id == BrowserOperationRow.execution_id)
+                    .where(
+                        BrowserOperationRow.browser_id == row.id,
+                        BrowserOperationRow.settled_at.is_(None),
+                        BrowserOperationRow.generation == row.generation,
+                        or_(
+                            and_(
+                                BrowserOperationRow.execution_id.is_(None),
+                                RunRow.current_attempt_id == AttemptRow.id,
+                                RunRow.status == "running",
+                                AttemptRow.status.in_(("leased", "running")),
+                                AttemptRow.lease_expires_at > current,
+                            ),
+                            and_(
+                                ToolExecutionRow.completed_at.is_(None),
+                                ToolExecutionRow.lease_expires_at > current,
+                            ),
+                        ),
                     )
                 )
-            if await session.scalar(pending.limit(1)) is not None:
-                raise BrowserError("Another browser operation is in progress for this target. No call was dispatched.")
-            row.last_used_at = current
-            row.observation_epoch += 1
-            permit = Permit(
-                new_object_id("bop"),
-                row.id,
-                row.generation,
-                row.episode,
-                row.geometry_revision,
-                row.observation_epoch,
-                row.provider_id,
-                selected_id,
-                stored.require(RunOptions, run.options, kind="run", id=run.id).configuration or RunConfiguration(),
-                stored.require(AppActivation, run.app_activation, kind="run", id=run.id),
-            )
-            execution = current_execution()
-            session.add(
-                BrowserOperationRow(
-                    id=permit.id,
-                    browser_id=row.id,
-                    run_id=run.id,
-                    attempt_id=lease.attempt_id,
-                    execution_id=execution.execution_id if execution is not None else None,
-                    generation=row.generation,
-                    target_id=target_id,
+                if target_id is not None:
+                    pending = pending.where(
+                        or_(
+                            BrowserOperationRow.target_id.is_(None),
+                            BrowserOperationRow.target_id == target_id,
+                            RunRow.thread_id == lease.thread_id,
+                        )
+                    )
+                if await session.scalar(pending.limit(1)) is not None:
+                    raise BrowserError(
+                        "Another browser operation is in progress for this target. No call was dispatched."
+                    )
+                row.last_used_at = current
+                row.observation_epoch += 1
+                permit = Permit(
+                    new_object_id("bop"),
+                    row.id,
+                    row.generation,
+                    row.episode,
+                    row.geometry_revision,
+                    row.observation_epoch,
+                    row.provider_id,
+                    selected_id,
+                    stored.require(RunOptions, run.options, kind="run", id=run.id).configuration or RunConfiguration(),
+                    stored.require(AppActivation, run.app_activation, kind="run", id=run.id),
                 )
-            )
+                execution = current_execution()
+                session.add(
+                    BrowserOperationRow(
+                        id=permit.id,
+                        browser_id=row.id,
+                        run_id=run.id,
+                        attempt_id=lease.attempt_id,
+                        execution_id=execution.execution_id if execution is not None else None,
+                        generation=row.generation,
+                        target_id=target_id,
+                    )
+                )
+    except asyncio.CancelledError:
+        if permit is not None:
+            # Cancellation at transaction exit can leave a committed permit that the caller never received.
+            with anyio.CancelScope(shield=True):
+                await settle(runtime, permit, commit_fence=True)
+        raise
     # The registration must commit before the native capability returns its guidance.
     if permit is None:
         raise BrowserHumanControl(GUIDANCE)
@@ -256,9 +267,12 @@ async def recheck(runtime: Runtime, lease: Lease, binding: BrowserBinding, permi
         raise BrowserHumanControl(GUIDANCE)
 
 
-async def settle(runtime: Runtime, permit: Permit) -> None:
+async def settle(runtime: Runtime, permit: Permit, *, commit_fence: bool = False) -> None:
     """Release execution serialization without making any claim about the remote outcome."""
     async with transaction(runtime.storage) as session:
+        if commit_fence:
+            # Wait for the admission transaction to release its Browser lock before looking up the permit.
+            await session.get(BrowserRow, permit.browser_id, with_for_update=True)
         row = await session.get(BrowserOperationRow, permit.id, with_for_update=True)
         if row is not None and row.settled_at is None:
             row.settled_at = await now(session)

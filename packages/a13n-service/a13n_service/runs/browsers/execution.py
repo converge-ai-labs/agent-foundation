@@ -43,6 +43,23 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tool_executions.authority import lock_owner
 
 
+class _SetupTimedOut(TimeoutError):
+    pass
+
+
+@asynccontextmanager
+async def _setup_deadline(deadline: float | None) -> AsyncIterator[asyncio.Timeout]:
+    scope = asyncio.timeout_at(deadline)
+    try:
+        async with scope:
+            yield scope
+    except TimeoutError:
+        # A scheduled deadline means the timeout came from setup, before native handoff or settlement.
+        if scope.when() is not None:
+            raise _SetupTimedOut from None
+        raise
+
+
 class Backend:
     def __init__(
         self,
@@ -270,14 +287,15 @@ class Backend:
     async def _call[T](
         self,
         tool: str,
-        call: Callable[[CdpBrowserBackend, admission.Permit], Awaitable[T]],
+        call: Callable[[CdpBrowserBackend, admission.Permit, float | None], Awaitable[T]],
         *,
         inventory: bool = False,
         browser_wide: bool = False,
+        deadline: float | None = None,
     ) -> T:
         if tool not in self.enabled:
             raise BrowserError("This browser tool is disabled for the Agent.")
-        async with self.lock:
+        async with _setup_deadline(deadline) as timeout_scope, self.lock:
             self.reference_scope.check()
             reference_epoch = self.reference_scope.epoch
             try:
@@ -334,9 +352,16 @@ class Backend:
                     native.check_access = exact_selection
                     exact_selection()
                 await admission.recheck(self.runtime, self.lease, self.binding, permit)
+                remaining = None
+                if deadline is not None:
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        raise _SetupTimedOut
+                    # Harness owns dispatch-aware timeouts after handoff.
+                    timeout_scope.reschedule(None)
                 known = False
                 dispatched = True
-                result = await call(native, permit)
+                result = await call(native, permit, remaining)
                 known = not (
                     tool in {"act", "navigate", "wait"}
                     and isinstance(result, str)
@@ -368,6 +393,8 @@ class Backend:
                 known = known or tool == "files"
                 raise BrowserError(f"Browser unavailable ({error.code}).") from None
             except Exception as error:
+                if deadline is not None and not dispatched and isinstance(error, TimeoutError):
+                    raise _SetupTimedOut from None
                 if isinstance(error, (RunError, LeaseLost, AuthorityRevoked)):
                     raise
                 raise BrowserError(
@@ -375,6 +402,9 @@ class Backend:
                     dispatch="not_dispatched" if known else "unknown",
                 ) from None
             finally:
+                # The setup deadline must not interrupt settlement after an early failure.
+                if deadline is not None and not timeout_scope.expired():
+                    timeout_scope.reschedule(None)
                 # Preserve ownership learned before failure, but don't retain a lock on an unknown outcome.
                 with anyio.CancelScope(shield=True):
                     try:
@@ -388,7 +418,7 @@ class Backend:
                         await admission.settle(self.runtime, permit)
 
     async def resize_viewport(self, size: ViewportSize) -> BrowserResizeResult:
-        async def resize(native: CdpBrowserBackend, permit: admission.Permit) -> BrowserResizeResult:
+        async def resize(native: CdpBrowserBackend, permit: admission.Permit, _: float | None) -> BrowserResizeResult:
             provider, state = self.display_provider, self.display_state
             dispatched = False
 
@@ -449,18 +479,36 @@ class Backend:
         return await self._call("resize", resize, browser_wide=True)
 
     async def observe(self, query: BrowserQuery | None = None) -> BrowserObservation:
-        return await self._call("observe", lambda native, _: native.observe(query))
+        return await self._call("observe", lambda native, _permit, _remaining: native.observe(query))
 
     async def interact(self, action: Action, *, revision: str = "") -> str:
-        return await self._call("act", lambda native, _: native.interact(action, revision=revision))
+        return await self._call("act", lambda native, _permit, _remaining: native.interact(action, revision=revision))
+
+    async def _timed_call(
+        self, tool: str, call: Callable[[CdpBrowserBackend, float], Awaitable[str]], deadline: float
+    ) -> str:
+        def invoke(native: CdpBrowserBackend, _: admission.Permit, remaining: float | None) -> Awaitable[str]:
+            assert remaining is not None
+            return call(native, remaining)
+
+        try:
+            return await self._call(tool, invoke, deadline=deadline)
+        except _SetupTimedOut:
+            return '{"verification":"timed_out","dispatch":"not_dispatched"}'
 
     async def wait(self, condition: Condition, *, revision: str = "", timeout: float = 10) -> str:
-        return await self._call("wait", lambda native, _: native.wait(condition, revision=revision, timeout=timeout))
+        deadline = asyncio.get_running_loop().time() + timeout
+        return await self._timed_call(
+            "wait", lambda native, remaining: native.wait(condition, revision=revision, timeout=remaining), deadline
+        )
 
     async def navigate(
         self, url: str = "", *, action: Literal["goto", "back", "forward", "reload"] = "goto", timeout: float = 25
     ) -> str:
-        return await self._call("navigate", lambda native, _: native.navigate(url, action=action, timeout=timeout))
+        deadline = asyncio.get_running_loop().time() + timeout
+        return await self._timed_call(
+            "navigate", lambda native, remaining: native.navigate(url, action=action, timeout=remaining), deadline
+        )
 
     async def read(
         self,
@@ -474,28 +522,32 @@ class Backend:
     ) -> str:
         return await self._call(
             "read",
-            lambda native, _: native.read(
+            lambda native, _permit, _remaining: native.read(
                 kind, target=target, revision=revision, frame_index=frame_index, offset=offset, limit=limit
             ),
         )
 
     async def js(self, expression: str) -> JsonValue:
-        return await self._call("js", lambda native, _: native.js(expression))
+        return await self._call("js", lambda native, _permit, _remaining: native.js(expression))
 
     async def cdp(self, method: str, params: dict[str, JsonValue] | None = None) -> dict[str, JsonValue]:
-        return await self._call("cdp", lambda native, _: native.cdp(method, params))
+        return await self._call("cdp", lambda native, _permit, _remaining: native.cdp(method, params))
 
     async def screenshot(self, *, full_page: bool = False, clip: Clip | None = None) -> BrowserScreenshot:
-        return await self._call("screenshot", lambda native, _: native.screenshot(full_page=full_page, clip=clip))
+        return await self._call(
+            "screenshot", lambda native, _permit, _remaining: native.screenshot(full_page=full_page, clip=clip)
+        )
 
     async def tabs(self, action: BrowserTabAction, *, target: str = "", url: str = "") -> tuple[BrowserTab, ...]:
-        return await self._call("tabs", lambda native, _: native.tabs(action, target=target, url=url), inventory=True)
+        return await self._call(
+            "tabs", lambda native, _permit, _remaining: native.tabs(action, target=target, url=url), inventory=True
+        )
 
     async def dialog(self, action: Literal["inspect", "accept", "dismiss"], *, text: str = "") -> str:
-        return await self._call("dialog", lambda native, _: native.dialog(action, text=text))
+        return await self._call("dialog", lambda native, _permit, _remaining: native.dialog(action, text=text))
 
     async def upload(self, target: str, paths: tuple[str, ...], *, revision: str) -> str:
-        async def upload(native: CdpBrowserBackend, _: admission.Permit) -> str:
+        async def upload(native: CdpBrowserBackend, _permit: admission.Permit, _remaining: float | None) -> str:
             if self.files is None:
                 raise BrowserError("This Browser provider does not expose authorized file transfer.")
             return await self.files.upload(native, target, paths, revision=revision)
@@ -503,7 +555,7 @@ class Backend:
         return await self._call("files", upload)
 
     async def downloads(self) -> str:
-        async def downloads(native: CdpBrowserBackend, _: admission.Permit) -> str:
+        async def downloads(native: CdpBrowserBackend, _permit: admission.Permit, _remaining: float | None) -> str:
             if self.files is None:
                 raise BrowserError("This Browser provider does not expose authorized file transfer.")
             return await self.files.downloads(native)

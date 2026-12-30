@@ -1,6 +1,8 @@
 """Managed Browser lifecycle and control against a deterministic supplier and real PostgreSQL."""
 
 import asyncio
+import json
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -583,6 +585,118 @@ async def test_permits_read_durable_selection_and_allow_other_pages(service, run
         await admission.admit(service.runtime, two, binding)
     await admission.settle(service.runtime, first)
     await admission.settle(service.runtime, second)
+
+
+@pytest.mark.parametrize(
+    "stage", ["lock", "admit", "tool_call", "prepare", "connect", "sync", "recheck", "prepare_timeout"]
+)
+async def test_browser_setup_timeout_does_not_dispatch(
+    service, runs_kit, scripted_model, invocation, monkeypatch, stage
+):
+    _, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    async with execution.open_backend(
+        service.runtime, lease, binding, invocation, frozenset({"tabs", "wait"})
+    ) as backend:
+        await backend.tabs("new")
+        native_wait = AsyncMock()
+        monkeypatch.setattr(backend.native, "wait", native_wait)
+
+        async def block(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        stalled = AsyncMock(side_effect=block)
+        if stage in {"admit", "prepare", "recheck"}:
+            monkeypatch.setattr(admission, stage, stalled)
+        elif stage == "prepare_timeout":
+            stalled.side_effect = TimeoutError
+            monkeypatch.setattr(admission, "prepare", stalled)
+        elif stage in {"connect", "sync"}:
+            monkeypatch.setattr(backend, f"_{stage}", stalled)
+        elif stage == "tool_call":
+            monkeypatch.setattr(invocation, "tool_call", stalled)
+        async with backend.lock if stage == "lock" else nullcontext():
+            result = await backend.wait(TextCondition(kind="text", text="ready"), timeout=0.5)
+        assert json.loads(result) == {"verification": "timed_out", "dispatch": "not_dispatched"}
+        native_wait.assert_not_awaited()
+        if stage != "lock":
+            stalled.assert_awaited_once()
+        async with transaction(service.runtime.storage) as session:
+            operations = list(
+                await session.scalars(
+                    select(BrowserOperationRow).where(
+                        BrowserOperationRow.browser_id == browser["id"], BrowserOperationRow.target_id.is_not(None)
+                    )
+                )
+            )
+            assert len(operations) == (0 if stage in {"lock", "admit"} else 1)
+            assert all(operation.settled_at is not None for operation in operations)
+
+
+async def test_browser_timeout_after_admission_commit_settles_unreceived_permit(
+    service, runs_kit, scripted_model, invocation, monkeypatch
+):
+    _, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    async with execution.open_backend(
+        service.runtime, lease, binding, invocation, frozenset({"tabs", "navigate"})
+    ) as backend:
+        await backend.tabs("new")
+        native_navigate = AsyncMock()
+        monkeypatch.setattr(backend.native, "navigate", native_navigate)
+        committed = False
+
+        @asynccontextmanager
+        async def pause_after_admission_commit(storage):
+            nonlocal committed
+            async with transaction(storage) as session:
+                yield session
+            if not committed:
+                committed = True
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(admission, "transaction", pause_after_admission_commit)
+        result = await backend.navigate("about:blank", timeout=0.5)
+        assert committed
+        assert json.loads(result) == {"verification": "timed_out", "dispatch": "not_dispatched"}
+        native_navigate.assert_not_awaited()
+        async with transaction(service.runtime.storage) as session:
+            operation = (
+                await session.scalars(
+                    select(BrowserOperationRow).where(
+                        BrowserOperationRow.browser_id == browser["id"], BrowserOperationRow.target_id.is_not(None)
+                    )
+                )
+            ).one()
+            assert operation.settled_at is not None
+
+
+@pytest.mark.parametrize("tool, dispatch", [("wait", "not_dispatched"), ("navigate", "unknown")])
+async def test_browser_hands_remaining_budget_and_timeout_reporting_to_native(
+    service, runs_kit, scripted_model, invocation, monkeypatch, tool, dispatch
+):
+    _, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    async with execution.open_backend(
+        service.runtime, lease, binding, invocation, frozenset({"tabs", tool})
+    ) as backend:
+        await backend.tabs("new")
+        original_timeout = 0.5
+
+        async def native_timeout(*args, timeout, **kwargs):
+            assert 0 < timeout < original_timeout
+            # The native result can arrive after its timer fires and dispatch-aware cleanup finishes.
+            await asyncio.sleep(timeout + 0.01)
+            return json.dumps({"verification": "timed_out", "dispatch": dispatch})
+
+        native_call = AsyncMock(side_effect=native_timeout)
+        monkeypatch.setattr(backend.native, tool, native_call)
+        if tool == "wait":
+            result = await backend.wait(TextCondition(kind="text", text="ready"), timeout=original_timeout)
+        else:
+            result = await backend.navigate("about:blank", timeout=original_timeout)
+        native_call.assert_awaited_once()
+        assert json.loads(result) == {"verification": "timed_out", "dispatch": dispatch}
 
 
 async def test_cancelled_condition_wait_releases_page_permit(service, runs_kit, scripted_model, invocation):
