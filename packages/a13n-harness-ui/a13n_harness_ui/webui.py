@@ -224,6 +224,7 @@ from a13n_harness_ui.page_presence import (
 )
 from a13n_harness_ui.pending_prompt import MAX_PROMPT_PARTS, MAX_PROMPT_SKILLS, MAX_PROMPT_TEXT, SOURCE_ID_PATTERN
 from a13n_harness_ui.push_models import PushConfiguration, PushSubscriptionInput, PushSubscriptionView, PushTestResult
+from a13n_harness_ui.runtime_diagnostics import GcTracker, RuntimeDiagnostics, track_gc
 from a13n_harness_ui.saved_output_models import SavedChildOutputPage, SavedOutputTarget, SavedOutputView
 from a13n_harness_ui.schedules.webui_routes import register_schedule_routes
 from a13n_harness_ui.setup import EnvironmentReadiness, SetupStatus
@@ -659,6 +660,7 @@ def create_webui(
     if api_key == "":
         raise ValueError("API key cannot be empty")
     owner: HarnessUiApp | None = None
+    gc_tracker: GcTracker | None = None
     checker: UpdateChecker | None = None
     allowed_origins: frozenset[str] = frozenset()
     model_logo_origins = ""
@@ -670,8 +672,10 @@ def create_webui(
 
     @asynccontextmanager
     async def lifespan(_server: FastAPI) -> AsyncGenerator[None]:
-        nonlocal owner, checker, allowed_origins, model_logo_origins, sandbox_url, sandbox_error
-        async with app_factory() as opened, AsyncExitStack() as resources:
+        nonlocal owner, gc_tracker, checker, allowed_origins, model_logo_origins, sandbox_url, sandbox_error
+        async with AsyncExitStack() as resources:
+            tracker = resources.enter_context(track_gc())
+            opened = await resources.enter_async_context(app_factory())
             _server.state.shutdown = opened.shutdown
             source = await opened.current_configuration()
             if source is not None and source.document.webui.mcp_apps.enabled:
@@ -699,8 +703,8 @@ def create_webui(
                 enabled=not no_update_check and (source is None or source.document.process.update_check),
             )
             await checker.load()
-            owner = opened
             plugins = AppWebRuntime(opened, api_key=api_key, configuration_root=opened.configuration_root)
+            owner, gc_tracker = opened, tracker
             try:
                 async with plugins.open(), mcp_app.lifespan(mcp_app), create_task_group() as tasks:
                     opened.app_runtime = plugins
@@ -714,7 +718,7 @@ def create_webui(
             finally:
                 opened.app_runtime = None
                 app_assets.revoke_all()
-                owner = None
+                owner, gc_tracker = None, None
                 checker = None
                 allowed_origins = frozenset()
                 sandbox_url = None
@@ -1071,6 +1075,12 @@ def create_webui(
             host=host,
             access="api_key" if api_key is not None else "dangerous_bypass",
         )
+
+    @server.get("/api/diagnostics/runtime", response_model=RuntimeDiagnostics)
+    async def runtime_diagnostics() -> RuntimeDiagnostics:
+        if gc_tracker is None:
+            raise HarnessUiError("The WebUI server is not ready.", code="app_not_ready")
+        return await app().runtime_diagnostics(gc_tracker)
 
     @server.get("/api/update-notices", response_model=UpdateNotices)
     async def update_notices() -> UpdateNotices:

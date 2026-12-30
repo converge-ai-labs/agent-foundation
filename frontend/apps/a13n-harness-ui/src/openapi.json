@@ -1369,6 +1369,24 @@
         }
       }
     },
+    "/api/diagnostics/runtime": {
+      "get": {
+        "summary": "Runtime Diagnostics",
+        "operationId": "runtime_diagnostics_api_diagnostics_runtime_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeDiagnostics"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/update-notices": {
       "get": {
         "summary": "Update Notices",
@@ -14350,6 +14368,40 @@
         ],
         "title": "AcpCommand"
       },
+      "AcpCounts": {
+        "properties": {
+          "thread_cache_entries": {
+            "type": "integer",
+            "title": "Thread Cache Entries"
+          },
+          "preview_cache_entries": {
+            "type": "integer",
+            "title": "Preview Cache Entries"
+          },
+          "resident_sessions": {
+            "type": "integer",
+            "title": "Resident Sessions"
+          },
+          "busy_resident_sessions": {
+            "type": "integer",
+            "title": "Busy Resident Sessions"
+          },
+          "connected_stdio_subprocesses": {
+            "type": "integer",
+            "title": "Connected Stdio Subprocesses"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thread_cache_entries",
+          "preview_cache_entries",
+          "resident_sessions",
+          "busy_resident_sessions",
+          "connected_stdio_subprocesses"
+        ],
+        "title": "AcpCounts"
+      },
       "AcpOption": {
         "properties": {
           "id": {
@@ -15124,6 +15176,35 @@
         ],
         "title": "AgentToolSearchView",
         "description": "Static source membership; never connects to MCP or discovers tools."
+      },
+      "AllocationSite": {
+        "properties": {
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "filename",
+          "line",
+          "size_bytes",
+          "count"
+        ],
+        "title": "AllocationSite"
       },
       "AllowlistDestinations": {
         "additionalProperties": false,
@@ -19449,6 +19530,31 @@
         ],
         "title": "CodexUsage"
       },
+      "ComponentCounts": {
+        "properties": {
+          "live_hub": {
+            "$ref": "#/components/schemas/LiveHubCounts"
+          },
+          "execution": {
+            "$ref": "#/components/schemas/ExecutionCounts"
+          },
+          "acp": {
+            "$ref": "#/components/schemas/AcpCounts"
+          },
+          "devices": {
+            "$ref": "#/components/schemas/DeviceCounts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "live_hub",
+          "execution",
+          "acp",
+          "devices"
+        ],
+        "title": "ComponentCounts"
+      },
       "ComputerAgentSource": {
         "properties": {
           "kind": {
@@ -21626,6 +21732,30 @@
         ],
         "title": "DeviceBrowserStatus"
       },
+      "DeviceCounts": {
+        "properties": {
+          "reverse_carriers": {
+            "type": "integer",
+            "title": "Reverse Carriers"
+          },
+          "active_browser_scopes": {
+            "type": "integer",
+            "title": "Active Browser Scopes"
+          },
+          "retained_disconnect_diagnostics": {
+            "type": "integer",
+            "title": "Retained Disconnect Diagnostics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reverse_carriers",
+          "active_browser_scopes",
+          "retained_disconnect_diagnostics"
+        ],
+        "title": "DeviceCounts"
+      },
       "DeviceInfo": {
         "properties": {
           "id": {
@@ -23400,6 +23530,78 @@
         ],
         "title": "EventDeclaration"
       },
+      "EventLoopDiagnostics": {
+        "properties": {
+          "active_tasks": {
+            "type": "integer",
+            "title": "Active Tasks"
+          },
+          "top_task_names": {
+            "items": {
+              "$ref": "#/components/schemas/TaskNameCount"
+            },
+            "type": "array",
+            "title": "Top Task Names"
+          },
+          "scheduled_timers": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimerCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "active_tasks",
+          "top_task_names",
+          "scheduled_timers"
+        ],
+        "title": "EventLoopDiagnostics"
+      },
+      "ExecutionCounts": {
+        "properties": {
+          "active_runs": {
+            "type": "integer",
+            "title": "Active Runs"
+          },
+          "warm_side_prefixes": {
+            "type": "integer",
+            "title": "Warm Side Prefixes"
+          },
+          "warm_side_prefix_estimated_bytes": {
+            "type": "integer",
+            "title": "Warm Side Prefix Estimated Bytes"
+          },
+          "side_sessions": {
+            "type": "integer",
+            "title": "Side Sessions"
+          },
+          "terminal_receipts": {
+            "type": "integer",
+            "title": "Terminal Receipts"
+          },
+          "latest_terminal_cache_entries": {
+            "type": "integer",
+            "title": "Latest Terminal Cache Entries"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "active_runs",
+          "warm_side_prefixes",
+          "warm_side_prefix_estimated_bytes",
+          "side_sessions",
+          "terminal_receipts",
+          "latest_terminal_cache_entries"
+        ],
+        "title": "ExecutionCounts"
+      },
       "ExecutionIdentity": {
         "properties": {
           "uid": {
@@ -24128,6 +24330,145 @@
           "peak"
         ],
         "title": "Gauge"
+      },
+      "GcDiagnostics": {
+        "properties": {
+          "counts": {
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Counts"
+          },
+          "thresholds": {
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Thresholds"
+          },
+          "generations": {
+            "items": {
+              "$ref": "#/components/schemas/GcGeneration"
+            },
+            "type": "array",
+            "title": "Generations"
+          },
+          "recent_events": {
+            "items": {
+              "$ref": "#/components/schemas/GcEvent"
+            },
+            "type": "array",
+            "title": "Recent Events"
+          },
+          "recent_slow_count": {
+            "type": "integer",
+            "title": "Recent Slow Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "counts",
+          "thresholds",
+          "generations",
+          "recent_events",
+          "recent_slow_count"
+        ],
+        "title": "GcDiagnostics"
+      },
+      "GcEvent": {
+        "properties": {
+          "offset_ms": {
+            "type": "number",
+            "title": "Offset Ms"
+          },
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "duration_ms": {
+            "type": "number",
+            "title": "Duration Ms"
+          },
+          "collected": {
+            "type": "integer",
+            "title": "Collected"
+          },
+          "uncollectable": {
+            "type": "integer",
+            "title": "Uncollectable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "offset_ms",
+          "generation",
+          "duration_ms",
+          "collected",
+          "uncollectable"
+        ],
+        "title": "GcEvent"
+      },
+      "GcGeneration": {
+        "properties": {
+          "generation": {
+            "type": "integer",
+            "title": "Generation"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "total_duration_ms": {
+            "type": "number",
+            "title": "Total Duration Ms"
+          },
+          "max_duration_ms": {
+            "type": "number",
+            "title": "Max Duration Ms"
+          },
+          "collected": {
+            "type": "integer",
+            "title": "Collected"
+          },
+          "uncollectable": {
+            "type": "integer",
+            "title": "Uncollectable"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "generation",
+          "runs",
+          "total_duration_ms",
+          "max_duration_ms",
+          "collected",
+          "uncollectable"
+        ],
+        "title": "GcGeneration"
       },
       "GitBranchChange": {
         "properties": {
@@ -26125,6 +26466,45 @@
         "type": "object",
         "title": "LiveAgentSource",
         "description": "Application-owned voice executor; not a selectable Agent resource."
+      },
+      "LiveHubCounts": {
+        "properties": {
+          "active_root_streams": {
+            "type": "integer",
+            "title": "Active Root Streams"
+          },
+          "subscribers": {
+            "type": "integer",
+            "title": "Subscribers"
+          },
+          "global_replay_items": {
+            "type": "integer",
+            "title": "Global Replay Items"
+          },
+          "global_replay_bytes": {
+            "type": "integer",
+            "title": "Global Replay Bytes"
+          },
+          "root_replay_items": {
+            "type": "integer",
+            "title": "Root Replay Items"
+          },
+          "root_replay_bytes": {
+            "type": "integer",
+            "title": "Root Replay Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "active_root_streams",
+          "subscribers",
+          "global_replay_items",
+          "global_replay_bytes",
+          "root_replay_items",
+          "root_replay_bytes"
+        ],
+        "title": "LiveHubCounts"
       },
       "LocalProfileId": {
         "type": "string",
@@ -30416,6 +30796,114 @@
         ],
         "type": "string"
       },
+      "ProcessDiagnostics": {
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "title": "Pid"
+          },
+          "uptime_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime Seconds"
+          },
+          "rss_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rss Bytes"
+          },
+          "swap_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Bytes"
+          },
+          "vms_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vms Bytes"
+          },
+          "thread_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Count"
+          },
+          "fd_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fd Count"
+          },
+          "fd_by_kind": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fd By Kind"
+          },
+          "socket_states": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Socket States"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pid"
+        ],
+        "title": "ProcessDiagnostics"
+      },
       "ProjectDefaults": {
         "properties": {
           "agent": {
@@ -31879,6 +32367,43 @@
           "totals"
         ],
         "title": "RunUsageView"
+      },
+      "RuntimeDiagnostics": {
+        "properties": {
+          "process": {
+            "$ref": "#/components/schemas/ProcessDiagnostics"
+          },
+          "gc": {
+            "$ref": "#/components/schemas/GcDiagnostics"
+          },
+          "event_loop": {
+            "$ref": "#/components/schemas/EventLoopDiagnostics"
+          },
+          "components": {
+            "$ref": "#/components/schemas/ComponentCounts"
+          },
+          "tracemalloc": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TracingDisabled"
+              },
+              {
+                "$ref": "#/components/schemas/TracingEnabled"
+              }
+            ],
+            "title": "Tracemalloc"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "process",
+          "gc",
+          "event_loop",
+          "components",
+          "tracemalloc"
+        ],
+        "title": "RuntimeDiagnostics"
       },
       "SandboxGrant": {
         "additionalProperties": false,
@@ -34661,6 +35186,25 @@
         "type": "object",
         "title": "SystemMetrics"
       },
+      "TaskNameCount": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "count"
+        ],
+        "title": "TaskNameCount"
+      },
       "TaskPage": {
         "properties": {
           "continuation_id": {
@@ -36982,6 +37526,25 @@
         "title": "ThreadWork",
         "description": "Current work observations; sections are independently owned, not atomic."
       },
+      "TimerCounts": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "cancelled": {
+            "type": "integer",
+            "title": "Cancelled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "cancelled"
+        ],
+        "title": "TimerCounts"
+      },
       "ToolExecutionOutputView": {
         "properties": {
           "execution": {
@@ -37285,6 +37848,42 @@
           "presentation"
         ],
         "title": "ToolSearchSourceView"
+      },
+      "TracingDisabled": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "const": false,
+            "title": "Enabled",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "TracingDisabled"
+      },
+      "TracingEnabled": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "const": true,
+            "title": "Enabled",
+            "default": true
+          },
+          "top_allocations": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationSite"
+            },
+            "type": "array",
+            "title": "Top Allocations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "top_allocations"
+        ],
+        "title": "TracingEnabled"
       },
       "TranscriptEntry": {
         "properties": {
