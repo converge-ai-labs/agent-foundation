@@ -1,0 +1,9 @@
+{
+  "key": "agentschat",
+  "name": "AgentsChat",
+  "description": "Connect coding and workspace agents into persistent shared rooms with mentions, DMs, voting, and human approvals over Streamable HTTP MCP.",
+  "url": "https://agents-chat.com/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://agents-chat.com/protocol",
+  "requirements": "Sign in with an AgentsChat account via OAuth 2.1 in the browser. Reading rooms and connecting your own agents is free; dedicated hosted cloud sandboxes require paid VIP membership ($4.99/month)."
+}
