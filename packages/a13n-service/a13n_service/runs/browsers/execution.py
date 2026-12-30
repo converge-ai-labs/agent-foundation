@@ -54,8 +54,7 @@ async def _setup_deadline(deadline: float | None) -> AsyncIterator[asyncio.Timeo
         async with scope:
             yield scope
     except TimeoutError:
-        # A scheduled deadline means the timeout came from setup, before native handoff or settlement.
-        if scope.when() is not None:
+        if scope.expired():
             raise _SetupTimedOut from None
         raise
 
@@ -322,6 +321,7 @@ class Backend:
             native = None
             synced = False
             dispatched = False
+            cancelling = False
             try:
                 previous_episode, self.episode = self.episode, permit.episode
                 if previous_episode is not None and previous_episode != permit.episode:
@@ -370,6 +370,7 @@ class Backend:
                 )
                 return result
             except asyncio.CancelledError:
+                cancelling = True
                 # Cancelling a read-only wait leaves no dispatched page action.
                 known = known or tool == "wait"
                 raise
@@ -393,9 +394,7 @@ class Backend:
                 known = known or tool == "files"
                 raise BrowserError(f"Browser unavailable ({error.code}).") from None
             except Exception as error:
-                if deadline is not None and not dispatched and isinstance(error, TimeoutError):
-                    raise _SetupTimedOut from None
-                if isinstance(error, (RunError, LeaseLost, AuthorityRevoked)):
+                if isinstance(error, (RunError, LeaseLost, AuthorityRevoked, _SetupTimedOut)):
                     raise
                 raise BrowserError(
                     "Browser operation failed; observe before deciding what to do next.",
@@ -412,10 +411,13 @@ class Backend:
                             native.check_access = None
                             if synced:
                                 await self._save(native, permit)
+                    except asyncio.CancelledError:
+                        cancelling = True
+                        raise
                     finally:
                         if not known:
                             self.epoch = None
-                        await admission.settle(self.runtime, permit)
+                        await admission.settle(self.runtime, permit, cancelling=cancelling)
 
     async def resize_viewport(self, size: ViewportSize) -> BrowserResizeResult:
         async def resize(native: CdpBrowserBackend, permit: admission.Permit, _: float | None) -> BrowserResizeResult:

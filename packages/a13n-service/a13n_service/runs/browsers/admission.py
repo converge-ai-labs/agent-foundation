@@ -8,6 +8,7 @@ import anyio
 from a13n_harness import RunConfiguration
 from a13n_harness.capabilities.browser import BrowserError, BrowserHumanControl, BrowserRuntimeChanged
 from a13n_harness.tool_execution import current_execution
+from a13n_logging import get_logger
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,8 @@ from a13n_service.runs.schemas import RunOptions
 from a13n_service.runs.tables import AttemptRow, RunRow, ToolExecutionRow
 from a13n_service.runs.tool_executions.authority import lock_owner
 from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope
+
+logger = get_logger(__name__)
 
 GUIDANCE = (
     "The browser is under human control. This call did not execute. "
@@ -143,8 +146,7 @@ async def admit(
     except asyncio.CancelledError:
         if permit is not None:
             # Cancellation at transaction exit can leave a committed permit that the caller never received.
-            with anyio.CancelScope(shield=True):
-                await settle(runtime, permit, commit_fence=True)
+            await settle(runtime, permit, commit_fence=True, cancelling=True)
         raise
     # The registration must commit before the native capability returns its guidance.
     if permit is None:
@@ -267,12 +269,35 @@ async def recheck(runtime: Runtime, lease: Lease, binding: BrowserBinding, permi
         raise BrowserHumanControl(GUIDANCE)
 
 
-async def settle(runtime: Runtime, permit: Permit, *, commit_fence: bool = False) -> None:
+async def settle(runtime: Runtime, permit: Permit, *, commit_fence: bool = False, cancelling: bool = False) -> None:
     """Release execution serialization without making any claim about the remote outcome."""
-    async with transaction(runtime.storage) as session:
-        if commit_fence:
-            # Wait for the admission transaction to release its Browser lock before looking up the permit.
-            await session.get(BrowserRow, permit.browser_id, with_for_update=True)
-        row = await session.get(BrowserOperationRow, permit.id, with_for_update=True)
-        if row is not None and row.settled_at is None:
-            row.settled_at = await now(session)
+
+    async def persist() -> None:
+        async with transaction(runtime.storage) as session:
+            if commit_fence:
+                # Wait for the admission transaction to release its Browser lock before looking up the permit.
+                await session.get(BrowserRow, permit.browser_id, with_for_update=True)
+            row = await session.get(BrowserOperationRow, permit.id, with_for_update=True)
+            if row is not None and row.settled_at is None:
+                row.settled_at = await now(session)
+
+    # A raw Task.cancel() can still interrupt an AnyIO shield. Keep joining the same settlement task.
+    cancelled: asyncio.CancelledError | None = None
+    with anyio.CancelScope(shield=True):
+        cleanup = asyncio.create_task(persist())
+        try:
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError as error:
+                    if cancelled is None:
+                        cancelled = error
+            cleanup.result()
+        except Exception as error:
+            if not cancelling and cancelled is None:
+                raise
+            logger.warning(
+                "Browser permit settlement failed during cancellation", extra={"error_type": type(error).__name__}
+            )
+    if cancelled is not None and not cancelling:
+        raise cancelled

@@ -587,9 +587,7 @@ async def test_permits_read_durable_selection_and_allow_other_pages(service, run
     await admission.settle(service.runtime, second)
 
 
-@pytest.mark.parametrize(
-    "stage", ["lock", "admit", "tool_call", "prepare", "connect", "sync", "recheck", "prepare_timeout"]
-)
+@pytest.mark.parametrize("stage", ["lock", "admit", "tool_call", "prepare", "connect", "sync", "recheck"])
 async def test_browser_setup_timeout_does_not_dispatch(
     service, runs_kit, scripted_model, invocation, monkeypatch, stage
 ):
@@ -608,9 +606,6 @@ async def test_browser_setup_timeout_does_not_dispatch(
         stalled = AsyncMock(side_effect=block)
         if stage in {"admit", "prepare", "recheck"}:
             monkeypatch.setattr(admission, stage, stalled)
-        elif stage == "prepare_timeout":
-            stalled.side_effect = TimeoutError
-            monkeypatch.setattr(admission, "prepare", stalled)
         elif stage in {"connect", "sync"}:
             monkeypatch.setattr(backend, f"_{stage}", stalled)
         elif stage == "tool_call":
@@ -633,8 +628,9 @@ async def test_browser_setup_timeout_does_not_dispatch(
             assert all(operation.settled_at is not None for operation in operations)
 
 
+@pytest.mark.parametrize("cancel_during_settlement", [False, True])
 async def test_browser_timeout_after_admission_commit_settles_unreceived_permit(
-    service, runs_kit, scripted_model, invocation, monkeypatch
+    service, runs_kit, scripted_model, invocation, monkeypatch, cancel_during_settlement
 ):
     _, browser = await setup(service, runs_kit)
     lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
@@ -645,21 +641,40 @@ async def test_browser_timeout_after_admission_commit_settles_unreceived_permit(
         native_navigate = AsyncMock()
         monkeypatch.setattr(backend.native, "navigate", native_navigate)
         committed = False
+        settling = asyncio.Event()
+        release = asyncio.Event()
 
         @asynccontextmanager
         async def pause_after_admission_commit(storage):
             nonlocal committed
-            async with transaction(storage) as session:
-                yield session
-            if not committed:
+            if committed:
+                settling.set()
+                await release.wait()
+                async with transaction(storage) as session:
+                    yield session
+            else:
+                async with transaction(storage) as session:
+                    yield session
                 committed = True
                 await asyncio.Event().wait()
 
         monkeypatch.setattr(admission, "transaction", pause_after_admission_commit)
-        result = await backend.navigate("about:blank", timeout=0.5)
-        assert committed
-        assert json.loads(result) == {"verification": "timed_out", "dispatch": "not_dispatched"}
+        async with asyncio.timeout(5):
+            task = asyncio.create_task(backend.navigate("about:blank", timeout=0.5))
+            try:
+                await settling.wait()
+                if cancel_during_settlement:
+                    task.cancel()
+            finally:
+                release.set()
+            if cancel_during_settlement:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                assert json.loads(await task) == {"verification": "timed_out", "dispatch": "not_dispatched"}
         native_navigate.assert_not_awaited()
+        monkeypatch.setattr(admission, "transaction", transaction)
+        assert len(await backend.tabs("list")) == 1
         async with transaction(service.runtime.storage) as session:
             operation = (
                 await session.scalars(
@@ -669,6 +684,64 @@ async def test_browser_timeout_after_admission_commit_settles_unreceived_permit(
                 )
             ).one()
             assert operation.settled_at is not None
+
+
+@pytest.mark.parametrize("stage, error_type", [("admit", TimeoutError), ("connect", BrowserError)])
+async def test_browser_setup_timeout_error_is_not_a_deadline_expiry(
+    service, runs_kit, scripted_model, invocation, monkeypatch, stage, error_type
+):
+    _, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    async with execution.open_backend(
+        service.runtime, lease, binding, invocation, frozenset({"tabs", "navigate"})
+    ) as backend:
+        await backend.tabs("new")
+        failure = AsyncMock(side_effect=TimeoutError)
+        if stage == "admit":
+            monkeypatch.setattr(admission, "admit", failure)
+        else:
+            monkeypatch.setattr(backend, "_connect", failure)
+        with pytest.raises(error_type) as caught:
+            await backend.navigate("about:blank", timeout=60)
+        if isinstance(caught.value, BrowserError):
+            assert caught.value.dispatch == "not_dispatched"
+
+
+@pytest.mark.parametrize("stage", ["admit", "connect"])
+async def test_browser_settlement_failure_preserves_external_cancellation(
+    service, runs_kit, scripted_model, invocation, monkeypatch, stage
+):
+    _, browser = await setup(service, runs_kit)
+    lease, binding = await bound_run(service, runs_kit, scripted_model, browser)
+    async with execution.open_backend(
+        service.runtime, lease, binding, invocation, frozenset({"tabs", "navigate"})
+    ) as backend:
+        await backend.tabs("new")
+        entered = asyncio.Event()
+
+        async def block(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        @asynccontextmanager
+        async def pause_after_commit(storage):
+            async with transaction(storage) as session:
+                yield session
+            await block()
+
+        if stage == "admit":
+            monkeypatch.setattr(admission, "transaction", pause_after_commit)
+        else:
+            monkeypatch.setattr(backend, "_connect", block)
+        async with asyncio.timeout(5):
+            task = asyncio.create_task(backend.navigate("about:blank", timeout=60))
+            await entered.wait()
+            failing_settle = Mock(side_effect=TimeoutError)
+            monkeypatch.setattr(admission, "transaction", failing_settle)
+            task.cancel("external cancellation")
+            with pytest.raises(asyncio.CancelledError, match="external cancellation"):
+                await task
+        failing_settle.assert_called_once()
 
 
 @pytest.mark.parametrize("tool, dispatch", [("wait", "not_dispatched"), ("navigate", "unknown")])
