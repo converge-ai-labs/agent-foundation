@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from . import BrowserError, BrowserScreenshot
 from .actions import Click, Clip, Hover, Visual
+from .cdp import DialogInterrupted
 
 if TYPE_CHECKING:
     from .cdp import Chromium, Page
@@ -80,7 +81,7 @@ async def pointer(browser: Chromium, page: Page, action: Click | Hover, target: 
     view = page.visual
     if view is None or view.token != target.screenshot or view.epoch != page.visual_epoch:
         raise BrowserError("Screenshot reference expired. Take a fresh browser_screenshot.")
-    current = (await browser.send("Page.getLayoutMetrics", page=page))["cssVisualViewport"]
+    current = (await browser.send_page(page, "Page.getLayoutMetrics"))["cssVisualViewport"]
     if current != view.viewport or page.visual is not view:
         raise BrowserError("Viewport changed. Take a fresh screenshot before using coordinates.")
     x = view.clip["x"] + target.x * view.clip["width"] - current["pageX"]
@@ -93,14 +94,23 @@ async def pointer(browser: Chromium, page: Page, action: Click | Hover, target: 
     if isinstance(action, Hover):
         return
     for count in range(1, action.count + 1):
-        current = (await browser.send("Page.getLayoutMetrics", page=page))["cssVisualViewport"]
+        try:
+            current = (await browser.send_page(page, "Page.getLayoutMetrics"))["cssVisualViewport"]
+        except DialogInterrupted as exc:
+            exc.dispatch = "dispatched"  # The hover or first click already ran.
+            raise
+        except BrowserError as exc:
+            # Failure of read-only viewport verification is not an uncertain click.
+            exc.dispatch = "dispatched" if count > 1 else "not_dispatched"
+            raise
         if current != view.viewport or page.visual is not view or page.visual_epoch != view.epoch:
             raise BrowserError(
                 "Page or viewport changed during the gesture. Take a fresh screenshot; remaining clicks were not sent.",
                 dispatch="dispatched" if count > 1 else "not_dispatched",
             )
-        params = {"x": x, "y": y, "button": action.button, "clickCount": count}
         try:
-            await browser.dispatch_input(page, "Input.dispatchMouseEvent", {"type": "mousePressed", **params})
-        finally:
-            await browser.dispatch_input(page, "Input.dispatchMouseEvent", {"type": "mouseReleased", **params})
+            await browser.mouse_click(page, {"x": x, "y": y, "button": action.button, "clickCount": count})
+        except BrowserError as exc:
+            if count > 1 and exc.dispatch == "not_dispatched":
+                exc.dispatch = "dispatched"
+            raise

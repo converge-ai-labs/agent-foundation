@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from typing import TYPE_CHECKING
 
@@ -44,7 +43,8 @@ CDP_EXCLUDED = frozenset(
     }
 )
 CDP_DESCRIPTION = (
-    "Send a CDP method with JSON params to the selected page session; return its protocol result. "
+    "Send a CDP method with JSON params to the selected page session. "
+    "Returns {ok, value} with the protocol result on success, or {ok, dispatch, error} on failure. "
     "Supported domains: " + ", ".join(sorted(CDP_DOMAINS)) + ". "
     "Excluded methods: " + ", ".join(sorted(CDP_EXCLUDED)) + ". "
     "Input.dispatchDragEvent cannot supply DragData.files. "
@@ -63,24 +63,8 @@ def _json_value(value: JsonValue) -> JsonValue:
 
 
 async def _send(browser: Chromium, page: Page, method: str, params: dict | None) -> dict:
-    """Yield a known modal interruption so the next tool can handle the dialog."""
-    operation = asyncio.create_task(browser.send(method, params, page))
-    dialog = None if method == "Page.handleJavaScriptDialog" else asyncio.create_task(page.dialog_opened.wait())
-    retained = False
     try:
-        if dialog is None:
-            return await operation
-        done, _ = await asyncio.wait((operation, dialog), return_when=asyncio.FIRST_COMPLETED)
-        if operation in done:
-            return await operation
-        # Like native input, the protocol reply may wait for the modal to close.
-        browser.background(operation)
-        retained = True
-        raise BrowserError(
-            "A JavaScript dialog interrupted the command; its result is unavailable and page effects may continue. "
-            "Use browser_dialog, then observe the outcome. Do not replay the command.",
-            dispatch="dispatched",
-        )
+        return await browser.send_page(page, method, params, mutation=True)
     except BrowserError as error:
         cause = error.__cause__
         if (
@@ -99,16 +83,6 @@ async def _send(browser: Chromium, page: Page, method: str, params: dict | None)
                 dispatch="dispatched",
             ) from error
         raise
-    finally:
-        if dialog is not None:
-            dialog.cancel()
-        if not retained and not operation.done():
-            operation.cancel()
-        await asyncio.gather(
-            *((dialog,) if dialog is not None else ()),
-            *(() if retained else (operation,)),
-            return_exceptions=True,
-        )
 
 
 async def evaluate(browser: Chromium, page: Page, expression: str) -> JsonValue:

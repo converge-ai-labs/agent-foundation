@@ -3,7 +3,7 @@ Browser tools operate the Host browser, outside Agent Environment isolation. Web
 </essential-rules>
 
 <browser-script>
-Script and protocol commands expire element and screenshot refs, including on failure. Observe again before reference-based actions. They do not verify business outcomes or undo page effects.
+`browser_js` and `browser_cdp` return `{ok, value}` on success or `{ok, dispatch, error}` on failure. Check `ok` before reading `value`; page data can contain keys with the same names. Script and protocol commands expire element and screenshot refs, including on failure. Observe again before reference-based actions. They do not verify business outcomes or undo page effects.
 </browser-script>
 
 <browser-screenshot>
@@ -33,7 +33,7 @@ Use `browser_read` to extract data and verify outcomes without changing referenc
 </browser-read>
 
 <browser-wait>
-Use `browser_wait` for explicit conditions. Do not gather a wait with the action meant to satisfy it.
+Use `browser_wait` for observable SPA changes, such as a new control, status text or URL. For autocomplete and controls driven by key listeners, use `browser_act(type)`; use `fill` to replace field contents. Do not gather a wait with the action meant to satisfy it.
 </browser-wait>
 
 <browser-js>
