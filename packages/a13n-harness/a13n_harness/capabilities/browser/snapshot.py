@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from . import BrowserQuery
 
+OBSERVATION_BUDGET = 24000
 _LINE_BREAKS = str.maketrans({"\r": r"\r", "\n": r"\n", "\u0085": r"\u0085", "\u2028": r"\u2028", "\u2029": r"\u2029"})
 
 
@@ -13,6 +14,8 @@ def single_line(text: str) -> str:
 
 
 def excerpt(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 

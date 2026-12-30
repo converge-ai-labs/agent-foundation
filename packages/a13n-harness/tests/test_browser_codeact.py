@@ -614,3 +614,27 @@ failure = await browser_{tool}({arguments})
     )
     assert seen[0].outcome == "success", seen[0].content
     assert value(seen[0]) == ["this is page data", "unknown", "actual tool failure"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "dispatch", "message"),
+    [
+        (RuntimeError({"code": -32602, "message": "Invalid parameters"}), "not_dispatched", "Correct the request"),
+        (ConnectionError("Connection dropped"), "unknown", "outcome may be uncertain"),
+    ],
+)
+async def test_settled_command_error_takes_precedence_over_same_turn_dialog(scoped_browser, failure, dispatch, message):
+    browser, _ = scoped_browser
+    backend = CdpBrowserBackend(browser, browser.pages["one"])
+
+    async def send(_method, _params, session):
+        browser._dialog_opened({"type": "alert", "message": "fixture"}, session)
+        raise failure
+
+    browser.client.send_raw.side_effect = send
+    with pytest.raises(BrowserError, match=message) as error:
+        await backend.cdp("DOM.getDocument", {"depth": "bad"})
+    assert error.value.dispatch == dispatch
+    assert backend.page.dialog is not None
+    assert not browser.tasks
+    browser.client.send_raw.assert_awaited_once()

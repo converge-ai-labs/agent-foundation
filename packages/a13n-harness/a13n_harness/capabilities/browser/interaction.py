@@ -8,6 +8,8 @@ import secrets
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
+import anyio
+
 from . import BrowserError, BrowserQuery
 from .actions import (
     Action,
@@ -115,9 +117,9 @@ async def focus(
             editable,
             require_current,
         )
-        browser.reference(page, target, revision)
-        if focused is not True:
-            raise BrowserError("Target cannot receive keyboard input; remaining keys were not sent.")
+    if focused is not True:
+        raise BrowserError("Target cannot receive keyboard input; remaining keys were not sent.")
+    browser.reference(page, target, revision)
 
 
 async def press(
@@ -199,25 +201,34 @@ async def press(
         primary_error = exc
         raise
     finally:
-        failures, interrupted = [], None
-        for released, code in reversed(pressed):
-            if released in modifiers:
-                mask &= ~modifiers[released][0]
-            try:
-                await browser.release_input(
-                    page,
-                    "Input.dispatchKeyEvent",
-                    {"type": "keyUp", "key": released, "windowsVirtualKeyCode": code, "modifiers": mask},
-                )
-            except DialogInterrupted as exc:
-                interrupted = exc
-            except BrowserError as exc:
-                failures.append(f"{released}: {exc}")
-        if failures and not isinstance(primary_error, asyncio.CancelledError):
-            raise BrowserError("Key release failed: " + "; ".join(failures), dispatch="unknown")
-        if interrupted is not None and primary_error is None:
-            interrupted.dispatch = "dispatched"
-            raise interrupted
+        failures, interrupted, cancelled = [], None, None
+        # Each CDP command is bounded. Finish releasing held keys even when the action is cancelled.
+        with anyio.CancelScope(shield=True):
+            for released, code in reversed(pressed):
+                if released in modifiers:
+                    mask &= ~modifiers[released][0]
+                try:
+                    await browser.release_input(
+                        page,
+                        "Input.dispatchKeyEvent",
+                        {"type": "keyUp", "key": released, "windowsVirtualKeyCode": code, "modifiers": mask},
+                    )
+                except asyncio.CancelledError as exc:
+                    # Task.cancel() is independent of AnyIO's cancellation scope.
+                    cancelled = cancelled or exc
+                except DialogInterrupted as exc:
+                    interrupted = exc
+                except BrowserError as exc:
+                    failures.append(f"{released}: {exc}")
+        if not isinstance(primary_error, asyncio.CancelledError):
+            if cancelled is not None:
+                raise cancelled
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            if failures:
+                raise BrowserError("Key release failed: " + "; ".join(failures), dispatch="unknown")
+            if interrupted is not None and primary_error is None:
+                interrupted.dispatch = "dispatched"
+                raise interrupted
 
 
 async def interact(browser: Chromium, page: Page, action: Action, *, revision: str = "") -> str:

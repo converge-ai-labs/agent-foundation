@@ -1537,8 +1537,20 @@ async def test_date_time_fill_validates_then_sets_native_values(isolated_backend
             "passed",
             value,
         ), result
-        invalid = json.loads(await call("act", action={**action, "text": "invalid"}))
-        assert invalid["dispatch"] == "not_dispatched" and "invalid" in invalid["error"], invalid
+        bad_values = ["invalid"]
+        if kind == "datetime-local":
+            noncanonical = "2026-12-30 12:34:00.000"
+            assert (
+                await backend.browser.evaluate(
+                    backend.page,
+                    f"(()=>{{const probe=field.cloneNode();probe.value={json.dumps(noncanonical)};return probe.value}})()",
+                )
+                == value
+            )
+            bad_values.append(noncanonical)
+        for bad_value in bad_values:
+            invalid = json.loads(await call("act", action={**action, "text": bad_value}))
+            assert invalid["dispatch"] == "not_dispatched" and "invalid" in invalid["error"], invalid
         assert await backend.browser.evaluate(backend.page, "[field.value,window.events]") == [
             value,
             [["input", value], ["change", value]],

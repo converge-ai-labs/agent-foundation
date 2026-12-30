@@ -1020,13 +1020,17 @@ class Chromium:
         return frames, entries
 
     async def observe(self, page: Page, query: BrowserQuery | None = None) -> BrowserObservation:
+        from .snapshot import OBSERVATION_BUDGET, excerpt, field_text
+
         query = query or BrowserQuery()
         if not 1 <= query.limit <= 1000 or query.offset < 0:
             raise BrowserError("Observation requires offset >= 0 and limit between 1 and 1000.")
         if page.dialog:
             page.requires_observation = False
             page.revision = secrets.token_hex(12)
-            return BrowserObservation(await self.dialog(page, "inspect"), page.revision, ())
+            hint = " Use browser_dialog(action='inspect') for full details."
+            summary = field_text(await self.dialog(page, "inspect"), OBSERVATION_BUDGET - len(hint))
+            return BrowserObservation(summary + hint, page.revision, ())
         frames, entries = await self.semantic(page, query)
         epoch = page.epoch
         viewport = None
@@ -1041,7 +1045,6 @@ class Chromium:
             page.revision = secrets.token_hex(12)
         previous = {node: key for key, node in page.elements.items()}
         current = {query.target: page.elements[query.target]} if query.target else {}
-        from .snapshot import excerpt, field_text
 
         def footer(emitted: int, *, reserve: bool = False) -> list[str]:
             next_offset = query.offset + emitted
@@ -1053,7 +1056,9 @@ class Chromium:
         indices = {frame.identity: index for index, frame in enumerate(frames)}
         lines, elements = [f"URL: {field_text(page.url, 2048)}"], []
         # The tool projection prepends a viewport line and inserts public refs and a subtree note.
-        remaining = 24000 - 160 - len(lines[0]) - sum(len(line) + 1 for line in footer(query.limit, reserve=True))
+        remaining = (
+            OBSERVATION_BUDGET - 160 - len(lines[0]) - sum(len(line) + 1 for line in footer(query.limit, reserve=True))
+        )
         emitted, last_frame = 0, None
         for frame, row in entries[query.offset : query.offset + query.limit]:
             header = (
@@ -1190,6 +1195,8 @@ class Chromium:
         except DialogInterrupted as exc:
             if not exc.started:
                 page.deferred_objects.append((frame, identity))
+        except BrowserError:
+            _LOGGER.warning("Could not release a browser DOM object.")
 
     async def settle_rendering(self, page: Page, frame: Frame) -> None:
         # Input hit testing uses compositor data, which can trail layout after a
@@ -1245,6 +1252,8 @@ class Chromium:
         retained = False
         try:
             await asyncio.wait((operation, dialog), return_when=asyncio.FIRST_COMPLETED)
+            if operation.done() and (operation.cancelled() or operation.exception() is not None):
+                return await operation
             if not dialog.done() and not page.dialog_opened.is_set():
                 return await operation
             if discard is not None:
@@ -1336,7 +1345,7 @@ class Chromium:
                         const input=this.ownerDocument.createElement('input');
                         input.type=this.type;
                         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
-                        return input.value||value===''?this.type:'invalid';
+                        return input.value===value?this.type:'invalid';
                     }""",
                     fill,
                 )

@@ -1195,3 +1195,146 @@ async def test_select_checks_exact_label_counts_and_connectivity(browser, select
     result = json.loads(await interact(browser, page, action, revision="observed"))
     assert (result["dispatch"], result["verification"]) == ("dispatched", verification), result
     assert calls == [[["Second"], "label"], [None, "label"]]
+
+
+@pytest.mark.parametrize("kind", ["press", "type"])
+async def test_keyboard_focus_revalidates_after_releasing_the_node(browser, kind):
+    import json
+
+    from a13n_harness.capabilities.browser.actions import TypeText
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "session", revision="observed")
+    page.frames["root"] = Frame("root", page.session)
+    page.elements["ref"] = Node(1, "root", page.session)
+    browser.pages[page.target] = page
+    releases = 0
+    events = []
+
+    async def send(method, params, session):
+        nonlocal releases
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "old-field"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": True}}
+        if method == "Runtime.releaseObject":
+            releases += 1
+            if releases == 2:
+                browser._navigated({"frame": {"id": "root", "url": "https://example.test/new"}}, session)
+        if method == "Input.dispatchKeyEvent":
+            events.append((params["type"], params["key"]))
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    target = Ref(kind="ref", ref="ref")
+    action = (
+        Press(kind="press", target=target, key="Control+a")
+        if kind == "press"
+        else TypeText(kind="type", target=target, text="abc")
+    )
+    result = json.loads(await interact(browser, page, action, revision="observed"))
+    assert result["dispatch"] == "not_dispatched" and result["navigated"] is True, result
+    assert "expired" in result["error"]
+    assert events == ([("rawKeyDown", "Control"), ("keyUp", "Control")] if kind == "press" else [])
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "acknowledged", "cancelled"])
+async def test_release_object_after_disconnect_preserves_fill_outcome(browser, outcome):
+    import json
+
+    from a13n_harness.capabilities.browser.actions import Fill
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "session", revision="observed")
+    page.frames["root"] = Frame("root", page.session)
+    page.elements["ref"] = Node(1, "root", page.session)
+    entered = asyncio.Event()
+
+    async def send(method, params, _session):
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "field"}}
+        if method == "Runtime.callFunctionOn":
+            value = "text" if "createElement('input')" in params["functionDeclaration"] else True
+            return {"result": {"value": value}}
+        if method == "Input.insertText":
+            try:
+                if outcome == "unknown":
+                    raise ConnectionError("CDP write interrupted")
+                if outcome == "cancelled":
+                    entered.set()
+                    await asyncio.Event().wait()
+            finally:
+                browser.disconnected = True
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    action = Fill(kind="fill", target=Ref(kind="ref", ref="ref"), text="once")
+    async with asyncio.timeout(2):
+        if outcome == "cancelled":
+            task = asyncio.create_task(interact(browser, page, action, revision="observed"))
+            await entered.wait()
+            task.cancel("stop fill")
+            with pytest.raises(asyncio.CancelledError, match="stop fill"):
+                await task
+        else:
+            result = json.loads(await interact(browser, page, action, revision="observed"))
+            assert result["verification"] == "unverified"
+            assert result["dispatch"] == ("unknown" if outcome == "unknown" else "dispatched"), result
+    assert sum(call.args[0] == "Input.insertText" for call in browser.client.send_raw.await_args_list) == 1
+
+
+async def test_cancel_during_key_up_still_releases_modifiers(browser):
+    page = Page("one", "session")
+    first_release = asyncio.Event()
+    events = []
+
+    async def send(_method, params, _session):
+        event = (params["type"], params["key"], params["modifiers"])
+        events.append(event)
+        if event[:2] == ("keyUp", "a"):
+            first_release.set()
+            await asyncio.Event().wait()
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(interact(browser, page, Press(kind="press", key="Control+a")))
+        await first_release.wait()
+        task.cancel("stop during keyUp")
+        with pytest.raises(asyncio.CancelledError, match="stop during keyUp"):
+            await task
+    assert events == [
+        ("rawKeyDown", "Control", 2),
+        ("keyDown", "a", 2),
+        ("keyUp", "a", 2),
+        ("keyUp", "Control", 0),
+    ]
+
+
+async def test_observe_bounds_pending_dialog_but_inspect_keeps_full_text(browser):
+    import json
+
+    page = Page("one", "session")
+    browser.pages[page.target] = page
+    message = "Example\u2028notice\n" + "x" * 27000
+    prompt = "p" * 8000
+    browser._dialog_opened({"type": "prompt", "message": message, "defaultPrompt": prompt}, page.session)
+    report = await browser.observe(page)
+    assert len(report.text) <= 24000 and len(report.text.splitlines()) == 1
+    assert r"Example\u2028notice\n" in report.text
+    assert "…" in report.text and "browser_dialog(action='inspect')" in report.text
+    assert report.elements == ()
+    full = await browser.dialog(page, "inspect")
+    assert json.loads(full.removeprefix("JavaScript dialog: ")) == {
+        "type": "prompt",
+        "message": message,
+        "defaultPrompt": prompt,
+    }
+    browser.client.send_raw.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(-1, ""), (0, ""), (1, "…")])
+def test_snapshot_excerpt_respects_small_limits(limit, expected):
+    from a13n_harness.capabilities.browser.snapshot import excerpt
+
+    assert excerpt("long", limit) == expected

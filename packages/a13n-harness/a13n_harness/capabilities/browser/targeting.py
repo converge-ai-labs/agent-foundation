@@ -21,9 +21,18 @@ _HIT_TEST = """
         while(hit?.shadowRoot){const inner=hit.shadowRoot.elementFromPoint(x,y);if(!inner||inner===hit)break;hit=inner;}
         for(let n=hit;n;n=parent(n)){if(n===element)return null;}
         if(!hit)return {reason:'hidden'};
-        const text=hit.matches('input,textarea,select,[contenteditable]')||hit.isContentEditable?'':
-            Array.from(hit.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent.slice(0,80)).join(' ').trim();
-        return {reason:'covered',blocker:[hit.localName,hit.getAttribute('role'),hit.getAttribute('aria-label')||text]
+        let label=hit.getAttribute('aria-label');
+        if(label===null&&!hit.matches('input,textarea,select,[contenteditable]')&&!hit.isContentEditable){
+            label='';
+            for(const node of hit.childNodes){
+                if(node.nodeType!==3)continue;
+                if(label)label+=' ';
+                label+=node.textContent.slice(0,80-label.length);
+                if(label.length>=80)break;
+            }
+            label=label.trim();
+        }
+        return {reason:'covered',blocker:[hit.localName,hit.getAttribute('role'),label]
             .map(value=>(value||'').slice(0,80))};
     }
     function unavailable(element){
@@ -171,6 +180,7 @@ async def pointer_position(
         else:
             async with browser.object_for(page, position.frame, position.backend) as owner:
                 await browser.call_on(page, position.frame, owner, SCROLL_INTO_VIEW, "center")
+                await _settle_owner(browser, page, position.frame, owner)
         await browser.settle_rendering(page, position.frame)
         position = await hit_path(browser, page, frame, backend, identity)
     if isinstance(position, HitFailure):
