@@ -325,7 +325,7 @@ async def test_download_operation_deadline_is_structured_and_closes_resources(mo
 
     import a13n_harness._media_urls as acquisition
 
-    timeout = asyncio.timeout
+    timeout = acquisition.context_free_timeout
     deadlines = []
     closed = []
 
@@ -360,7 +360,7 @@ async def test_download_operation_deadline_is_structured_and_closes_resources(mo
             finally:
                 await response.aclose()
 
-    monkeypatch.setattr(acquisition.asyncio, "timeout", shortened_timeout)
+    monkeypatch.setattr(acquisition, "context_free_timeout", shortened_timeout)
     monkeypatch.setattr(acquisition, "EnvironmentProxyClient", lambda *args, **kwargs: Client())
     assert "media_download_timeout" in repr(await read_url())
     assert deadlines == [120.0]
