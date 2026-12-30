@@ -72,6 +72,20 @@ class BrowserCdpTransport(Protocol):
     async def close(self) -> None: ...
 
 
+class DialogInterrupted(BrowserError):
+    """A modal blocked further commands on the selected page."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        dispatch: Literal["not_dispatched", "dispatched"] = "not_dispatched",
+        started: bool = False,
+    ):
+        super().__init__(message, dispatch=dispatch)
+        self.started = started
+
+
 class _CdpCommandRejected(RuntimeError):
     """A reply from Chromium, distinct from a write failure on the transport."""
 
@@ -513,12 +527,15 @@ class Chromium:
 
     def _dialog_closed(self, event: dict, session: str | None) -> None:
         if page := self._page(session):
-            page.dialog = None
-            page.dialog_opened.clear()
-            pending, page.deferred_objects = page.deferred_objects, []
-            for frame, identity in pending:
-                self.background(self.send("Runtime.releaseObject", {"objectId": identity}, frame))
-            page.invalidate()
+            self.clear_dialog(page)
+
+    def clear_dialog(self, page: Page) -> None:
+        page.dialog = None
+        page.dialog_opened.clear()
+        pending, page.deferred_objects = page.deferred_objects, []
+        for frame, identity in pending:
+            self.background(self.release_object(page, frame, identity))
+        page.invalidate()
 
     def _download_started(self, event: dict, session: str | None) -> None:
         frame = event["frameId"]
@@ -927,7 +944,7 @@ class Chromium:
 
     async def documents(self, page: Page) -> tuple[Frame, ...]:
         self.require_document(page)
-        tree = (await self.send("Page.getFrameTree", page=page))["frameTree"]
+        tree = (await self.send_page(page, "Page.getFrameTree"))["frameTree"]
         infos = (await self.send("Target.getTargets"))["targetInfos"]
         iframe_targets = {info["targetId"] for info in infos if info["type"] == "iframe"}
         target_parents = {
@@ -966,7 +983,7 @@ class Chromium:
                 break
             for identity, parent in pending[: max(0, 32 - len(frames))]:
                 frame = Frame(identity, await self._iframe_session(page, identity), parent)
-                child = (await self.send("Page.getFrameTree", page=frame))["frameTree"]
+                child = (await self.send_page(page, "Page.getFrameTree", frame=frame))["frameTree"]
                 await visit(child, frame.session, parent)
         page.frames = frames
         return tuple(frames.values())
@@ -982,20 +999,18 @@ class Chromium:
         root = self.reference(page, query.target, query.revision)[0] if query.target else None
         epoch = page.epoch
         frames = await self.documents(page)
-        if root:
-            frames = tuple(frame for frame in frames if frame.identity == root.frame)
         snapshots = {}
         entries = []
         for frame in frames:
+            if root and frame.identity != root.frame:
+                continue
             if frame.session not in snapshots:
                 snapshots[frame.session] = documents(
-                    await self.send(
-                        "DOMSnapshot.captureSnapshot",
-                        {"computedStyles": ["display", "visibility"]},
-                        frame,
+                    await self.send_page(
+                        page, "DOMSnapshot.captureSnapshot", {"computedStyles": ["display", "visibility"]}, frame=frame
                     )
                 )
-            ax = await self.send("Accessibility.getFullAXTree", {"frameId": frame.identity}, frame)
+            ax = await self.send_page(page, "Accessibility.getFullAXTree", {"frameId": frame.identity}, frame=frame)
             dom = snapshots[frame.session].get(frame.identity, Document())
             entries.extend(
                 (frame, row) for row in rows(ax["nodes"], dom, root.backend if root else 0) if row.matches(query)
@@ -1026,34 +1041,44 @@ class Chromium:
             page.revision = secrets.token_hex(12)
         previous = {node: key for key, node in page.elements.items()}
         current = {query.target: page.elements[query.target]} if query.target else {}
-        lines, elements = [f"URL: {page.url}"], []
-        size, emitted, last_frame = len(lines[0]), 0, ""
+        from .snapshot import excerpt, field_text
+
+        def footer(emitted: int, *, reserve: bool = False) -> list[str]:
+            next_offset = query.offset + emitted
+            summary = f"Rows: {emitted} of {len(entries)}; offset={query.offset}."
+            if reserve or next_offset < len(entries):
+                summary += f" More: browser_observe with offset={next_offset}, or narrow role/name/text/ref."
+            return [summary, "Frame coverage is limited to 32 documents."] if len(frames) >= 32 else [summary]
+
+        indices = {frame.identity: index for index, frame in enumerate(frames)}
+        lines, elements = [f"URL: {field_text(page.url, 2048)}"], []
+        # The tool projection prepends a viewport line and inserts public refs and a subtree note.
+        remaining = 24000 - 160 - len(lines[0]) - sum(len(line) + 1 for line in footer(query.limit, reserve=True))
+        emitted, last_frame = 0, None
         for frame, row in entries[query.offset : query.offset + query.limit]:
+            header = (
+                f"Frame {indices[frame.identity]}: {field_text(frame.url, 2048)}"
+                if frame.identity != last_frame
+                else ""
+            )
+            overhead = (len(header) + 1 if header else 0) + 1 + (32 if row.backend else 0)
             line = row.text()
-            if size + len(line) > 24000:
-                break
-            if frame.identity != last_frame:
-                lines.append(f"Frame: {frame.url}")
+            if len(line) + overhead > remaining:
+                if emitted:
+                    break
+                line = excerpt(line, remaining - overhead)
+            if header:
+                lines.append(header)
                 last_frame = frame.identity
             if row.backend:
                 node = Node(row.backend, frame.identity, frame.session)
                 key = previous.get(node) or secrets.token_hex(8)
                 current[key] = node
-                elements.append(BrowserElement(key, row.name[:240], len(lines)))
+                elements.append(BrowserElement(key, field_text(row.name, 240), len(lines)))
             lines.append(line)
-            size += len(line) + 1
+            remaining -= len(line) + overhead
             emitted += 1
-        next_offset = query.offset + emitted
-        lines.append(
-            f"Rows: {emitted} of {len(entries)}; offset={query.offset}."
-            + (
-                f" More: browser_observe with offset={next_offset}, or narrow role/name/text/ref."
-                if next_offset < len(entries)
-                else ""
-            )
-        )
-        if len(frames) >= 32:
-            lines.append("Frame coverage is limited to 32 documents.")
+        lines.extend(footer(emitted))
         page.elements = current
         page.requires_observation = False
         return BrowserObservation("\n".join(lines), page.revision, tuple(elements), viewport)
@@ -1143,24 +1168,35 @@ class Chromium:
     @asynccontextmanager
     async def node(self, page: Page, target: str, revision: str):
         node, frame = self.reference(page, target, revision)
-        result = await self.send("DOM.resolveNode", {"backendNodeId": node.backend}, frame)
-        identity = result["object"]["objectId"]
-        try:
+        async with self.object_for(page, frame, node.backend) as identity:
             self.reference(page, target, revision)
             yield node, frame, identity
-        finally:
-            if page.dialog:
-                # Runtime commands can wait behind a modal JavaScript dialog.
-                # Release this handle after the dialog closes, without delaying its tool.
-                page.deferred_objects.append((frame, identity))
-            else:
-                await self.send("Runtime.releaseObject", {"objectId": identity}, frame)
 
-    async def settle_rendering(self, frame: Frame) -> None:
+    @asynccontextmanager
+    async def object_for(self, page: Page, frame: Frame, backend: int):
+        async def discard(result: dict) -> None:
+            await self.release_object(page, frame, result["object"]["objectId"])
+
+        result = await self.send_page(page, "DOM.resolveNode", {"backendNodeId": backend}, frame=frame, discard=discard)
+        identity = result["object"]["objectId"]
+        try:
+            yield identity
+        finally:
+            await self.release_object(page, frame, identity)
+
+    async def release_object(self, page: Page, frame: Frame, identity: str) -> None:
+        try:
+            await self.send_page(page, "Runtime.releaseObject", {"objectId": identity}, frame=frame)
+        except DialogInterrupted as exc:
+            if not exc.started:
+                page.deferred_objects.append((frame, identity))
+
+    async def settle_rendering(self, page: Page, frame: Frame) -> None:
         # Input hit testing uses compositor data, which can trail layout after a
         # scroll. Background tabs can suspend animation frames, so never wait
         # indefinitely for their renderer or turn this into a focus operation.
-        await self.send(
+        await self.send_page(
+            page,
             "Runtime.evaluate",
             {
                 "expression": """document.hidden ? undefined : new Promise(resolve=>{
@@ -1171,104 +1207,107 @@ class Chromium:
                 "awaitPromise": True,
                 "returnByValue": True,
             },
-            frame,
+            frame=frame,
         )
 
-    async def point(self, page: Page, frame: Frame, x: float, y: float, *, scroll: bool = False) -> PointerPoint:
-        seen = set()
-        input_point: tuple[Frame, float, float] | None = None
-        while frame.parent:
-            if frame.identity in seen or frame.parent not in page.frames:
-                raise BrowserError("Frame ancestry changed. Observe again.")
-            seen.add(frame.identity)
-            parent = page.frames[frame.parent]
-            if input_point is None and parent.session != frame.session:
-                # Input coordinates belong to this renderer's root viewport.
-                # Continue through every ancestor to verify clipping and coverage.
-                input_point = frame, x, y
-            owner = await self.send("DOM.getFrameOwner", {"frameId": frame.identity}, parent)
-            backend = owner["backendNodeId"]
-            resolved = await self.send("DOM.resolveNode", {"backendNodeId": backend}, parent)
-            identity = resolved["object"]["objectId"]
-            try:
-                if scroll:
-                    await self.send(
-                        "Runtime.callFunctionOn",
-                        {
-                            "objectId": identity,
-                            "functionDeclaration": "function(){this.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});}",
-                        },
-                        parent,
-                    )
-                    # Poll from the Host: renderer timers are throttled in background tabs.
-                    previous, stable = None, 0
-                    deadline = asyncio.get_running_loop().time() + 0.5
-                    while asyncio.get_running_loop().time() < deadline:
-                        await asyncio.sleep(0.02)
-                        measured = await self.send(
-                            "Runtime.callFunctionOn",
-                            {
-                                "objectId": identity,
-                                "returnByValue": True,
-                                "functionDeclaration": "function(){const r=this.getBoundingClientRect();return [r.x,r.y,r.width,r.height];}",
-                            },
-                            parent,
-                        )
-                        current = measured.get("result", {}).get("value")
-                        stable = stable + 1 if current is not None and current == previous else 0
-                        previous = current
-                        if stable >= 2:
-                            break
-                    else:
-                        raise BrowserError("Iframe geometry did not settle. Observe again; no click sent.")
-                result = await self.send(
-                    "Runtime.callFunctionOn",
-                    {
-                        "objectId": identity,
-                        "returnByValue": True,
-                        "functionDeclaration": """function(x,y){const r=this.getBoundingClientRect();
-                    for(let a=this;a;a=a.parentElement){const m=getComputedStyle(a).transform;
-                    if(m!=='none'){const t=new DOMMatrix(m);if(t.b||t.c||!t.is2D)return null;}}
-                    const px=r.left+(this.clientLeft+x)*r.width/this.offsetWidth;
-                    const py=r.top+(this.clientTop+y)*r.height/this.offsetHeight;
-                    let hit=this.ownerDocument.elementFromPoint(px,py);
-                    while(hit?.shadowRoot){const inner=hit.shadowRoot.elementFromPoint(px,py);if(!inner||inner===hit)break;hit=inner;}
-                    for(let a=hit;a;a=a.parentElement||a.getRootNode()?.host){if(a===this)return {x:px,y:py};}
-                    return null;}""",
-                        "arguments": [{"value": x}, {"value": y}],
-                    },
-                    parent,
-                )
-                bounds = result.get("result", {}).get("value")
-                if not bounds:
-                    raise BrowserError(
-                        "Iframe is covered, clipped, rotated or unavailable. Observe again or take over."
-                    )
-                x, y = bounds["x"], bounds["y"]
-            finally:
-                await self.send("Runtime.releaseObject", {"objectId": identity}, parent)
-            frame = parent
-        input_frame, input_x, input_y = input_point or (frame, x, y)
-        return PointerPoint(input_frame, input_x, input_y, x, y)
+    async def call_on(self, page: Page, frame: Frame, identity: str, function: str, *arguments, mutation: bool = False):
+        result = await self.send_page(
+            page,
+            "Runtime.callFunctionOn",
+            {
+                "objectId": identity,
+                "functionDeclaration": function,
+                "returnByValue": True,
+                "arguments": [{"value": value} for value in arguments],
+            },
+            frame=frame,
+            mutation=mutation,
+        )
+        return result.get("result", {}).get("value")
 
-    async def dispatch_input(self, page: Page, method: str, params: dict, *, frame: Frame | None = None) -> bool:
-        """A modal may pause the command reply after input has already been delivered."""
+    async def send_page(
+        self,
+        page: Page,
+        method: str,
+        params: dict | None = None,
+        *,
+        frame: Frame | None = None,
+        mutation: bool = False,
+        discard: Callable[[dict], Awaitable[None]] | None = None,
+    ) -> dict:
+        """Race one page command against a modal and retain any interrupted reply."""
+        if method == "Page.handleJavaScriptDialog":
+            return await self.send(method, params, frame or page)
+        if page.dialog is not None:
+            raise DialogInterrupted("A JavaScript dialog is pending. Use browser_dialog before continuing.")
         operation = asyncio.create_task(self.send(method, params, frame or page))
         dialog = asyncio.create_task(page.dialog_opened.wait())
         retained = False
         try:
-            done, _ = await asyncio.wait((operation, dialog), return_when=asyncio.FIRST_COMPLETED)
-            if operation in done:
-                await operation
-            else:
+            await asyncio.wait((operation, dialog), return_when=asyncio.FIRST_COMPLETED)
+            if not dialog.done() and not page.dialog_opened.is_set():
+                return await operation
+            if discard is not None:
+
+                async def discard_result() -> None:
+                    await discard(await operation)
+
+                self.background(discard_result())
+                retained = True
+            elif not operation.done():
                 self.background(operation)
                 retained = True
-            return page.dialog is not None
+            raise DialogInterrupted(
+                "A JavaScript dialog interrupted the command; its result is unavailable and page effects may continue. "
+                "Use browser_dialog, then observe the outcome. Do not replay the command.",
+                dispatch="dispatched" if mutation else "not_dispatched",
+                started=True,
+            )
         finally:
             dialog.cancel()
             if not retained and not operation.done():
                 operation.cancel()
             await asyncio.gather(dialog, *(() if retained else (operation,)), return_exceptions=True)
+
+    async def dispatch_input(self, page: Page, method: str, params: dict, *, frame: Frame | None = None) -> None:
+        await self.send_page(page, method, params, frame=frame, mutation=True)
+
+    async def release_input(self, page: Page, method: str, params: dict, *, frame: Frame | None = None) -> None:
+        try:
+            await self.dispatch_input(page, method, params, frame=frame)
+        except DialogInterrupted as exc:
+            if not exc.started:
+                # Release held input even if the renderer won't acknowledge it until handback.
+                self.background(self.send(method, params, frame or page))
+            raise
+
+    async def mouse_click(self, page: Page, params: dict, *, frame: Frame | None = None) -> None:
+        method = "Input.dispatchMouseEvent"
+        release = True
+        failed = False
+        try:
+            await self.dispatch_input(page, method, {"type": "mousePressed", **params}, frame=frame)
+        except BrowserError as exc:
+            failed = True
+            release = exc.dispatch != "not_dispatched"
+            raise
+        except asyncio.CancelledError:
+            failed = True
+            raise
+        finally:
+            if release:
+                try:
+                    await self.release_input(page, method, {"type": "mouseReleased", **params}, frame=frame)
+                except DialogInterrupted as exc:
+                    if not failed:
+                        # Press reached the browser even if the release had to run in the background.
+                        exc.dispatch = "dispatched"
+                        raise
+                except BrowserError:
+                    if not failed:
+                        raise BrowserError(
+                            "Mouse release failed. Observe before acting again.", dispatch="unknown"
+                        ) from None
 
     async def element(
         self,
@@ -1281,134 +1320,131 @@ class Chromium:
         button: str = "left",
         count: int = 1,
     ) -> None:
-        async with self.node(page, target, revision) as (_, frame, identity):
-            await self.send(
-                "Runtime.callFunctionOn",
-                {
-                    "objectId": identity,
-                    "functionDeclaration": "function(){this.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});}",
-                },
-                frame,
-            )
-            if fill is None:
-                await self.settle_rendering(frame)
-            checked = await self.send(
-                "Runtime.callFunctionOn",
-                {
-                    "objectId": identity,
-                    "returnByValue": True,
-                    "functionDeclaration": """function(){if(!this.isConnected||this.matches(':disabled'))return null;
-                for(let n=this;n;n=n.parentElement||n.getRootNode()?.host){if(n.inert)return null;}
-                const doc=this.ownerDocument, win=doc.defaultView;
-                if(getComputedStyle(this).visibility!=='visible')return null;
-                for(const r of this.getClientRects()){
-                    const left=Math.max(0,r.left),right=Math.min(win.innerWidth,r.right);
-                    const top=Math.max(0,r.top),bottom=Math.min(win.innerHeight,r.bottom);
-                    if(right<=left||bottom<=top)continue;
-                    for(const [fx,fy] of [[.5,.5],[.2,.5],[.8,.5],[.5,.2],[.5,.8]]){
-                        const x=left+(right-left)*fx,y=top+(bottom-top)*fy;
-                        let hit=doc.elementFromPoint(x,y);
-                        while(hit?.shadowRoot){const inner=hit.shadowRoot.elementFromPoint(x,y);if(!inner||inner===hit)break;hit=inner;}
-                        for(let n=hit;n;n=n.parentElement||n.getRootNode()?.host){if(n===this)return {x,y,type:this.type};}
-                    }
-                }return null;}""",
-                },
-                frame,
-            )
-            point = checked.get("result", {}).get("value")
-            if not point:
-                raise BrowserError("Element is detached, hidden, disabled or covered. Observe again.")
-            self.reference(page, target, revision)
+        from .dom import EDITABLE, FOCUSED, INERT, SCROLL_INTO_VIEW
+        from .targeting import HitFailure, hit_path, pointer_position
+
+        async with self.node(page, target, revision) as (node, frame, identity):
             if fill is not None:
-                if point.get("type") == "file":
-                    raise BrowserError("Use browser_files(action='upload') to select files.")
-                focused = await self.send(
-                    "Runtime.callFunctionOn",
-                    {
-                        "objectId": identity,
-                        "returnByValue": True,
-                        "functionDeclaration": """function(){
-                            if(!this.isConnected||this.matches(':disabled')||this.readOnly)return false;
-                            for(let n=this;n;n=n.parentElement||n.getRootNode()?.host){if(n.inert)return false;}
-                            if(!this.isContentEditable && this.tagName!=='TEXTAREA' &&
-                                !(this.tagName==='INPUT'&&['text','search','tel','url','email','password','number'].includes(this.type)))return false;
-                            this.focus({preventScroll:true});
-                            let active=this.ownerDocument.activeElement;
-                            while(active?.shadowRoot?.activeElement)active=active.shadowRoot.activeElement;
-                            if(active!==this)return false;
-                            if(this.isContentEditable){
-                                const range=this.ownerDocument.createRange();
-                                range.selectNodeContents(this);
-                                const selection=this.ownerDocument.getSelection();
-                                selection.removeAllRanges();
-                                selection.addRange(range);
-                            }else{this.select();}
-                            return true;
-                        }""",
-                    },
-                    frame,
-                )
-                self.reference(page, target, revision)
-                if focused.get("result", {}).get("value") is not True:
-                    raise BrowserError("Fill requires an enabled, writable text field with focus. No text inserted.")
-                await self.send("Input.insertText", {"text": fill}, page)
-            else:
-                position = await self.point(page, frame, point["x"], point["y"], scroll=True)
-                self.reference(page, target, revision)
-                await self.dispatch_input(
+                valid = await self.call_on(
                     page,
-                    "Input.dispatchMouseEvent",
-                    {"type": "mouseMoved", "x": position.x, "y": position.y, "button": "none"},
-                    frame=position.frame,
-                )
-                if hover:
-                    return
-                self.reference(page, target, revision)
-                # Hover handlers can replace or move a node without navigating.
-                checked = await self.send(
-                    "Runtime.callFunctionOn",
-                    {
-                        "objectId": identity,
-                        "returnByValue": True,
-                        "functionDeclaration": """function(x,y){
-                        if(!this.isConnected||this.matches(':disabled'))return false;
-                        for(let n=this;n;n=n.parentElement||n.getRootNode()?.host){if(n.inert)return false;}
-                        let hit=this.ownerDocument.elementFromPoint(x,y);
-                        while(hit?.shadowRoot){const inner=hit.shadowRoot.elementFromPoint(x,y);if(!inner||inner===hit)break;hit=inner;}
-                        for(let n=hit;n;n=n.parentElement||n.getRootNode()?.host){if(n===this)return true;}
-                        return false;
-                     }""",
-                        "arguments": [{"value": point["x"]}, {"value": point["y"]}],
-                    },
                     frame,
+                    identity,
+                    """function(value){
+                        if(this.tagName!=='INPUT')return 'text';
+                        if(this.type==='file')return 'file';
+                        if(!['date','time','datetime-local','month','week'].includes(this.type))return 'text';
+                        const input=this.ownerDocument.createElement('input');
+                        input.type=this.type;
+                        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
+                        return input.value||value===''?this.type:'invalid';
+                    }""",
+                    fill,
                 )
                 self.reference(page, target, revision)
-                if checked.get("result", {}).get("value") is not True:
-                    raise BrowserError(
-                        "Target moved, detached or became covered after hover. Observe again; no click sent."
+                if valid == "file":
+                    raise BrowserError("Use browser_files(action='upload') to select files.")
+                if valid == "invalid":
+                    raise BrowserError("Fill received an invalid native date/time value. No value set.")
+                if valid in ("date", "time", "datetime-local", "month", "week"):
+                    applied = await self.call_on(
+                        page,
+                        frame,
+                        identity,
+                        """function(value,type){
+                            if(!this.isConnected||this.tagName!=='INPUT'||this.matches(':disabled')||this.readOnly||
+                                INERT(this)||!this.checkVisibility({visibilityProperty:true})||
+                                this.type!==type)return false;
+                            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(this,value);
+                            this.dispatchEvent(new Event('input',{bubbles:true}));
+                            this.dispatchEvent(new Event('change',{bubbles:true}));
+                            return true;
+                        }""".replace("INERT", f"({INERT})"),
+                        fill,
+                        valid,
+                        mutation=True,
                     )
-                current = await self.point(page, frame, point["x"], point["y"])
+                    if applied is False:
+                        raise BrowserError("Fill requires a visible, enabled and writable date/time input.")
+                    if applied is not True:
+                        raise BrowserError(
+                            "Date/time Fill outcome is unknown. Read the form before retrying.", dispatch="unknown"
+                        )
+                    return
+                if valid != "text":
+                    raise BrowserError("Fill target is unavailable. Observe again.")
+                await self.call_on(page, frame, identity, SCROLL_INTO_VIEW, "nearest")
+                eligibility = (
+                    "this.isConnected&&!this.matches(':disabled')&&!("
+                    + INERT
+                    + ")(this)&&("
+                    + EDITABLE
+                    + ")(this)&&this.checkVisibility({visibilityProperty:true})"
+                )
+                focused = await self.call_on(
+                    page,
+                    frame,
+                    identity,
+                    """function(){
+                        if(!(ELIGIBLE))return false;
+                        this.focus({preventScroll:true});
+                        if(!FOCUSED(this))return false;
+                        if(this.isContentEditable){
+                            const range=this.ownerDocument.createRange();
+                            range.selectNodeContents(this);
+                            const selection=this.ownerDocument.getSelection();
+                            selection.removeAllRanges();
+                            selection.addRange(range);
+                        }else{this.select();}
+                        return true;
+                    }""".replace("ELIGIBLE", eligibility).replace("FOCUSED", f"({FOCUSED})"),
+                )
                 self.reference(page, target, revision)
                 if (
-                    current.frame.session != position.frame.session
-                    or abs(current.root_x - position.root_x) > 1
-                    or abs(current.root_y - position.root_y) > 1
-                    or abs(current.x - position.x) > 1
-                    or abs(current.y - position.y) > 1
+                    focused is not True
+                    or await self.call_on(
+                        page, frame, identity, f"function(){{return {eligibility}&&({FOCUSED})(this);}}"
+                    )
+                    is not True
                 ):
-                    raise BrowserError("Iframe moved after hover. Observe again; no click sent.")
-                params = {"x": position.x, "y": position.y, "button": button, "clickCount": count}
-                try:
-                    await self.dispatch_input(
-                        page, "Input.dispatchMouseEvent", {"type": "mousePressed", **params}, frame=position.frame
-                    )
-                finally:
-                    # Finish even when mousedown navigates, opens a modal, fails or is cancelled.
-                    await self.dispatch_input(
-                        page, "Input.dispatchMouseEvent", {"type": "mouseReleased", **params}, frame=position.frame
-                    )
+                    raise BrowserError("Fill requires an enabled, writable text field with focus. No text inserted.")
+                self.reference(page, target, revision)
+                await self.send_page(page, "Input.insertText", {"text": fill}, mutation=True)
+                return
 
-    async def scroll(self, page: Page, *, x: int, y: int, target: str = "", revision: str = "") -> str:
+            local, position = await pointer_position(self, page, frame, node.backend, identity, recover=count == 1)
+            self.reference(page, target, revision)
+            await self.dispatch_input(
+                page,
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": position.x, "y": position.y, "button": "none"},
+                frame=position.frame,
+            )
+            if hover:
+                return
+            try:
+                self.reference(page, target, revision)
+                current = await hit_path(self, page, frame, node.backend, identity, fixed=local)
+                if isinstance(current, HitFailure):
+                    raise BrowserError(f"{current.error()} No click sent after hover.")
+                _, verified = current
+                self.reference(page, target, revision)
+            except BrowserError as exc:
+                if page.dialog is not None:
+                    raise DialogInterrupted(str(exc), dispatch="dispatched") from exc
+                raise
+            if (
+                verified.frame.session != position.frame.session
+                or abs(verified.root_x - position.root_x) > 1
+                or abs(verified.root_y - position.root_y) > 1
+                or abs(verified.x - position.x) > 1
+                or abs(verified.y - position.y) > 1
+            ):
+                raise BrowserError("Iframe moved after hover. Observe again; no click sent.")
+            await self.mouse_click(
+                page, {"x": position.x, "y": position.y, "button": button, "clickCount": count}, frame=position.frame
+            )
+
+    async def scroll(self, page: Page, *, x: int, y: int, target: str = "", revision: str = "") -> dict:
         self.require_document(page)
         if page.requires_observation:
             raise BrowserError("Observe afresh before acting.")
@@ -1416,29 +1452,39 @@ class Chromium:
             raise BrowserError("Scroll distance exceeds 10000 CSS pixels.")
         if target:
             async with self.node(page, target, revision) as (_, frame, identity):
-                result = await self.send(
-                    "Runtime.callFunctionOn",
-                    {
-                        "objectId": identity,
-                        "returnByValue": True,
-                        "functionDeclaration": "function(x,y){if(!this.isConnected)return null;const before=[this.scrollLeft,this.scrollTop];this.scrollBy({left:x,top:y,behavior:'instant'});return {before,after:[this.scrollLeft,this.scrollTop]};}",
-                        "arguments": [{"value": x}, {"value": y}],
-                    },
+                outcome = await self.call_on(
+                    page,
                     frame,
+                    identity,
+                    """function(x,y){
+                        if(!this.isConnected)return {detached:true};
+                        const before=[this.scrollLeft,this.scrollTop];
+                        if(x||y)this.scrollBy({left:x,top:y,behavior:'instant'});
+                        return this.isConnected?{before,after:[this.scrollLeft,this.scrollTop]}:null;
+                    }""",
+                    x,
+                    y,
+                    mutation=True,
                 )
-                outcome = result.get("result", {}).get("value")
-                if outcome is None:
+                if isinstance(outcome, dict) and outcome.get("detached"):
                     raise BrowserError("Scroll target is detached. Observe again.")
         else:
-            outcome = await self.evaluate(
+            result = await self.send_page(
                 page,
-                "(()=>{const before=[scrollX,scrollY];scrollBy({left:"
-                + str(x)
-                + ",top:"
-                + str(y)
-                + ",behavior:'instant'});return {before,after:[scrollX,scrollY]}})()",
+                "Runtime.evaluate",
+                {
+                    "expression": f"""(()=>{{const x={x},y={y},before=[scrollX,scrollY];
+                    if(x||y)scrollBy({{left:x,top:y,behavior:'instant'}});return {{before,after:[scrollX,scrollY]}};}})()""",
+                    "returnByValue": True,
+                },
+                mutation=True,
             )
-        return "Scroll positions: " + json.dumps(outcome)
+            outcome = result.get("result", {}).get("value")
+        if not isinstance(outcome, dict) or not all(
+            isinstance(outcome.get(key), list) and len(outcome[key]) == 2 for key in ("before", "after")
+        ):
+            return {"error": "Scroll positions could not be verified. Observe before retrying."}
+        return {**outcome, "moved": outcome["before"] != outcome["after"]}
 
     async def dialog(self, page: Page, action: Literal["inspect", "accept", "dismiss"], *, text: str = "") -> str:
         if action != "inspect" and page.requires_observation:
@@ -1451,38 +1497,66 @@ class Chromium:
                 {key: current.get(key, "") for key in ("type", "message", "defaultPrompt")}, ensure_ascii=False
             )
         session = Frame("", current["session"] or page.session)
-        await self.send("Page.handleJavaScriptDialog", {"accept": action == "accept", "promptText": text}, session)
-        page.dialog = None
-        page.invalidate()
+        await self.send_page(
+            page, "Page.handleJavaScriptDialog", {"accept": action == "accept", "promptText": text}, frame=session
+        )
+        if page.dialog is current:
+            self.clear_dialog(page)
         return "Dialog answered. Observe before continuing."
 
     async def upload(self, page: Page, target: str, paths: tuple[str, ...], *, revision: str) -> str:
-        if page.requires_observation:
-            raise BrowserError("Observe afresh before acting.")
-        if not 1 <= len(paths) <= 16 or any(
-            "\x00" in path
-            or len(path) > 4096
-            or not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute())
-            for path in paths
-        ):
-            raise BrowserError("Supply 1-16 absolute file paths on the browser Host.")
-        async with self.node(page, target, revision) as (node, frame, identity):
-            checked = await self.send(
-                "Runtime.callFunctionOn",
-                {
-                    "objectId": identity,
-                    "returnByValue": True,
-                    "functionDeclaration": "function(){return this.isConnected&&this.type==='file'&&!this.matches(':disabled')&&!this.closest('[inert]')&&!this.webkitdirectory?{multiple:this.multiple}:null;}",
-                },
-                frame,
-            )
-            field = checked.get("result", {}).get("value")
-            if field is None or (len(paths) > 1 and not field["multiple"]):
-                raise BrowserError(
-                    "Select an enabled file input supporting this number of files. Select directories directly in the browser."
+        from .dom import INERT
+
+        dispatch = "not_dispatched"
+        try:
+            self.require_document(page)
+            if page.requires_observation:
+                raise BrowserError("Observe afresh before acting.")
+            if not 1 <= len(paths) <= 16 or any(
+                "\x00" in path
+                or len(path) > 4096
+                or not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute())
+                for path in paths
+            ):
+                raise BrowserError("Supply 1-16 absolute file paths on the browser Host.")
+            async with self.node(page, target, revision) as (node, frame, identity):
+                field = await self.call_on(
+                    page,
+                    frame,
+                    identity,
+                    """function(){
+                        return this.isConnected&&this.tagName==='INPUT'&&this.type==='file'&&!this.matches(':disabled')&&
+                            !INERT(this)&&!this.webkitdirectory?{multiple:this.multiple}:null;
+                    }""".replace("INERT", f"({INERT})"),
                 )
-            self.reference(page, target, revision)
-            await self.send("DOM.setFileInputFiles", {"backendNodeId": node.backend, "files": list(paths)}, frame)
+                if not isinstance(field, dict) or (len(paths) > 1 and not field["multiple"]):
+                    raise BrowserError(
+                        "Select an enabled file input supporting this number of files. Select directories directly in the browser."
+                    )
+                self.reference(page, target, revision)
+                await self.send_page(
+                    page,
+                    "DOM.setFileInputFiles",
+                    {"backendNodeId": node.backend, "files": list(paths)},
+                    frame=frame,
+                    mutation=True,
+                )
+                dispatch = "dispatched"
+        except BrowserError as exc:
+            if page.dialog is None:
+                raise
+            return json.dumps(
+                {
+                    "dispatch": exc.dispatch if dispatch == "not_dispatched" else dispatch,
+                    "verification": "unverified",
+                    "dialog_pending": True,
+                    "error": str(exc),
+                }
+            )
+        finally:
+            page.visual = None
+        if page.dialog is not None:
+            return json.dumps({"dispatch": dispatch, "verification": "unverified", "dialog_pending": True})
         return "Host files selected. Observe the form before submitting."
 
     async def new_tab(self, source: Page) -> Page:

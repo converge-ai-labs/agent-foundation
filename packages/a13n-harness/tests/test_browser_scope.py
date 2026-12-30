@@ -567,7 +567,7 @@ async def test_global_selection_waits_for_admitted_shared_page_input(scoped_brow
 
     monkeypatch.setattr(interaction, "focus", focus)
     monkeypatch.setattr(interaction, "press", press)
-    monkeypatch.setattr(interaction, "state", AsyncMock(return_value={}))
+    monkeypatch.setattr(interaction, "state", AsyncMock(return_value={"connected": True}))
     typing = asyncio.create_task(
         owner.interact(TypeText(kind="type", target=Ref(kind="ref", ref="input"), text="abc"), revision="observed")
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from . import BrowserError, BrowserQuery
@@ -29,7 +29,8 @@ from .actions import (
     UrlCondition,
     Visual,
 )
-from .cdp import Node
+from .cdp import DialogInterrupted, Node
+from .dom import CHECKED, EDITABLE, FOCUSED, INERT, SCROLL_INTO_VIEW
 
 if TYPE_CHECKING:
     from .cdp import Chromium, Page
@@ -60,28 +61,34 @@ async def resolve(browser: Chromium, page: Page, target: Target, revision: str) 
     return key, page.revision
 
 
-async def state(browser: Chromium, page: Page, target: str, revision: str, expected: str | None = None) -> dict:
+async def state(
+    browser: Chromium,
+    page: Page,
+    target: str,
+    revision: str,
+    expected: str | None = None,
+    *,
+    selected_by: str = "value",
+) -> dict:
     async with browser.node(page, target, revision) as (_, frame, identity):
-        response = await browser.send(
-            "Runtime.callFunctionOn",
-            {
-                "objectId": identity,
-                "returnByValue": True,
-                "functionDeclaration": """function(expected){
+        result = await browser.call_on(
+            page,
+            frame,
+            identity,
+            """function(expected,by){
                 const value=this.value??this.innerText??'';
                 return {connected:this.isConnected,type:this.type||this.tagName.toLowerCase(),
                     value:this.type==='password'?'[redacted]':String(value).slice(0,1000),
                     matches:expected===null?null:value===expected,
-                    checked:typeof this.checked==='boolean'?this.checked:this.getAttribute('aria-checked'),
-                    disabled:this.matches(':disabled')||this.getAttribute('aria-disabled')==='true',
+                    checked:CHECKED(this),
+                    disabled:this.matches(':disabled')||this.getAttribute('aria-disabled')==='true'||INERT(this),
                     readonly:!!this.readOnly,
-                    selected:this.tagName==='SELECT'?Array.from(this.selectedOptions).map(o=>o.value):null};
-            }""",
-                "arguments": [{"value": expected}],
-            },
-            frame,
+                    selected:this.tagName==='SELECT'?Array.from(this.selectedOptions,o=>o.value):null,
+                    ...(this.tagName==='SELECT'&&by==='label'?{selectedLabels:Array.from(this.selectedOptions,o=>o.label)}:{})};
+            }""".replace("CHECKED", f"({CHECKED})").replace("INERT", f"({INERT})"),
+            expected,
+            selected_by,
         )
-        result = response.get("result", {}).get("value")
         if not isinstance(result, dict):
             raise BrowserError("Target state is unavailable. Observe again.")
         return result
@@ -92,38 +99,35 @@ async def focus(
 ) -> None:
     async with browser.node(page, target, revision) as (_, frame, identity):
         if not require_current:
-            await browser.send(
-                "Runtime.callFunctionOn",
-                {
-                    "objectId": identity,
-                    "functionDeclaration": "function(){this.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});}",
-                },
-                frame,
-            )
-        response = await browser.send(
-            "Runtime.callFunctionOn",
-            {
-                "objectId": identity,
-                "returnByValue": True,
-                "functionDeclaration": """function(editable,requireCurrent){
-                if(!this.isConnected||this.matches(':disabled')||!this.checkVisibility({visibilityProperty:true}))return false;
-                for(let n=this;n;n=n.parentElement||n.getRootNode()?.host){if(n.inert)return false;}
-                if(editable&&(this.readOnly||!(this.isContentEditable||this.tagName==='TEXTAREA'||
-                    this.tagName==='INPUT'&&['text','search','tel','url','email','password','number'].includes(this.type))))return false;
-                if(!requireCurrent)this.focus({preventScroll:true});let active=this.ownerDocument.activeElement;
-                while(active?.shadowRoot?.activeElement)active=active.shadowRoot.activeElement;
-                return active===this;
-            }""",
-                "arguments": [{"value": editable}, {"value": require_current}],
-            },
+            await browser.call_on(page, frame, identity, SCROLL_INTO_VIEW, "nearest")
+        focused = await browser.call_on(
+            page,
             frame,
+            identity,
+            """function(editable,requireCurrent){
+                if(!this.isConnected||this.matches(':disabled')||!this.checkVisibility({visibilityProperty:true})||
+                    INERT(this)||(editable&&!EDITABLE(this)))return false;
+                if(!requireCurrent)this.focus({preventScroll:true});
+                return FOCUSED(this);
+            }""".replace("INERT", f"({INERT})")
+            .replace("EDITABLE", f"({EDITABLE})")
+            .replace("FOCUSED", f"({FOCUSED})"),
+            editable,
+            require_current,
         )
         browser.reference(page, target, revision)
-        if response.get("result", {}).get("value") is not True:
+        if focused is not True:
             raise BrowserError("Target cannot receive keyboard input; remaining keys were not sent.")
 
 
-async def press(browser: Chromium, page: Page, chord: str, *, literal: bool = False) -> None:
+async def press(
+    browser: Chromium,
+    page: Page,
+    chord: str,
+    *,
+    literal: bool = False,
+    before_key: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     modifiers = {"Alt": (1, 18), "Control": (2, 17), "Meta": (4, 91), "Shift": (8, 16)}
     aliases = {"Ctrl": "Control", "Cmd": "Meta", "Command": "Meta"}
     parts = [chord] if literal else chord.split("+")
@@ -156,44 +160,75 @@ async def press(browser: Chromium, page: Page, chord: str, *, literal: bool = Fa
         key = key.upper().translate(str.maketrans("`1234567890-=[]\\;',./", '~!@#$%^&*()_+{}|:"<>?'))
     mask = 0
     pressed = []
+    primary_error: BrowserError | asyncio.CancelledError | None = None
+
+    async def down(value: str, code: int, *, modifier: bool, text: str = "") -> None:
+        pressed.append((value, code))
+        try:
+            await browser.dispatch_input(
+                page,
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "rawKeyDown" if modifier else "keyDown",
+                    "key": value,
+                    "windowsVirtualKeyCode": code,
+                    "modifiers": mask,
+                    **({} if modifier else {"text": text}),
+                },
+            )
+        except BrowserError as exc:
+            if exc.dispatch == "not_dispatched":
+                pressed.pop()
+            raise
+
     try:
         for modifier in held:
             flag, code = modifiers[modifier]
             mask |= flag
-            pressed.append((modifier, code))
-            await browser.dispatch_input(
-                page,
-                "Input.dispatchKeyEvent",
-                {"type": "rawKeyDown", "key": modifier, "windowsVirtualKeyCode": code, "modifiers": mask},
-            )
-        pressed.append((key, number))
+            await down(modifier, code, modifier=True)
+        if before_key is not None:
+            await before_key()
         text = ("\r" if key == "Enter" else key if len(key) == 1 else "") if not mask & 7 else ""
-        await browser.dispatch_input(
-            page,
-            "Input.dispatchKeyEvent",
-            {"type": "keyDown", "key": key, "windowsVirtualKeyCode": number, "modifiers": mask, "text": text},
-        )
+        await down(key, number, modifier=False, text=text)
+    except BrowserError as exc:
+        primary_error = exc
+        if pressed and page.dialog is not None and exc.dispatch == "not_dispatched":
+            exc.dispatch = "dispatched"
+        raise
+    except asyncio.CancelledError as exc:
+        primary_error = exc
+        raise
     finally:
-        failures = []
+        failures, interrupted = [], None
         for released, code in reversed(pressed):
             if released in modifiers:
                 mask &= ~modifiers[released][0]
             try:
-                await browser.dispatch_input(
+                await browser.release_input(
                     page,
                     "Input.dispatchKeyEvent",
                     {"type": "keyUp", "key": released, "windowsVirtualKeyCode": code, "modifiers": mask},
                 )
+            except DialogInterrupted as exc:
+                interrupted = exc
             except BrowserError as exc:
                 failures.append(f"{released}: {exc}")
-        if failures:
+        if failures and not isinstance(primary_error, asyncio.CancelledError):
             raise BrowserError("Key release failed: " + "; ".join(failures), dispatch="unknown")
+        if interrupted is not None and primary_error is None:
+            interrupted.dispatch = "dispatched"
+            raise interrupted
 
 
 async def interact(browser: Chromium, page: Page, action: Action, *, revision: str = "") -> str:
     target, temporary, dispatch = "", False, "not_dispatched"
     initial_navigation = page.navigation
-    result: dict = {"dispatch": dispatch, "verification": "unverified"}
+    result: dict = {"verification": "unverified"}
+    reading_state = False
+
+    async def verify_focus() -> None:
+        await focus(browser, page, target, revision, require_current=True)
+
     try:
         browser.require_document(page)
         if page.requires_observation:
@@ -207,13 +242,14 @@ async def interact(browser: Chromium, page: Page, action: Action, *, revision: s
             await pointer(browser, page, action, action.target)
             dispatch = "dispatched"
         elif isinstance(action, Scroll):
-            result["detail"] = await browser.scroll(page, x=action.x, y=action.y, target=target, revision=revision)
+            result.update(await browser.scroll(page, x=action.x, y=action.y, target=target, revision=revision))
             dispatch = "dispatched"
-            result["verification"] = "passed"
+            if "moved" in result:
+                result["verification"] = "passed" if result["moved"] or (action.x == action.y == 0) else "failed"
         elif isinstance(action, Press):
             if target:
                 await focus(browser, page, target, revision)
-            await press(browser, page, action.key)
+            await press(browser, page, action.key, before_key=verify_focus if target else None)
             dispatch = "dispatched"
         elif isinstance(action, TypeText):
             await focus(browser, page, target, revision, editable=True)
@@ -226,80 +262,93 @@ async def interact(browser: Chromium, page: Page, action: Action, *, revision: s
                     literal=True,
                 )
                 dispatch = "dispatched"
-        elif isinstance(action, (Click, Hover, Fill)):
-            if isinstance(action, Click):
-                for count in range(1, action.count + 1):
-                    await browser.element(page, target, revision, button=action.button, count=count)
-                    dispatch = "dispatched"
-            else:
-                await browser.element(
-                    page,
-                    target,
-                    revision,
-                    fill=action.text if isinstance(action, Fill) else None,
-                    hover=isinstance(action, Hover),
-                )
+        elif isinstance(action, Click):
+            for count in range(1, action.count + 1):
+                await browser.element(page, target, revision, button=action.button, count=count)
                 dispatch = "dispatched"
+        elif isinstance(action, (Hover, Fill)):
+            await browser.element(
+                page,
+                target,
+                revision,
+                fill=action.text if isinstance(action, Fill) else None,
+                hover=isinstance(action, Hover),
+            )
+            dispatch = "dispatched"
         elif isinstance(action, Check):
             before = await state(browser, page, target, revision)
-            if (
-                before["disabled"]
-                or before["readonly"]
-                or before["checked"] not in (True, False, "true", "false", "mixed")
-            ):
+            checked = before["checked"]
+            if not before["connected"] or before["disabled"] or before["readonly"] or checked is None:
                 raise BrowserError("Check requires an enabled checkbox, radio or ARIA checkable control.")
-            if before["checked"] not in (action.checked, str(action.checked).lower()):
+            if not action.checked and before["type"] == "radio" and checked is True:
+                raise BrowserError("A checked native radio cannot be unchecked by clicking it. Select another radio.")
+            if checked not in (action.checked, str(action.checked).lower()):
                 await browser.element(page, target, revision)
                 dispatch = "dispatched"
         elif isinstance(action, Select):
             async with browser.node(page, target, revision) as (_, frame, identity):
                 browser.reference(page, target, revision)
-                response = await browser.send(
-                    "Runtime.callFunctionOn",
-                    {
-                        "objectId": identity,
-                        "returnByValue": True,
-                        "functionDeclaration": """function(values,by){
-                        if(!this.isConnected||this.tagName!=='SELECT'||this.matches(':disabled')||this.closest('[inert]'))return {error:'Select requires an enabled native select.'};
+                selected = await browser.call_on(
+                    page,
+                    frame,
+                    identity,
+                    """function(values,by){
+                        if(!this.isConnected||this.tagName!=='SELECT'||this.matches(':disabled')||INERT(this))
+                            return {error:'Select requires an enabled native select.'};
                         if(!this.multiple&&values.length!==1)return {error:'Single select requires one option.'};
                         const selected=[];
                         for(const value of values){const matches=Array.from(this.options).filter(o=>o[by]===value);
-                            if(matches.length!==1||matches[0].disabled||matches[0].parentElement.disabled)return {error:'Option is missing, ambiguous or disabled.'};
+                            if(matches.length!==1||matches[0].disabled||matches[0].parentElement.disabled)
+                                return {error:'Option is missing, ambiguous or disabled.'};
                             selected.push(matches[0]);}
                         for(const option of this.options)option.selected=selected.includes(option);
                         this.dispatchEvent(new Event('input',{bubbles:true}));this.dispatchEvent(new Event('change',{bubbles:true}));
                         return {values:selected.map(o=>o.value)};
-                    }""",
-                        "arguments": [{"value": action.values}, {"value": action.by}],
-                    },
-                    frame,
+                    }""".replace("INERT", f"({INERT})"),
+                    action.values,
+                    action.by,
+                    mutation=True,
                 )
-                selected = response.get("result", {}).get("value")
                 if not isinstance(selected, dict):
                     raise BrowserError("Select outcome is unknown. Read the form before retrying.", dispatch="unknown")
                 if "error" in selected:
                     raise BrowserError(selected["error"])
                 dispatch = "dispatched"
                 result["selected"] = selected["values"]
-        if target in page.elements and page.revision == revision and not page.dialog:
-            after = await state(browser, page, target, revision, action.text if isinstance(action, Fill) else None)
+        if not isinstance(action, Scroll) and target in page.elements and page.revision == revision and not page.dialog:
+            reading_state = True
+            after = await state(
+                browser,
+                page,
+                target,
+                revision,
+                action.text if isinstance(action, Fill) else None,
+                selected_by=action.by if isinstance(action, Select) else "value",
+            )
+            selected = after.pop("selectedLabels", after.get("selected"))
             result["state"] = after
-            if isinstance(action, Fill):
-                result["verification"] = "passed" if after["matches"] else "failed"
-            elif isinstance(action, Check):
-                result["verification"] = (
-                    "passed" if after["checked"] in (action.checked, str(action.checked).lower()) else "failed"
-                )
-            elif isinstance(action, Select):
-                result["verification"] = "passed" if set(after["selected"]) == set(result["selected"]) else "failed"
+            if after["connected"]:
+                if isinstance(action, Fill):
+                    result["verification"] = "passed" if after["matches"] else "failed"
+                elif isinstance(action, Check):
+                    result["verification"] = (
+                        "passed" if after["checked"] in (action.checked, str(action.checked).lower()) else "failed"
+                    )
+                elif isinstance(action, Select):
+                    result["verification"] = "passed" if sorted(selected) == sorted(action.values) else "failed"
     except BrowserError as exc:
         result["error"] = str(exc)
-        if dispatch == "not_dispatched":
+        if not reading_state and (dispatch == "not_dispatched" or exc.dispatch == "unknown"):
             dispatch = exc.dispatch
     finally:
         page.visual = None
         if temporary:
             page.elements.pop(target, None)
+    if page.dialog is not None:
+        result["verification"] = "unverified"
+        if isinstance(action, Scroll):
+            for field in ("before", "after", "moved"):
+                result.pop(field, None)
     result.update(
         dispatch=dispatch,
         url=page.url,
@@ -350,27 +399,23 @@ async def condition_met(browser: Chromium, page: Page, condition: Condition, rev
         key = target.ref
     try:
         async with browser.node(page, key, revision) as (_, frame, identity):
-            response = await browser.send(
-                "Runtime.callFunctionOn",
-                {
-                    "objectId": identity,
-                    "returnByValue": True,
-                    "functionDeclaration": """function(state){
+            met = await browser.call_on(
+                page,
+                frame,
+                identity,
+                """function(state){
                     const visible=this.isConnected&&this.checkVisibility({visibilityProperty:true});
-                    let disabled=this.matches(':disabled')||this.getAttribute('aria-disabled')==='true';
-                    for(let n=this;n;n=n.parentElement||n.getRootNode()?.host){disabled ||= !!n.inert;}
-                    const checked=typeof this.checked==='boolean'?this.checked:this.getAttribute('aria-checked');
+                    const disabled=this.matches(':disabled')||this.getAttribute('aria-disabled')==='true'||INERT(this);
+                    const checked=CHECKED(this);
                     return state==='hidden'?!visible:state==='visible'?visible:
                         state==='enabled'?visible&&!disabled:state==='disabled'?visible&&disabled:
                         state==='checked'?visible&&(checked===true||checked==='true'):
                         visible&&(checked===false||checked==='false');
-                 }""",
-                    "arguments": [{"value": condition.state}],
-                },
-                frame,
+                }""".replace("CHECKED", f"({CHECKED})").replace("INERT", f"({INERT})"),
+                condition.state,
             )
         browser.reference(page, key, revision)
-        return response.get("result", {}).get("value") is True
+        return met is True
     finally:
         if temporary:
             page.elements.pop(key, None)

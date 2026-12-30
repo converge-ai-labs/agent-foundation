@@ -5,6 +5,24 @@ from dataclasses import dataclass, field
 
 from . import BrowserQuery
 
+_LINE_BREAKS = str.maketrans({"\r": r"\r", "\n": r"\n", "\u0085": r"\u0085", "\u2028": r"\u2028", "\u2029": r"\u2029"})
+
+
+def single_line(text: str) -> str:
+    return text.translate(_LINE_BREAKS)
+
+
+def excerpt(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def field_text(text: str, limit: int) -> str:
+    return excerpt(single_line(excerpt(text, limit)), limit)
+
+
+def quoted(text: str) -> str:
+    return single_line(json.dumps(excerpt(text, 300), ensure_ascii=False))
+
 
 @dataclass
 class DomNode:
@@ -33,11 +51,7 @@ class Row:
         )
 
     def text(self) -> str:
-        return (
-            "  " * min(self.depth, 12)
-            + f"{self.role}: {json.dumps(self.name[:300], ensure_ascii=False)}"
-            + self.details
-        )
+        return "  " * min(self.depth, 12) + f"{field_text(self.role, 80)}: {quoted(self.name)}" + self.details
 
 
 @dataclass
@@ -124,6 +138,8 @@ def rows(ax_nodes: list[dict], dom: Document, root: int = 0) -> list[Row]:
         props = {item["name"]: item.get("value", {}).get("value") for item in node.get("properties", ())}
         show = not node.get("ignored") and role not in {"InlineTextBox", "none", "generic"}
         show = show and (allowed is None or backend in allowed)
+        if info is not None and not info.rendered and is_file_input(info):
+            show = False  # Expose once below, as an upload-only DOM reference.
         if show:
             details = []
             for state in (
@@ -140,32 +156,43 @@ def rows(ax_nodes: list[dict], dom: Document, root: int = 0) -> list[Row]:
             ):
                 value = props.get(state)
                 if value is not None:
-                    details.append(f"{state}={str(value).lower()}")
+                    details.append(f"{state}={field_text(str(value).lower(), 80)}")
             value = (
                 "[redacted]"
                 if attrs.get("type", "").lower() == "password"
                 else str(node.get("value", {}).get("value", info.value if info else ""))
             )
             if value:
-                details.append("value=" + json.dumps(value[:300], ensure_ascii=False))
+                details.append("value=" + quoted(value))
             for attr in ("type", "placeholder", "href"):
                 if attrs.get(attr):
-                    details.append(attr + "=" + json.dumps(attrs[attr][:300], ensure_ascii=False))
+                    details.append(attr + "=" + quoted(attrs[attr]))
             # Text nodes are readable rows, not independent interaction targets.
             reference = backend if role not in {"StaticText", "LineBreak", "RootWebArea"} else 0
             result.append(Row(reference, role, name, depth, " " + " ".join(details) if details else ""))
             represented.add(backend)
         pending.extend((child, depth + int(show)) for child in reversed(node.get("childIds", ())))
     for backend, node in dom.nodes.items():
-        if backend in represented or not node.rendered or (allowed is not None and backend not in allowed):
+        hidden_file = not node.rendered and is_file_input(node)
+        if (
+            backend in represented
+            or (not node.rendered and not hidden_file)
+            or (allowed is not None and backend not in allowed)
+        ):
             continue
         attrs = node.attributes
         if node.clickable or node.tag in {"input", "textarea", "select", "canvas", "iframe", "form", "table"}:
             role = attrs.get("role") or ("button" if node.clickable else node.tag)
             name = attrs.get("aria-label") or attrs.get("title") or attrs.get("placeholder") or attrs.get("name", "")
-            details = " type=" + json.dumps(attrs["type"]) if "type" in attrs else ""
+            details = " type=" + quoted(attrs["type"]) if "type" in attrs else ""
+            if hidden_file:
+                details += " hidden=true upload-only"
             result.append(Row(backend, role, name, 0, details))
     return result
+
+
+def is_file_input(node: DomNode) -> bool:
+    return node.tag == "input" and node.attributes.get("type", "").lower() == "file"
 
 
 # Runs against a document or a resolved region, including its open shadow roots.

@@ -615,7 +615,12 @@ async def test_host_can_return_takeover_guidance_without_waiting_or_replaying():
         state.screenshot = ("s1", "old-image")
         tools = owner.get_toolset().tools
         result = await tools[name].function_schema.call(args, None)
-        assert (result.return_value if isinstance(result, ToolReturn) else result) == notify.return_value
+        expected = (
+            {"ok": False, "dispatch": "not_dispatched", "error": notify.return_value}
+            if method in {"js", "cdp"}
+            else notify.return_value
+        )
+        assert (result.return_value if isinstance(result, ToolReturn) else result) == expected
         notify.assert_called_once_with()
         backend.wait_for_handback.assert_not_awaited()
         assert not state.references and not state.tabs and state.screenshot is None
@@ -815,7 +820,76 @@ async def test_codeact_and_native_calls_use_the_same_named_browser_catalog():
             browser_bindings=(BrowserBinding("primary", default), BrowserBinding("other", other))
         ),
     )
-    assert tool_execution_value(seen[0].content, seen[0].metadata) == ["default-page", "other-page"]
-    assert tool_execution_value(seen[1].content, seen[1].metadata) == "other-page"
+    assert tool_execution_value(seen[0].content, seen[0].metadata) == [
+        {"ok": True, "value": "default-page"},
+        {"ok": True, "value": "other-page"},
+    ]
+    assert tool_execution_value(seen[1].content, seen[1].metadata) == {"ok": True, "value": "other-page"}
     default.js.assert_awaited_once_with("document.title")
     assert other.js.await_count == 2
+
+
+async def test_observe_ref_projection_counts_only_explicit_row_delimiters():
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.observe.return_value = BrowserObservation(
+        "URL: about:blank\nstatic: a\u2028b\u2029c\u0085d\nbutton: Confirm",
+        "revision",
+        (BrowserElement("confirm", "Confirm", 2),),
+    )
+    tools = BrowserUseCapability(backend).get_toolset().tools
+    text = await tools["browser_observe"].function_schema.call({}, None)
+    assert text.split("\n")[2] == "[e1] button: Confirm"
+    await tools["browser_act"].function_schema.call(
+        {"action": Click(kind="click", target=Ref(kind="ref", ref="e1"))}, None
+    )
+    assert backend.interact.call_args.args[0].target.ref == "confirm"
+
+
+@pytest.mark.parametrize("tool", ["js", "cdp"])
+async def test_programming_envelope_preserves_user_values_and_runtime_recovery(tool):
+    from a13n_harness.capabilities.browser import BrowserRuntimeChanged
+
+    backend = AsyncMock(spec=BrowserBackend)
+    collision = {"ok": False, "dispatch": "not_dispatched", "error": "Browser runtime changed."}
+    operation = getattr(backend, tool)
+    operation.side_effect = [collision, BrowserRuntimeChanged("Browser runtime changed.")]
+    owner = BrowserUseCapability(backend)
+    state = next(iter(owner._states.values()))
+    schema = owner.get_toolset().tools[f"browser_{tool}"].function_schema
+    params = {"expression": "1"} if tool == "js" else {"method": "DOM.getDocument"}
+    assert await schema.call(params, None) == {"ok": True, "value": collision}
+    state.tabs["t1"] = "old-tab"
+    response = await schema.call(params, None)
+    assert response == {
+        "ok": False,
+        "dispatch": "not_dispatched",
+        "error": "Browser runtime changed. The action was not dispatched. List browser_tabs or use browser_observe afresh.",
+    }
+    assert not state.tabs
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_upload_invalidates_screenshot_even_when_backend_rejects(failed):
+    from a13n_harness.capabilities.browser import BrowserScreenshot
+
+    backend = AsyncMock(spec=BrowserBackend)
+    backend.observe.return_value = BrowserObservation("page", "revision", (BrowserElement("file", "Upload"),))
+    backend.screenshot.return_value = BrowserScreenshot(b"jpeg", "image", 100, 100)
+    if failed:
+        backend.upload.side_effect = BrowserError("Browser rejected upload")
+    tools = BrowserUseCapability(backend).get_toolset().tools
+
+    async def call(name, /, **args):
+        schema = tools[f"browser_{name}"].function_schema
+        return await schema.call(schema.validator.validate_python(args), None)
+
+    await call("observe")
+    [shot, other] = [(await call("screenshot")).return_value["screenshot"] for _ in range(2)]
+    await call("files", action="upload", ref="e1", paths=["/host/test.txt"])
+    for ref in (shot, other):
+        result = await call(
+            "act", action={"kind": "click", "target": {"kind": "visual", "screenshot": ref, "x": 0.5, "y": 0.5}}
+        )
+        assert json.loads(result)["reason"] == "screenshot_unavailable"
+    backend.upload.assert_awaited_once()
+    backend.interact.assert_not_awaited()

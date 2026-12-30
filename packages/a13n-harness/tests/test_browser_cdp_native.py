@@ -427,7 +427,7 @@ await browser_js(expression="document.querySelector('input').value=''; document.
 await browser_cdp(method='Input.insertText', params={'text':'Native programming'})
 value = await browser_js(expression="Promise.resolve({message:document.querySelector('input').value})")
 root = await browser_cdp(method='DOM.getDocument', params={'depth':0})
-{'message':value['message'], 'node':root['root']['nodeName']}
+{'message':value['value']['message'], 'node':root['value']['root']['nodeName']}
 """),
                 ("browser_js", {"expression": "document.title='Changed before failure'; throw Error('later')"}),
                 ("browser_js", {"expression": "document.title"}),
@@ -450,11 +450,14 @@ root = await browser_cdp(method='DOM.getDocument', params={'depth':0})
             "node": "#document",
         }
         assert "earlier effects" in str(seen[2].content)
-        assert tool_execution_value(seen[3].content, seen[3].metadata) == "Changed before failure"
+        assert tool_execution_value(seen[3].content, seen[3].metadata) == {
+            "ok": True,
+            "value": "Changed before failure",
+        }
         assert "JSON value" in str(seen[4].content)
         assert "outside the selected-page" in str(seen[5].content)
         assert "Correct the request" in str(seen[6].content)
-        assert tool_execution_value(seen[7].content, seen[7].metadata) == 4
+        assert tool_execution_value(seen[7].content, seen[7].metadata) == {"ok": True, "value": 4}
 
 
 async def test_programming_dialog_can_be_handled_without_replaying(isolated_backend):
@@ -847,7 +850,7 @@ async def test_semantic_wait_preserves_refs_and_observes_future_controls(isolate
         result = json.loads(
             await call("browser_act", action={"kind": "click", "target": {"kind": "locator", "name": "Original"}})
         )
-        assert result["dispatch"] == "not_dispatched" and "no click" in result["error"], result
+        assert result["dispatch"] == "not_dispatched" and "no click" in result["error"].lower(), result
         assert await backend.browser.evaluate(backend.page, "document.body.dataset.clicked") is None
 
 
@@ -1287,3 +1290,383 @@ async def test_attach_keeps_runtime_reporting_opt_in_for_page_and_cross_site_fra
         for identity, session in page.frame_sessions.items():
             await browser.send("Runtime.enable", page=Frame(identity, session))
         assert {page.session, *page.frame_sessions.values()} <= contexts
+
+
+async def _fixture_tools(backend, markup):
+    from urllib.parse import quote
+
+    tools = BrowserUseCapability(backend).get_toolset().tools
+
+    async def call(name, /, **kwargs):
+        schema = tools[f"browser_{name}"].function_schema
+        return await schema.call(schema.validator.validate_python(kwargs), None)
+
+    await call("navigate", url="data:text/html," + quote(f"<!doctype html>{markup}"))
+    return call
+
+
+def _locator(name):
+    return {"kind": "locator", "name": name}
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+async def test_padded_scaled_iframe_click_projects_from_content_box(isolated_backend, mirror):
+    async with isolated_backend() as backend:
+        scale = "scale(-1.4, 1.2)" if mirror else "scale(1.4, 1.2)"
+        call = await _fixture_tools(
+            backend,
+            f"""
+            <iframe style="margin:40px;width:150px;height:90px;border:8px solid;padding:19px 24px;
+              transform:{scale};transform-origin:top left;position:relative;left:{340 if mirror else 0}px"
+              srcdoc="<body style='margin:0'><button style='width:18px;height:18px;padding:0'
+                aria-label='Small target' onclick='parent.clicked=(parent.clicked||0)+1'>X</button>"></iframe>
+        """,
+        )
+        obs = await call("observe", name="Small target")
+        assert "Frame 1: about:srcdoc" in obs
+        [ref] = re.findall(r"\[(e\d+)\]", obs)
+        subtree = await call("observe", ref=ref)
+        assert "Frame 1: about:srcdoc" in subtree and f"[{ref}] button" in subtree
+        action = {"kind": "click", "target": {"kind": "ref", "ref": ref}}
+        result = json.loads(await call("act", action=action))
+        clicks = await backend.browser.evaluate(backend.page, "window.clicked||0")
+        if mirror:
+            assert result["dispatch"] == "not_dispatched" and "unsupported geometry" in result["error"], result
+            assert clicks == 0
+        else:
+            assert result["dispatch"] == "dispatched" and clicks == 1, result
+
+
+@pytest.mark.parametrize("inside_frame", [False, True])
+async def test_sticky_footer_recovery_and_bounded_blocker(isolated_backend, inside_frame):
+    async with isolated_backend() as backend:
+        if inside_frame:
+            control = """<iframe id="placed" style="height:90px;border:0" srcdoc="<button
+                onclick='parent.clicks=(parent.clicks||0)+1'>Start</button>"></iframe>"""
+        else:
+            control = """<button id="placed" onclick="window.clicks=(window.clicks||0)+1">Start</button>"""
+        call = await _fixture_tools(
+            backend,
+            f"""
+            <style>body{{height:2500px}} #placed{{position:absolute;top:calc(100vh - 95px);left:20px}}
+            footer{{position:fixed;bottom:0;height:110px;width:100%;left:0;background:white}}</style>
+            {control}<footer role="banner" aria-label="Cookie notice">Consent</footer>
+        """,
+        )
+        await call("observe", name="Start")
+        action = {"kind": "click", "target": _locator("Start")}
+        result = json.loads(await call("act", action=action))
+        assert result["dispatch"] == "dispatched", result
+        assert await backend.browser.evaluate(backend.page, "scrollY>0 && window.clicks===1") is True
+        await backend.browser.evaluate(backend.page, "document.querySelector('footer').style.height='100%'")
+        result = json.loads(await call("act", action=action))
+        assert result["dispatch"] == "not_dispatched" and "covered" in result["error"], result
+        assert "footer, banner, Cookie notice" in result["error"]
+        assert await backend.browser.evaluate(backend.page, "window.clicks") == 1
+
+
+@pytest.mark.parametrize("kind", ["fill", "press", "press-with-modifier"])
+async def test_microtask_focus_change_never_writes_to_replacement(isolated_backend, kind):
+    async with isolated_backend() as backend:
+        onfocus = "" if kind == "press-with-modifier" else 'onfocus="queueMicrotask(()=>other.focus())"'
+        onkeydown = (
+            "onkeydown=\"if(event.key==='Shift')queueMicrotask(()=>other.focus())\""
+            if kind == "press-with-modifier"
+            else ""
+        )
+        call = await _fixture_tools(
+            backend,
+            f"""
+            <input id="original" aria-label="Original" value="old" {onfocus} {onkeydown}>
+            <input id="other" aria-label="Other" value="keep">
+        """,
+        )
+        await call("observe")
+        fields = (
+            {"kind": "fill", "text": "wrong"}
+            if kind == "fill"
+            else {
+                "kind": "press",
+                "key": "Shift+q" if kind == "press-with-modifier" else "q",
+            }
+        )
+        result = json.loads(await call("act", action={"target": _locator("Original"), **fields}))
+        assert result["dispatch"] == "not_dispatched" and result["verification"] == "unverified", result
+        assert await backend.browser.evaluate(
+            backend.page, "[original.value,other.value,document.activeElement.id]"
+        ) == [
+            "old",
+            "keep",
+            "other",
+        ]
+
+
+async def test_check_only_accepts_checkables_and_mixed_is_neither_wait_state(isolated_backend):
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            """
+            <input type="button" aria-label="Ordinary" onclick="window.clicked=true" aria-checked="true">
+            <input type="checkbox" id="mixed" aria-label="Mixed">
+            <input type="radio" aria-label="Chosen radio" checked>
+            <button role="switch" aria-label="Switch" aria-checked="false"
+              onclick="this.setAttribute('aria-checked','true')">Switch</button>
+            <script>mixed.indeterminate=true</script>
+        """,
+        )
+        await call("observe")
+        for name in ("Ordinary", "Chosen radio"):
+            result = json.loads(await call("act", action={"kind": "check", "target": _locator(name), "checked": False}))
+            assert result["dispatch"] == "not_dispatched", result
+            assert ("cannot be unchecked" if name == "Chosen radio" else "checkable") in result["error"]
+        assert await backend.browser.evaluate(backend.page, "Boolean(window.clicked)") is False
+        for name, check_state in [("Ordinary", "unchecked"), ("Mixed", "checked"), ("Mixed", "unchecked")]:
+            result = json.loads(
+                await call(
+                    "wait",
+                    timeout=0.3,
+                    condition={
+                        "kind": "element",
+                        "target": _locator(name),
+                        "state": check_state,
+                    },
+                )
+            )
+            assert result["verification"] == "timed_out", result
+        result = json.loads(await call("act", action={"kind": "check", "target": _locator("Mixed"), "checked": False}))
+        assert result["dispatch"] == "dispatched" and result["state"]["checked"] is True, result
+        result = json.loads(await call("act", action={"kind": "check", "target": _locator("Switch")}))
+        assert result["verification"] == "passed" and result["state"]["checked"] == "true", result
+
+
+async def test_hidden_file_upload_expires_latest_screenshot(isolated_backend, tmp_path):
+    host_file = tmp_path / "upload.txt"
+    host_file.write_text("authorized test upload")
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            """
+            <input type="file" id="file" hidden aria-label="Hidden file">
+            <input hidden aria-label="Hidden other">
+        """,
+        )
+        obs = await call("observe")
+        assert "Hidden other" not in obs
+        [line] = [line for line in obs.splitlines() if "Hidden file" in line]
+        assert "hidden=true upload-only" in line
+        [ref] = re.findall(r"\[(e\d+)\]", line)
+        shot = (await call("screenshot")).return_value["screenshot"]
+        token = backend.page.visual
+        await call("files")
+        missed = json.loads(await call("files", action="upload", ref="e999", paths=[str(host_file)]))
+        assert missed["reason"] == "reference_unavailable"
+        assert backend.page.visual is token
+        assert "Host files selected" in await call("files", action="upload", ref=ref, paths=[str(host_file)])
+        assert backend.page.visual is None
+        assert await backend.browser.evaluate(backend.page, "file.files[0].name") == "upload.txt"
+        result = json.loads(
+            await call(
+                "act",
+                action={
+                    "kind": "click",
+                    "target": {"kind": "visual", "screenshot": shot, "x": 0.5, "y": 0.5},
+                },
+            )
+        )
+        assert result["reason"] == "screenshot_unavailable"
+
+
+async def test_select_and_upload_reject_inert_shadow_descendants(isolated_backend, tmp_path):
+    host_file = tmp_path / "upload.txt"
+    host_file.write_text("test")
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            """
+            <div id="host"></div><script>
+                const shadow = host.attachShadow({mode:'open'});
+                shadow.innerHTML='<input type="file" aria-label="Shadow file">'
+                  +'<select aria-label="Shadow select"><option>A</option><option>B</option></select>';
+            </script>
+        """,
+        )
+        obs = await call("observe")
+        [ref] = re.findall(r"\[(e\d+)\].*Shadow file", obs)
+        [select] = re.findall(r"\[(e\d+)\].*Shadow select", obs)
+        await backend.browser.evaluate(backend.page, "host.inert=true")
+        result = json.loads(
+            await call(
+                "act",
+                action={
+                    "kind": "select",
+                    "target": {"kind": "ref", "ref": select},
+                    "values": ["B"],
+                },
+            )
+        )
+        assert result["dispatch"] == "not_dispatched" and "enabled" in result["error"], result
+        assert "enabled file input" in await call("files", action="upload", ref=ref, paths=[str(host_file)])
+        assert await backend.browser.evaluate(backend.page, "host.shadowRoot.querySelector('input').files.length") == 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "value"),
+    [
+        ("date", "2026-12-30"),
+        ("time", "12:34"),
+        ("datetime-local", "2026-12-30T12:34"),
+        ("month", "2026-12"),
+        ("week", "2026-W51"),
+    ],
+)
+async def test_date_time_fill_validates_then_sets_native_values(isolated_backend, kind, value):
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            f"""
+            <input id="field" aria-label="Date control" type="{kind}">
+            <script>window.events=[]; for(const type of ['input','change'])
+                document.addEventListener(type, e=>events.push([e.type,e.target.value]));</script>
+        """,
+        )
+        await call("observe")
+        action = {"kind": "fill", "target": _locator("Date control")}
+        result = json.loads(await call("act", action={**action, "text": value}))
+        assert (result["dispatch"], result["verification"], result["state"]["value"]) == (
+            "dispatched",
+            "passed",
+            value,
+        ), result
+        invalid = json.loads(await call("act", action={**action, "text": "invalid"}))
+        assert invalid["dispatch"] == "not_dispatched" and "invalid" in invalid["error"], invalid
+        assert await backend.browser.evaluate(backend.page, "[field.value,window.events]") == [
+            value,
+            [["input", value], ["change", value]],
+        ]
+        cleared = json.loads(await call("act", action={**action, "text": ""}))
+        assert cleared["verification"] == "passed" and cleared["state"]["value"] == "", cleared
+
+
+async def test_select_verifies_requested_labels_and_detached_check_or_select_is_unverified(isolated_backend):
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            """
+            <select aria-label="Reverting select" onchange="this.selectedIndex=0">
+              <option value="same">First</option><option value="same">Second</option></select>
+            <select aria-label="Detached select" onchange="this.remove()"><option>Before</option><option>After</option></select>
+            <input type="checkbox" aria-label="Detached check" onchange="this.remove()">
+        """,
+        )
+        await call("observe")
+        result = json.loads(
+            await call(
+                "act",
+                action={
+                    "kind": "select",
+                    "target": _locator("Reverting select"),
+                    "by": "label",
+                    "values": ["Second"],
+                },
+            )
+        )
+        assert result["dispatch"] == "dispatched" and result["verification"] == "failed", result
+        for action in (
+            {"kind": "select", "target": _locator("Detached select"), "values": ["After"]},
+            {"kind": "check", "target": _locator("Detached check")},
+        ):
+            result = json.loads(await call("act", action=action))
+            assert result["dispatch"] == "dispatched" and result["verification"] == "unverified", result
+
+
+async def test_scroll_reports_actual_positions_and_boundary(isolated_backend):
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            """
+            <body style="height:2000px">
+              <section aria-label="Scroll region" style="height:100px;overflow:auto">
+                <div style="height:400px">Scroll test</div>
+              </section>
+        """,
+        )
+        await call("observe")
+        for y, before, after, moved, verification in [
+            (-150, 0, 0, False, "failed"),
+            (150, 0, 150, True, "passed"),
+            (0, 150, 150, False, "passed"),
+        ]:
+            result = json.loads(await call("act", action={"kind": "scroll", "x": 0, "y": y}))
+            assert (result["dispatch"], result["verification"], result["moved"]) == ("dispatched", verification, moved)
+            assert (result["before"], result["after"]) == ([0, before], [0, after])
+        nested = json.loads(
+            await call("act", action={"kind": "scroll", "target": _locator("Scroll region"), "x": 0, "y": 30})
+        )
+        assert (nested["verification"], nested["before"], nested["after"], nested["moved"]) == (
+            "passed",
+            [0, 0],
+            [0, 30],
+            True,
+        )
+
+
+@pytest.mark.parametrize("during", ["focus", "fill", "select", "file", "scroll"])
+async def test_native_action_yields_dialog_and_keeps_dispatch_truthful(isolated_backend, tmp_path, during):
+    host_file = tmp_path / "upload.txt"
+    host_file.write_text("test")
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            f"""
+            <input aria-label="Field" onfocus="if('{during}'==='focus')alert('focus')" oninput="alert('fill')">
+            <select aria-label="Plan" onchange="alert('select')"><option>A</option><option>B</option></select>
+            <input type="file" aria-label="Upload" onchange="alert('file')">
+            <script>const original=scrollBy.bind(window); window.scrollBy=(...args)=>{{alert('scroll');original(...args)}};</script>
+        """,
+        )
+        obs = await call("observe")
+        async with asyncio.timeout(3):
+            if during == "file":
+                [ref] = re.findall(r"\[(e\d+)\].*Upload", obs)
+                raw = await call("files", action="upload", ref=ref, paths=[str(host_file)])
+            else:
+                action = {
+                    "scroll": {"kind": "scroll", "x": 0, "y": 100},
+                    "select": {"kind": "select", "target": _locator("Plan"), "values": ["B"]},
+                }.get(during, {"kind": "fill", "target": _locator("Field"), "text": "value"})
+                raw = await call("act", action=action)
+            result = json.loads(raw)
+            assert result["dialog_pending"] is True and result["verification"] == "unverified", result
+            assert result["dispatch"] == ("not_dispatched" if during == "focus" else "dispatched"), result
+            assert not {"before", "after", "moved"} & result.keys()
+            assert f'"message": "{during}"' in await call("dialog", action="inspect")
+            assert "answered" in await call("dialog", action="accept")
+
+
+async def test_native_programming_envelope_preserves_null_and_raw_exception_details(isolated_backend):
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(backend, "<title>Envelopes</title>")
+        assert await call("js", expression="undefined") == {"ok": True, "value": None}
+        inner = {"ok": False, "dispatch": "unknown", "error": "page data"}
+        assert await call("js", expression=f"({json.dumps(inner)})") == {"ok": True, "value": inner}
+        result = await call("cdp", method="Runtime.evaluate", params={"expression": "throw Error('fixture')"})
+        assert result["ok"] is True and "exceptionDetails" in result["value"]
+        result = await call("js", expression="throw Error('fixture')")
+        assert result["ok"] is False and result["dispatch"] == "dispatched" and "earlier effects" in result["error"]
+
+
+async def test_double_click_does_not_retry_occlusion_after_the_first_click(isolated_backend):
+    async with isolated_backend() as backend:
+        call = await _fixture_tools(
+            backend,
+            """
+            <style>body{height:2400px} button{position:absolute;top:calc(100vh - 80px);left:20px}
+                footer{position:fixed;bottom:0;height:110px;width:100%;left:0;background:white}</style>
+            <button onclick="window.clicks=(window.clicks||0)+1;document.querySelector('footer').hidden=false;">Start</button>
+            <footer hidden>Cookie notice</footer>
+        """,
+        )
+        await call("observe")
+        report = json.loads(await call("act", action={"kind": "click", "target": _locator("Start"), "count": 2}))
+        assert report["dispatch"] == "dispatched" and "covered" in report["error"], report
+        assert await backend.browser.evaluate(backend.page, "[scrollY,window.clicks]") == [0, 1]

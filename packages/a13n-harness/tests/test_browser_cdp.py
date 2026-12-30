@@ -43,9 +43,7 @@ async def test_standalone_backend_supplies_capability_tools_without_ui(browser):
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "node-one"}}
         if method == "Runtime.callFunctionOn":
-            if params["functionDeclaration"].startswith("function(x,y)"):
-                return {"result": {"value": True}}
-            return {"result": {"value": {"x": 20, "y": 30, "type": "button"}}}
+            return {"result": {"value": {"points": [[20, 30]], "connected": True}}}
         return {}
 
     browser.client.send_raw.side_effect = send
@@ -191,9 +189,7 @@ async def test_dialog_completion_does_not_wait_for_paused_input_or_leak_node_han
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "alert-node"}}
         if method == "Runtime.callFunctionOn":
-            if params["functionDeclaration"].startswith("function(x,y)"):
-                return {"result": {"value": True}}
-            return {"result": {"value": {"x": 5, "y": 5, "type": "button"}}}
+            return {"result": {"value": {"points": [[5, 5]], "connected": True}}}
         if method == "Input.dispatchMouseEvent" and params["type"] == "mouseReleased":
             browser._dialog_opened({"type": "alert", "message": "fixture"}, page.session)
             await released.wait()
@@ -292,7 +288,13 @@ async def test_navigation_before_mutation_rejects_stale_target(browser, stage):
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "node"}}
         if method == "Runtime.callFunctionOn":
-            return {"result": {"value": {"x": 10, "y": 10, "type": "text", "multiple": True}}}
+            function = params["functionDeclaration"]
+            value = {"points": [[10, 10]], "multiple": True}
+            if "createElement('input')" in function:
+                value = "text"
+            elif "this.focus(" in function:
+                value = True
+            return {"result": {"value": value}}
         return {}
 
     browser.client.send_raw.side_effect = send
@@ -320,9 +322,7 @@ async def test_navigation_caused_by_mouse_press_still_releases_gesture(browser):
         if method == "DOM.resolveNode":
             return {"object": {"objectId": "node"}}
         if method == "Runtime.callFunctionOn":
-            if params["functionDeclaration"].startswith("function(x,y)"):
-                return {"result": {"value": True}}
-            return {"result": {"value": {"x": 10, "y": 10, "type": "button"}}}
+            return {"result": {"value": {"points": [[10, 10]], "connected": True}}}
         if method == "Input.dispatchMouseEvent" and params["type"] == "mousePressed":
             browser._within_document({"frameId": "frame", "url": "https://example.com/result"}, session)
         return {}
@@ -864,3 +864,334 @@ async def test_selected_page_reattach_timeout_reports_dialog_guidance(browser, m
     monkeypatch.setattr(browser, "attach", timeout_attach)
     with pytest.raises(BrowserError, match="modal JavaScript dialog"):
         await scope._selected_page()
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+async def test_observation_budget_keeps_progress_and_ref_with_an_oversized_first_row(browser, monkeypatch, offset):
+    from a13n_harness.capabilities.browser import BrowserQuery
+    from a13n_harness.capabilities.browser.cdp import Frame
+    from a13n_harness.capabilities.browser.snapshot import Row
+
+    long_url = "data:text/html," + "x" * 30000 + "\nnot a frame"
+    page = Page("one", "session", url=long_url)
+    root = Frame("root", page.session, url=long_url)
+    child = Frame("child", page.session, parent=root.identity, url=long_url)
+    frames = (root, child)
+    rows = [(child, Row(n + 1, "button", f"Choice {n}", 0, " " + "x" * 30000)) for n in range(3)]
+    monkeypatch.setattr(browser, "semantic", AsyncMock(return_value=(frames, rows)))
+    monkeypatch.setattr(browser, "viewport", AsyncMock(return_value=BrowserSize(width=800, height=600)))
+    observation = await browser.observe(page, BrowserQuery(offset=offset, limit=1000))
+    assert len(observation.text) <= 24000
+    url, frame, choice, footer = observation.text.split("\n")
+    assert url.startswith("URL: data:") and frame.startswith("Frame 1: data:")
+    assert url.endswith("…") and frame.endswith("…")
+    assert choice.startswith(f'button: "Choice {offset}"') and choice.endswith("…")
+    assert len(observation.elements) == 1 and observation.elements[0].line == 2
+    assert page.elements[observation.elements[0].target].backend == offset + 1
+    assert f"Rows: 1 of 3; offset={offset}." in footer and f"offset={offset + 1}," in footer
+
+
+async def test_observation_budget_counts_all_frame_headers_and_footer(browser, monkeypatch):
+    from a13n_harness.capabilities.browser import BrowserQuery
+    from a13n_harness.capabilities.browser.cdp import Frame
+    from a13n_harness.capabilities.browser.snapshot import Row
+
+    page = Page("one", "session")
+    frames = tuple(Frame(f"frame-{n}", page.session, url="data:text/html," + "a" * 4000) for n in range(32))
+    rows = [(frame, Row(n + 1, "button", f"Choice {n}", 0)) for n, frame in enumerate(frames)]
+    monkeypatch.setattr(browser, "semantic", AsyncMock(return_value=(frames, rows)))
+    monkeypatch.setattr(browser, "viewport", AsyncMock(return_value=BrowserSize(width=800, height=600)))
+    offset, observed = 0, []
+    while offset < len(rows):
+        obs = await browser.observe(page, BrowserQuery(offset=offset))
+        assert len(obs.text) < 24000
+        assert "Frame coverage is limited to 32 documents." in obs.text
+        for item in obs.elements:
+            assert obs.text.split("\n")[item.line - 1].startswith(f"Frame {len(observed)}:")
+            observed.append(item.description)
+        assert obs.elements
+        offset += len(obs.elements)
+    assert observed == [f"Choice {i}" for i in range(32)]
+
+
+def test_snapshot_display_is_single_line_bounded_and_hidden_fallback_is_file_only():
+    from a13n_harness.capabilities.browser.snapshot import Document, DomNode, rows
+
+    breaks = "\r\n\u2028\u2029\u0085"
+    kinds = Document(
+        {
+            1: DomNode(1, 0, "input", {"type": "file", "aria-label": "Upload"}),
+            2: DomNode(2, 0, "input", {"type": "text", "aria-label": "Do not expose"}),
+            3: DomNode(
+                3, 0, "div", {"role": breaks + "r" * 50000, "type": breaks + "t" * 50000}, clickable=True, rendered=True
+            ),
+            4: DomNode(4, 0, "button", {"placeholder": breaks + "p" * 2000}, rendered=True),
+        }
+    )
+    tree = [
+        {"nodeId": "one", "backendDOMNodeId": 1, "role": {"value": "button"}, "ignored": True},
+        {
+            "nodeId": "four",
+            "backendDOMNodeId": 4,
+            "role": {"value": "role" + breaks},
+            "name": {"value": "name" + breaks},
+            "value": {"value": "value" + breaks},
+        },
+    ]
+    decoded = rows(tree, kinds)
+    assert [row.backend for row in decoded] == [4, 1, 3]
+    assert "hidden=true upload-only" in decoded[1].text()
+    assert all(len(row.text().splitlines()) == 1 for row in decoded)
+    assert "name\\r\\n\\u2028\\u2029\\u0085" in decoded[0].text()
+    assert len(decoded[2].text()) < 430 and "…" in decoded[2].text()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ["resolve", "fill", "focus", "select", "scroll", "upload", "releaseObject", "visual", "visual-after-first-click"],
+)
+async def test_each_action_yields_to_a_modal_and_does_not_replay(browser, operation):
+    import json
+
+    from a13n_harness.capabilities.browser.actions import Fill, Scroll, Select, Visual
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+    from a13n_harness.capabilities.browser.visual import View
+
+    page = Page("one", "session", revision="observed")
+    frame = Frame("root", page.session)
+    page.frames[frame.identity] = frame
+    page.elements["ref"] = Node(1, frame.identity, frame.session)
+    browser.pages[page.target] = page
+    viewport = {"pageX": 0, "pageY": 0, "clientWidth": 100, "clientHeight": 100}
+    page.visual = View("shot", page.visual_epoch, viewport, {"x": 0, "y": 0, "width": 100, "height": 100})
+    unblock = asyncio.Event()
+    interrupted = 0
+    inserted = False
+    metric_calls = 0
+    hover_sent = False
+
+    async def send(method, params, session):
+        nonlocal inserted, interrupted, metric_calls, hover_sent
+        if method == "Page.handleJavaScriptDialog":
+            browser._dialog_closed({}, session)
+            unblock.set()
+            return {}
+        if method == "Input.insertText":
+            inserted = True
+        if method == "Page.getLayoutMetrics":
+            metric_calls += 1
+        if method == "Input.dispatchMouseEvent" and params.get("type") == "mouseMoved":
+            hover_sent = True
+        function = params.get("functionDeclaration", "")
+        triggers = {
+            "resolve": method == "DOM.resolveNode",
+            "fill": method == "Input.insertText",
+            "focus": "this.focus(" in function,
+            "select": "function(values,by)" in function,
+            "scroll": method == "Runtime.evaluate" and "scrollBy" in params.get("expression", ""),
+            "upload": method == "DOM.setFileInputFiles",
+            "releaseObject": method == "Runtime.releaseObject" and inserted,
+            "visual": method == "Page.getLayoutMetrics" and metric_calls == 2 and hover_sent,
+            "visual-after-first-click": method == "Page.getLayoutMetrics" and metric_calls == 3 and hover_sent,
+        }
+        if triggers[operation]:
+            interrupted += 1
+            browser._dialog_opened({"type": "alert", "message": operation}, session)
+            await unblock.wait()
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "field"}}
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": viewport}
+        if method == "Runtime.callFunctionOn":
+            value = (
+                "text"
+                if "createElement('input')" in function
+                else ({"multiple": False} if "this.webkitdirectory" in function else True)
+            )
+            return {"result": {"value": value}}
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    target = Ref(kind="ref", ref="ref")
+    async with asyncio.timeout(2):
+        if operation == "upload":
+            raw = await browser.upload(page, "ref", ("/test.txt",), revision="observed")
+        else:
+            action = {
+                "select": Select(kind="select", target=target, values=["B"]),
+                "scroll": Scroll(kind="scroll"),
+                **{
+                    kind: Click(kind="click", count=2, target=Visual(kind="visual", screenshot="shot", x=0.5, y=0.5))
+                    for kind in ("visual", "visual-after-first-click")
+                },
+            }.get(operation, Fill(kind="fill", target=target, text="value"))
+            raw = await interact(browser, page, action, revision="observed")
+        try:
+            report = json.loads(raw)
+            assert report["dialog_pending"] and report["verification"] == "unverified", report
+            assert report["dispatch"] == ("not_dispatched" if operation in {"focus", "resolve"} else "dispatched"), (
+                report
+            )
+            assert not {"before", "after", "moved"} & report.keys()
+            assert len(browser.tasks) == 1 and interrupted == 1
+            assert page.visual is None
+        finally:
+            await browser.dialog(page, "accept")
+            await asyncio.gather(*browser.tasks)
+    assert interrupted == 1
+    if operation == "resolve":
+        browser.client.send_raw.assert_any_await("Runtime.releaseObject", {"objectId": "field"}, page.session)
+    if operation.startswith("visual"):
+        assert metric_calls == (2 if operation == "visual" else 3)
+        events = [
+            call.args[1]["type"]
+            for call in browser.client.send_raw.await_args_list
+            if call.args[0] == "Input.dispatchMouseEvent"
+        ]
+        assert events == (["mouseMoved"] if operation == "visual" else ["mouseMoved", "mousePressed", "mouseReleased"])
+
+
+@pytest.mark.parametrize("action_kind", ["type", "click"])
+@pytest.mark.parametrize("failure", ["second_mutation", "readback"])
+async def test_action_preserves_partial_dispatch_uncertainty_but_not_readback_uncertainty(
+    browser, monkeypatch, action_kind, failure
+):
+    import json
+
+    from a13n_harness.capabilities.browser import interaction
+    from a13n_harness.capabilities.browser.actions import TypeText
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "session", revision="observed")
+    page.frames["root"] = Frame("root", page.session)
+    page.elements["ref"] = Node(1, "root", page.session)
+    error = BrowserError("transport failed", dispatch="unknown")
+    mutate = AsyncMock(side_effect=[None, error if failure == "second_mutation" else None])
+    readback = AsyncMock(side_effect=error)
+    monkeypatch.setattr(interaction, "focus", AsyncMock())
+    monkeypatch.setattr(interaction, "press", mutate)
+    monkeypatch.setattr(interaction, "state", readback)
+    monkeypatch.setattr(browser, "element", mutate)
+    target = Ref(kind="ref", ref="ref")
+    action = (
+        TypeText(kind="type", target=target, text="ab")
+        if action_kind == "type"
+        else Click(kind="click", target=target, count=2)
+    )
+    result = json.loads(await interact(browser, page, action, revision="observed"))
+    assert result["verification"] == "unverified" and result["error"] == "transport failed"
+    assert result["dispatch"] == ("unknown" if failure == "second_mutation" else "dispatched")
+    assert mutate.await_count == 2 and readback.await_count == int(failure == "readback")
+
+
+@pytest.mark.parametrize(
+    ("y", "before", "after", "expected"),
+    [
+        (10, [0, 0], [0, 10], "passed"),
+        (10, [0, 0], [0, 0], "failed"),
+        (0, [0, 0], [0, 0], "passed"),
+        (10, None, None, "unverified"),
+    ],
+)
+async def test_scroll_projects_actual_measurements(browser, y, before, after, expected):
+    import json
+
+    from a13n_harness.capabilities.browser.actions import Scroll
+
+    page = Page("one", "session")
+    outcome = None if before is None else {"before": before, "after": after}
+    browser.client.send_raw.return_value = {"result": {"value": outcome}}
+    result = json.loads(await interact(browser, page, Scroll(kind="scroll", y=y)))
+    assert result["dispatch"] == "dispatched" and result["verification"] == expected
+    if outcome is None:
+        assert not {"before", "after", "moved"} & result.keys()
+    else:
+        assert result["before"] == before and result["after"] == after and result["moved"] is (before != after)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "desired", "dispatch", "verification"),
+    [
+        (None, None, True, "not_dispatched", "unverified"),
+        ("mixed", {"connected": True, "checked": False}, False, "dispatched", "passed"),
+        (False, {"connected": False, "checked": True}, True, "dispatched", "unverified"),
+    ],
+)
+async def test_check_dispatches_only_for_checkable_state_and_verifies_connected_readback(
+    browser,
+    monkeypatch,
+    before,
+    after,
+    desired,
+    dispatch,
+    verification,
+):
+    import json
+
+    from a13n_harness.capabilities.browser import interaction
+    from a13n_harness.capabilities.browser.actions import Check
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "session", revision="observed")
+    page.frames["root"] = Frame("root", page.session)
+    page.elements["ref"] = Node(1, "root", page.session)
+    state = {
+        "connected": True,
+        "checked": before,
+        "disabled": False,
+        "readonly": False,
+        "type": "button" if before is None else "checkbox",
+    }
+    monkeypatch.setattr(interaction, "state", AsyncMock(side_effect=[state, after]))
+    pointer = AsyncMock()
+    monkeypatch.setattr(browser, "element", pointer)
+    result = json.loads(
+        await interact(
+            browser,
+            page,
+            Check(kind="check", target=Ref(kind="ref", ref="ref"), checked=desired),
+            revision="observed",
+        )
+    )
+    assert (result["dispatch"], result["verification"]) == (dispatch, verification), result
+    assert pointer.await_count == int(dispatch == "dispatched")
+
+
+@pytest.mark.parametrize(
+    ("selected_labels", "connected", "verification"),
+    [(["First"], True, "failed"), (["Second", "Second"], True, "failed"), (["Second"], False, "unverified")],
+)
+async def test_select_checks_exact_label_counts_and_connectivity(browser, selected_labels, connected, verification):
+    import json
+
+    from a13n_harness.capabilities.browser.actions import Select
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "session", revision="observed")
+    page.frames["root"] = Frame("root", page.session)
+    page.elements["ref"] = Node(1, "root", page.session)
+    calls = []
+
+    async def send(method, params, _session):
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "node"}}
+        if method != "Runtime.callFunctionOn":
+            return {}
+        args = [arg["value"] for arg in params["arguments"]]
+        calls.append(args)
+        value = (
+            {"values": ["shared"]}
+            if len(calls) == 1
+            else {
+                "connected": connected,
+                "selected": ["shared"] * len(selected_labels),
+                "selectedLabels": selected_labels,
+            }
+        )
+        return {"result": {"value": value}}
+
+    browser.client.send_raw.side_effect = send
+    action = Select(kind="select", target=Ref(kind="ref", ref="ref"), values=["Second"], by="label")
+    result = json.loads(await interact(browser, page, action, revision="observed"))
+    assert (result["dispatch"], result["verification"]) == ("dispatched", verification), result
+    assert calls == [[["Second"], "label"], [None, "label"]]

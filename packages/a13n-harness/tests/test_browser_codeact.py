@@ -591,3 +591,26 @@ async def test_cdp_drag_blocks_host_files_while_allowing_file_free_drag(scoped_b
         params = {"type": "dragEnter", "x": 20, "y": 20, "data": data}
         assert await backend.cdp("Input.dispatchDragEvent", params) == {}
         browser.client.send_raw.assert_awaited_once_with("Input.dispatchDragEvent", params, "session-one")
+
+
+@pytest.mark.parametrize("tool,arguments", [("js", "expression='pageData'"), ("cdp", "method='Runtime.evaluate'")])
+async def test_codeact_branches_on_the_envelope_even_when_the_page_returns_error_shaped_data(backend, tool, arguments):
+    operation = getattr(backend, tool)
+    operation.side_effect = [
+        {"ok": False, "dispatch": "unknown", "error": "this is page data"},
+        BrowserError("actual tool failure", dispatch="unknown"),
+    ]
+    _, seen, _ = await _run(
+        [
+            _code(f"""
+success = await browser_{tool}({arguments})
+failure = await browser_{tool}({arguments})
+[success['value']['error'] if success['ok'] else None,
+ failure['value'] if failure['ok'] else failure['dispatch'], failure['error']]
+""")
+        ],
+        capabilities=(BrowserUseCapability(),),
+        bindings=RunBindings.embedded(browser_backend=backend),
+    )
+    assert seen[0].outcome == "success", seen[0].content
+    assert value(seen[0]) == ["this is page data", "unknown", "actual tool failure"]
