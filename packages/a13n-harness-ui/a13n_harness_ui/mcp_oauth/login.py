@@ -14,13 +14,13 @@ from uuid import uuid4
 import httpx2
 from anyio import Event, fail_after
 from mcp.client.auth import OAuthFlowError
-from mcp.client.auth._token_request import retry_without_client_id
 from mcp.client.auth.oauth2 import PKCEParameters, check_registration_usable
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
     build_protected_resource_metadata_discovery_urls,
     create_client_registration_request,
     create_oauth_metadata_request,
+    extract_field_from_www_auth,
     extract_resource_metadata_from_www_auth,
     extract_scope_from_www_auth,
     get_client_metadata_scopes,
@@ -31,7 +31,6 @@ from mcp.client.auth.utils import (
     issuers_match,
     validate_authorization_response_iss,
 )
-from mcp.shared._httpx_utils import next_request_within_origin
 from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
@@ -271,8 +270,11 @@ class Logins:
                     require_scopes(tokens, requested_scope)
                     if tokens.scope is None:
                         tokens.scope = scope
-                    tokens.bound_issuer = issuer
-                    tokens.bound_client_id = client.client_id
+                    # The SDK started persisting token binding fields in 2.4.
+                    if "bound_issuer" in OAuthToken.model_fields:
+                        tokens.bound_issuer = issuer
+                    if "bound_client_id" in OAuthToken.model_fields:
+                        tokens.bound_client_id = client.client_id
                     bundle.tokens = tokens
                     bundle.expires_at = calculate_token_expiry(tokens.expires_in)
                     await self.service.repository.save(attempt.binding, bundle, expected_version=1)
@@ -317,7 +319,10 @@ async def _probe(http: httpx2.AsyncClient, url: str, headers: dict[str, str]) ->
     try:
         metadata_url = extract_resource_metadata_from_www_auth(response)
         scope = extract_scope_from_www_auth(response)
-        if response.status_code == 401 or (response.status_code == 403 and (metadata_url or scope)):
+        if response.status_code == 401 or (
+            response.status_code == 403
+            and (metadata_url or scope or extract_field_from_www_auth(response, "error") == "insufficient_scope")
+        ):
             return True, metadata_url, scope
         if response.is_success:
             return False, None, None
@@ -333,10 +338,11 @@ async def _discover(
     http: httpx2.AsyncClient, url: str, metadata_url: str | None, *, challenged: bool
 ) -> tuple[ProtectedResourceMetadata | None, OAuthMetadata]:
     protected = None
+    unavailable = False
     for candidate in build_protected_resource_metadata_discovery_urls(metadata_url, url):
-        protected = await handle_protected_resource_response(
-            await _send(http, create_oauth_metadata_request(candidate))
-        )
+        response = await _send(http, create_oauth_metadata_request(candidate))
+        unavailable |= response.status_code == 429 or response.status_code >= 500
+        protected = await handle_protected_resource_response(response)
         if protected is not None:
             resource = str(protected.resource)
             require_secure_url(resource)
@@ -345,23 +351,31 @@ async def _discover(
                     "Protected resource metadata does not match the MCP server.", code="mcp_oauth_resource"
                 )
             break
-    if protected is None and not challenged:
-        raise OAuthError(
-            "The MCP server did not challenge initialization or publish protected resource metadata.",
-            code="mcp_oauth_resource_metadata_required",
-        )
+    if protected is None:
+        if unavailable:
+            raise OAuthError(
+                "The MCP server's protected resource metadata is temporarily unavailable; try again.",
+                code="mcp_oauth_resource_metadata_failed",
+            )
+        if not challenged:
+            raise OAuthError(
+                "The MCP server did not challenge initialization or publish protected resource metadata.",
+                code="mcp_oauth_resource_metadata_required",
+            )
 
     issuer = str(protected.authorization_servers[0]) if protected else None
     if issuer is not None:
         require_secure_url(issuer)
-    # The legacy endpoint is discovery for an authorization server on the MCP server's origin.
-    expected = issuer or urlsplit(str(httpx2.URL(url)))._replace(path="", query="", fragment="").geturl()
+    origin = urlsplit(str(httpx2.URL(url)))._replace(path="", query="", fragment="").geturl()
     for candidate in build_oauth_authorization_server_metadata_discovery_urls(issuer, url):
         found, metadata = await handle_auth_metadata_response(
             await _send(http, create_oauth_metadata_request(candidate))
         )
         if metadata is not None:
-            if not issuers_match(str(metadata.issuer), expected):
+            actual = str(metadata.issuer)
+            # Only legacy discovery infers an issuer from the MCP URL's origin.
+            matches = actual == issuer if issuer is not None else issuers_match(actual, origin)
+            if not matches:
                 raise OAuthError("Authorization server metadata has an unexpected issuer.", code="mcp_oauth_issuer")
             if metadata.registration_endpoint is None:
                 raise OAuthError(
@@ -421,7 +435,7 @@ async def _exchange_code(
         elif client.token_endpoint_auth_method == "client_secret_post":
             form["client_secret"] = client.client_secret
     response = await _send(http, httpx2.Request("POST", endpoint, data=form, headers=headers))
-    if retry := await retry_without_client_id(response.request, response):
+    if retry := await _retry_without_client_id(response.request, response):
         response = await _send(http, retry)
     if response.status_code not in {200, 201}:
         raise OAuthError("The provider rejected authorization; start again.", code="mcp_oauth_login_failed")
@@ -434,14 +448,48 @@ async def _exchange_code(
     return tokens
 
 
+async def _retry_without_client_id(request: httpx2.Request, response: httpx2.Response) -> httpx2.Request | None:
+    # Some issuers consider a form client_id alongside HTTP Basic a second authentication method.
+    if response.status_code != 400 or not request.headers.get("Authorization", "").startswith("Basic "):
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict) or body.get("error") != "invalid_request":
+        return None
+    content = await request.aread()
+    filtered = b"&".join(field for field in content.split(b"&") if not field.startswith(b"client_id="))
+    if filtered == content:
+        return None
+    headers = request.headers.copy()
+    headers["Content-Length"] = str(len(filtered))
+    return httpx2.Request(request.method, request.url, content=filtered, headers=headers, extensions=request.extensions)
+
+
+def _next_same_origin_redirect(response: httpx2.Response) -> httpx2.Request | None:
+    # HTTPX resolves Location and preserves the method/body for 307/308.
+    target = response.next_request
+    source = response.request
+    if target is None or target.method != source.method:
+        return None
+    if response.status_code not in {307, 308} and not (
+        source.method == "GET" and response.status_code in {301, 302, 303}
+    ):
+        return None
+    if (source.url.scheme, source.url.netloc) != (target.url.scheme, target.url.netloc):
+        return None
+    require_secure_url(str(target.url))
+    return target
+
+
 async def _send(http: httpx2.AsyncClient, request: httpx2.Request) -> httpx2.Response:
-    # Follow up to five method-preserving redirects, as the SDK does for OAuth requests.
     remaining = 5
     while True:
         require_secure_url(str(request.url))
         response = await http.send(request, follow_redirects=False)
-        redirect = next_request_within_origin(response)
-        if redirect is None or remaining == 0:
+        if remaining == 0 or (redirect := _next_same_origin_redirect(response)) is None:
             return response
+        await response.aclose()
         request = redirect
         remaining -= 1

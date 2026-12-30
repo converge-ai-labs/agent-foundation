@@ -412,7 +412,7 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
                 return httpx2.Response(200, headers={"content-type": content_type}, stream=OpenEventStream())
             return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
         if url == "https://mcp.example/.well-known/oauth-protected-resource/mcp":
-            return httpx2.Response(307, headers={"Location": "/metadata"})
+            return httpx2.Response(302, headers={"Location": "/metadata"})
         if url == "https://mcp.example/metadata":
             return httpx2.Response(
                 200, json={"resource": server, "authorization_servers": [issuer], "scopes_supported": ["tools"]}
@@ -445,7 +445,9 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
                     "issuer": "https://ignored.example",
                 },
             )
-        assert url == issuer + "/token"
+        if retry and url == issuer + "/token":
+            return httpx2.Response(307, headers={"Location": "/token/"})
+        assert url == issuer + ("/token/" if retry else "/token")
         token_requests.append(request)
         form = parse_qs(request.content.decode())
         assert form["resource"] == [server]
@@ -508,7 +510,10 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
         assert len(token_requests) == (2 if retry else 1)
         stored = (await repository.get(account.oauth_binding)).bundle
         assert stored.tokens.scope == "tools offline_access"
-        assert stored.tokens.bound_issuer == issuer and stored.tokens.bound_client_id == client_id
+        if "bound_issuer" in type(stored.tokens).model_fields:
+            assert stored.tokens.bound_issuer == issuer
+        if "bound_client_id" in type(stored.tokens).model_fields:
+            assert stored.tokens.bound_client_id == client_id
         async with httpx2.AsyncClient(transport=upstream, auth=service.auth(account.oauth_binding, server)) as runtime:
             assert (await runtime.post(server, json={"method": "tools/call"})).is_success
         assert mcp_methods[-1] == "tools/call"
@@ -526,6 +531,7 @@ async def test_deferred_auth_login(repository, tmp_path, content_type, authentic
             ["/mcp", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"],
         ),
         (200, "https://mcp.example/another", "does not match", ["/mcp", "/.well-known/oauth-protected-resource/mcp"]),
+        (403, None, "HTTP 403", ["/mcp"]),
         (404, None, "HTTP 404", ["/mcp"]),
         (500, None, "HTTP 500", ["/mcp"]),
     ],
@@ -562,6 +568,80 @@ async def test_login_stops_without_oauth_discovery_authority(repository, tmp_pat
         status, _ = await logins.start(recipe, "http://127.0.0.1:8000")
         assert status.state == "failed" and error in status.error
         assert requested == paths
+    finally:
+        await logins.close()
+
+
+@pytest.mark.parametrize(
+    ("initialize", "path_status", "root_status", "issuer_suffix", "error"),
+    [
+        (401, 429, 404, "", "temporarily unavailable"),
+        (401, 503, 404, "", "temporarily unavailable"),
+        (401, 503, 200, "", None),
+        (401, 200, 404, "/", "unexpected issuer"),
+        (403, 404, 404, "/", None),
+    ],
+)
+async def test_login_uses_prm_authority_before_legacy_fallback(
+    repository, tmp_path, initialize, path_status, root_status, issuer_suffix, error
+):
+    from a13n_harness_ui.composition.models import ResolvedMcpRecipe
+    from a13n_harness_ui.configuration.models import McpOAuthConfiguration, McpRemoteTransport
+    from a13n_harness_ui.mcp_oauth.login import Logins
+
+    origin = "https://mcp.example"
+    server = origin + "/mcp"
+    prm_path = "/.well-known/oauth-protected-resource"
+    asm_path = "/.well-known/oauth-authorization-server"
+    requested = []
+
+    def handler(request):
+        path = request.url.path
+        requested.append(path)
+        if path == "/mcp":
+            headers = {"WWW-Authenticate": 'Bearer error="insufficient_scope"'} if initialize == 403 else {}
+            return httpx2.Response(initialize, headers=headers)
+        if path in {prm_path, prm_path + "/mcp"}:
+            status = root_status if path == prm_path else path_status
+            return httpx2.Response(status, json={"resource": server, "authorization_servers": [origin]})
+        if path == asm_path:
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": origin + issuer_suffix,
+                    "authorization_endpoint": origin + "/authorize",
+                    "registration_endpoint": origin + "/register",
+                    "token_endpoint": origin + "/token",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        assert path == "/register" and request.method == "POST"
+        return httpx2.Response(201, json={"client_id": "registered-client"})
+
+    service = McpOAuth(
+        repository,
+        tmp_path,
+        tmp_path,
+        client_factory=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    logins = Logins(service)
+    recipe = ResolvedMcpRecipe(
+        server_id="mcp-test", transport=McpRemoteTransport(url=server, oauth=McpOAuthConfiguration())
+    )
+    try:
+        status, _ = await logins.start(await service.bind(recipe), "http://127.0.0.1:8000")
+        if error is None:
+            assert status.state == "waiting", status
+            assert requested == ["/mcp", prm_path + "/mcp", prm_path, asm_path, "/register"]
+            current = await service.bind(recipe)
+            account = await repository.get(current.oauth_binding)
+            assert (account.bundle.resource_metadata is not None) == (root_status == 200)
+        else:
+            assert status.state == "failed" and error in status.error
+            assert "/register" not in requested
+            if path_status in {429, 503}:
+                assert requested == ["/mcp", prm_path + "/mcp", prm_path]
     finally:
         await logins.close()
 

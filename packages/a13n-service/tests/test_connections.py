@@ -23,6 +23,7 @@ from a13n_service.providers.tools.mcp import OAuthSettings
 from a13n_service.providers.tools.oauth import (
     OAuthClient,
     OAuthError,
+    check_issuer,
     renew_access,
     request_client_token,
     start_authorization,
@@ -941,17 +942,19 @@ async def test_a_confidential_client_authenticates_with_its_write_only_secret(co
 
 
 @pytest.mark.parametrize(
-    ("initialize", "grant_type", "configured", "expected"),
+    ("initialize", "grant_type", "configured", "prm_scopes", "expected"),
     [
-        (200, "authorization_code", (), "tools offline_access"),
-        (401, "authorization_code", (), "challenge offline_access"),
-        (403, "authorization_code", (), "challenge offline_access"),
-        (401, "authorization_code", ("explicit",), "explicit"),
-        (200, "client_credentials", (), "tools"),
-        (401, "client_credentials", (), "challenge"),
+        (200, "authorization_code", (), True, "tools offline_access"),
+        (401, "authorization_code", (), True, "challenge offline_access"),
+        (403, "authorization_code", (), True, "challenge offline_access"),
+        (401, "authorization_code", ("explicit",), True, "explicit"),
+        (200, "client_credentials", (), True, "tools"),
+        (401, "client_credentials", (), True, "challenge"),
+        (200, "client_credentials", (), False, "tools"),
+        (200, "client_credentials", ("offline_access",), False, "offline_access"),
     ],
 )
-async def test_mcp_oauth_scope_selection(initialize, grant_type, configured, expected) -> None:
+async def test_mcp_oauth_scope_selection(initialize, grant_type, configured, prm_scopes, expected) -> None:
     server = "https://mcp.example/mcp"
     issuer = "https://auth.example"
     prm = "https://mcp.example/.well-known/oauth-protected-resource/mcp"
@@ -965,20 +968,22 @@ async def test_mcp_oauth_scope_selection(initialize, grant_type, configured, exp
             headers = {"WWW-Authenticate": f'Bearer resource_metadata="{prm}", scope="challenge"'}
             return httpx2.Response(initialize, headers=headers if initialize != 200 else {})
         if url == prm:
-            return httpx2.Response(
-                200, json={"resource": server, "authorization_servers": [issuer], "scopes_supported": ["tools"]}
-            )
+            protected = {"resource": server, "authorization_servers": [issuer]}
+            if prm_scopes:
+                protected["scopes_supported"] = ["tools"]
+            return httpx2.Response(200, json=protected)
         if url == issuer + "/.well-known/oauth-authorization-server":
             return httpx2.Response(
                 200,
                 json={
                     "issuer": issuer,
-                    "authorization_endpoint": issuer + "/authorize",
+                    "authorization_endpoint": issuer
+                    + "/authorize?audience=mcp&prompt=none%20select_account&prompt=select_account",
                     "registration_endpoint": issuer + "/register",
                     "token_endpoint": issuer + "/token",
                     "response_types_supported": ["code"],
                     "code_challenge_methods_supported": ["S256"],
-                    "scopes_supported": ["unrelated", "offline_access"],
+                    "scopes_supported": ["tools", "offline_access"],
                 },
             )
         if url == issuer + "/register":
@@ -997,6 +1002,7 @@ async def test_mcp_oauth_scope_selection(initialize, grant_type, configured, exp
                 grant_type="client_credentials",
                 client_id="machine-client",
                 token_endpoint_auth_method="client_secret_post",
+                scopes=configured,
             )
             client, _ = await request_client_token(
                 http, server_url=server, settings=settings, client_secret=CLIENT_SECRET
@@ -1015,13 +1021,17 @@ async def test_mcp_oauth_scope_selection(initialize, grant_type, configured, exp
             query = parse_qs(urlsplit(started.url).query)
             assert query["scope"] == [expected] and query["resource"] == [server]
             assert query["code_challenge_method"] == ["S256"]
-            assert query.get("prompt") == (["consent"] if "offline_access" in expected.split() else None)
+            assert query["audience"] == ["mcp"]
+            assert query["prompt"] == [
+                "select_account consent" if "offline_access" in expected.split() else "select_account"
+            ]
 
 
 @pytest.mark.parametrize(
     ("initialize", "error", "discovery"),
     [
         (200, "protected_resource_metadata_required", True),
+        (403, "mcp_initialize_http_403", False),
         (404, "mcp_initialize_http_404", False),
         (500, "mcp_initialize_http_500", False),
     ],
@@ -1048,6 +1058,81 @@ async def test_mcp_oauth_requires_discovery_authority(initialize, error, discove
     assert requested == ["/mcp"] + (
         ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"] if discovery else []
     )
+
+
+@pytest.mark.parametrize(
+    ("initialize", "path_status", "root_status", "issuer", "error"),
+    [
+        (401, 429, 404, "https://mcp.example", "protected_resource_metadata_unavailable"),
+        (401, 503, 404, "https://mcp.example", "protected_resource_metadata_unavailable"),
+        (401, 503, 200, "https://mcp.example", None),
+        (401, 200, 404, "https://mcp.example/", "issuer_mismatch"),
+        (401, 404, 404, "https://unrelated.example", "issuer_mismatch"),
+        (403, 404, 404, "https://mcp.example/", None),
+    ],
+)
+async def test_mcp_oauth_uses_prm_authority_before_legacy_fallback(
+    initialize, path_status, root_status, issuer, error
+) -> None:
+    origin = "https://mcp.example"
+    server = origin + "/mcp"
+    prm_path = "/.well-known/oauth-protected-resource"
+    asm_path = "/.well-known/oauth-authorization-server"
+    requested = []
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        requested.append(path)
+        if path == "/mcp":
+            headers = {"WWW-Authenticate": 'Bearer error="insufficient_scope"'} if initialize == 403 else {}
+            return httpx2.Response(initialize, headers=headers)
+        if path in {prm_path, prm_path + "/mcp"}:
+            status = root_status if path == prm_path else path_status
+            resource = origin + "/" if path == prm_path else server
+            return httpx2.Response(status, json={"resource": resource, "authorization_servers": [origin]})
+        if path == asm_path:
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "authorization_endpoint": origin + "/authorize",
+                    "registration_endpoint": origin + "/register",
+                    "token_endpoint": origin + "/token",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        assert path == "/register" and request.method == "POST"
+        return httpx2.Response(201, json={"client_id": "registered-client"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(upstream)) as http:
+
+        async def start():
+            return await start_authorization(
+                http,
+                server_url=server,
+                settings=OAuthSettings(),
+                client_secret=None,
+                redirect_uri=CALLBACK,
+                state="test-state",
+                client_name="Test client",
+            )
+
+        if error is None:
+            started = await start()
+            assert started.client.issuer == issuer
+            assert requested == ["/mcp", prm_path + "/mcp", prm_path, asm_path, "/register"]
+            assert started.client.resource == (origin + "/" if root_status == 200 else server)
+            check_issuer(started.client, issuer, required=True)
+            other_form = issuer.removesuffix("/") if issuer.endswith("/") else issuer + "/"
+            with pytest.raises(OAuthError, match="issuer_mismatch"):
+                check_issuer(started.client, other_form, required=True)
+        else:
+            with pytest.raises(OAuthError, match=error):
+                await start()
+            assert "/register" not in requested
+            if error == "protected_resource_metadata_unavailable":
+                assert requested == ["/mcp", prm_path + "/mcp", prm_path]
 
 
 async def test_a_client_credentials_grant_authorizes_a_machine_account_without_a_browser(connection_http) -> None:  # type: ignore[no-untyped-def]
