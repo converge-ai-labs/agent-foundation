@@ -3270,6 +3270,7 @@ def create_webui(
                 async with app().live_events(
                     root_thread_id=thread_id, after=LiveCursor(epoch=parsed.epoch, sequence=parsed.sequence)
                 ) as subscription:
+                    subscription.use_reconnect_recovery()
                     yield FocusReadyFrame(resume_cursor=after)
                     async for event in subscription:
                         yield FocusEventFrame(
@@ -3279,6 +3280,7 @@ def create_webui(
                 async with app().watch_thread(
                     root_thread_id=thread_id, guest=guest, include_pending_prompt=not guest
                 ) as watch:
+                    watch.events.use_reconnect_recovery()
                     yield FocusSnapshotFrame(
                         snapshot=watch.snapshot,
                         resume_cursor=(
