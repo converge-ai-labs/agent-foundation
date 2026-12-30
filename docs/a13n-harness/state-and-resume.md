@@ -58,6 +58,8 @@ If a process crashes mid-tool-batch and you resume from an interrupted checkpoin
 
 ## Host checkpointing
 
+A checkpoint lets the Host recover execution progress. [Agent memory and durable execution](https://a13n.dev/blog/agent-memory-and-durable-execution/) shows how this differs from recalling prior conversations, using an interrupted tool call as an example.
+
 In production multi-worker Hosts:
 
 1. Guard checkpoint writes with a per-Thread lease/fence so a stale worker cannot overwrite newer progress.

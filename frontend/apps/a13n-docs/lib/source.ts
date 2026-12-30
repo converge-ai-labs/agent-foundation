@@ -27,7 +27,12 @@ import { translateOpenAPI } from "./translate-openapi";
 import { remarkTranslationHeadings } from "./remark-translation-headings";
 import { remarkAlerts } from "./remark-alerts";
 import { remarkExplicitAnchors } from "./remark-explicit-anchors";
-import { absoluteDocLink, referenceFiles, rewriteMarkdownLinks } from "./site";
+import {
+  absoluteDocLink,
+  canonicalUrl,
+  referenceFiles,
+  rewriteMarkdownLinks,
+} from "./site";
 
 const docs = defineDocs({
   dir: "../../../docs",
@@ -316,7 +321,7 @@ function absoluteLink(href: string) {
 export const docsLlms = llms(source, {
   async renderPage(page) {
     if (page.type !== "docs") return "";
-    const markdown = `# ${page.data.title}\n\n${await page.data.getText("processed")}`;
+    const markdown = `# ${page.data.title}\n\nSource: <${canonicalUrl(page.url)}>\n\n${await page.data.getText("processed")}`;
     return rewriteMarkdownLinks(markdown, (href) =>
       absoluteLink(resolveRelativeDocLink(href, page)),
     );
@@ -350,6 +355,8 @@ export async function docsLlmsIndex() {
     Promise.all(nodes.map((node) => docsLlms.indexNode(node, defaultLocale)));
   const markdown = [
     "# a13n Documentation",
+    "",
+    "For English authored guides, `/docs/<path>/` maps to `/docs/md/<path>.md`, and `/docs/` maps to `/docs/md/index.md`. `/docs/llms-full.txt` collects the English authored guides. The Service HTTP API schema is at `/docs/reference/service-openapi.json`.",
     "",
     "## Documentation Guides",
     "",

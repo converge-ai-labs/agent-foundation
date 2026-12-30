@@ -301,6 +301,17 @@ test("machine-readable resources keep canonical English paths and untouched sche
 
 test("the LLM index puts the English API subtree last without dropping canonical docs links", async () => {
   const text = await readFile(new URL("llms.txt", output), "utf8");
+  const [intro] = text.split("\n## ", 1);
+  assert.match(intro, /`\/docs\/<path>\/` maps to `\/docs\/md\/<path>\.md`/);
+  assert.match(intro, /`\/docs\/` maps to `\/docs\/md\/index\.md`/);
+  assert.match(
+    intro,
+    /`\/docs\/llms-full\.txt` collects the English authored guides/,
+  );
+  assert.match(
+    intro,
+    /Service HTTP API schema is at `\/docs\/reference\/service-openapi\.json`/,
+  );
   const links = (tree) => {
     const urls = new Set();
     visit(tree, "link", ({ url }) => {
@@ -339,6 +350,27 @@ test("the LLM index puts the English API subtree last without dropping canonical
   assert.deepEqual(
     links({ type: "root", children: tree.children.slice(0, section) }),
     new Set([...expected].filter((url) => !url.startsWith(api))),
+  );
+});
+
+test("each Markdown guide and full corpus section identify their canonical HTML page", async () => {
+  const full = await readFile(new URL("llms-full.txt", output), "utf8");
+  const sources = [];
+  for (const path of canonicalPages) {
+    const slug = pageDirectory(path);
+    const route = `md/${slug.slice(0, -1) || "index"}.md`;
+    const source = `Source: <${site}${slug}>`;
+    const markdown = await readFile(new URL(route, output), "utf8");
+    const [heading, blank, provenance, after] = markdown.split("\n", 4);
+    assert.match(heading, /^# \S/, route);
+    assert.deepEqual([blank, provenance, after], ["", source, ""], route);
+    sources.push(source);
+  }
+  assert.deepEqual(
+    [...full.matchAll(/^# [^\n]+\n\n(Source: <[^>]+>)\n\n/gm)]
+      .map(([, source]) => source)
+      .sort(),
+    sources.sort(),
   );
 });
 

@@ -5,13 +5,16 @@ import { renderSiteLlms } from "../scripts/llms.mjs";
 test("the root LLM index groups canonical site links and appends the documentation index", () => {
   const cases = ["/use-cases/", "/use-cases/managed-agents/"];
   const integrations = ["/integrations/", "/integrations/github/"];
-  const docs = `# Doc site\n\n## Documentation Guides\n\n- [Documentation page](${ORIGIN}/docs/demo/)\n\n## Optional\n\n- [API reference](${ORIGIN}/docs/a13n-service/api-reference/)\n`;
+  const docsIntro = "Read English authored guides at `/docs/md/<path>.md`.";
+  const docs = `# Doc site\n\n${docsIntro}\n\n## Documentation Guides\n\n- [Documentation page](${ORIGIN}/docs/demo/)\n\n## Optional\n\n- [API reference](${ORIGIN}/docs/a13n-service/api-reference/)\n`;
   const markdown = renderSiteLlms(
     docs,
     [...integrations, ...cases].map((path) => ({ path, title: "Site page" })),
     [{ slug: "one", locale: "en", title: "Blog post" }],
   );
   expect(markdown).toMatch(/^# a13n\n/);
+  expect(markdown.split("\n## ", 1)[0]).toContain(docsIntro);
+  expect(markdown.split(docsIntro)).toHaveLength(2);
   const sections = markdown
     .split(/^## /m)
     .map((section) => [

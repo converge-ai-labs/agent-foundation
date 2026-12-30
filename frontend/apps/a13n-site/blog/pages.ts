@@ -131,11 +131,10 @@ export function htmlPage(
   const structured = JSON.stringify({
     "@context": "https://schema.org",
     "@graph": [
-      section === "blog"
-        ? { ...data, about: projectRef, publisher: publisherRef }
-        : data,
+      { ...data, about: projectRef, publisher: publisherRef },
       breadcrumbs(locale, section, path, title),
-      ...(section === "blog" ? [project, publisher] : []),
+      project,
+      publisher,
     ],
   }).replace(/</g, "\\u003c");
   return `<!doctype html>
@@ -396,8 +395,8 @@ ${post.html}
         ...(post.report
           ? {
               citation: {
-                "@type": "DiscussionForumPosting",
-                headline: post.report.title,
+                "@type": "CreativeWork",
+                name: post.report.title,
                 url: post.report.url,
                 author: {
                   "@type": "Person",

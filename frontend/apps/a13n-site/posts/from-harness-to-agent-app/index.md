@@ -114,4 +114,6 @@ Managed agents provide a backend for that work. Applications call agents through
 
 The service's boundaries matter. It may bundle a particular harness, restrict the available environments, or impose an access model that doesn't fit the app. External side effects still need safe tool contracts. The application still owns its business rules and the criteria for a useful result. For a small app whose existing backend already covers the work, adopting another service may add little.
 
+If the application starts in n8n or Dify, [the guide to moving from workflow builders to code-first agents](/blog/from-workflow-builders-to-code-first-agents/) shows which steps to keep in the workflow and when to give an agent its own execution boundary.
+
 In a13n, Service provides the agent backend and runs on your infrastructure. Console is the frontend for managing and testing agents, inspecting execution traces, and reviewing usage and cost. Applications call those agents through an API or SDK. The [Service documentation](/docs/a13n-service/) covers that workflow and the deployment requirements.
