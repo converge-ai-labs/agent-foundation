@@ -81,7 +81,7 @@ Envd dials the same configured URL with the same TLS trust and Device Bearer cre
 
 Each WebSocket binary message contains one byte of flags and 1–262,143 payload bytes. Bit 0 is `END`; other bits are zero. A non-final chunk has exactly 262,143 payload bytes. Each direction sends non-interleaved sequences of chunks. At `END`, the receiver validates and forwards the reassembled UTF-8 CDP message as one text message, with a maximum logical size of 32 MiB. A WebSocket text message on the tunnel, an invalid chunk size, or invalid flags are protocol errors.
 
-The upgrade and each write have a 10-second deadline. Each direction bounds a logical message to 30 seconds from the first non-final chunk, starting at its first write attempt for the sender and at receipt for the receiver. Envd sends Ping every 20 seconds and requires the matching Pong within 20 seconds. Transport resets and timeouts end the epoch. Protocol errors and unauthorized closes also terminate retention. No pending chunks are replayed.
+The upgrade and each write have a 10-second deadline. Each direction bounds a logical message to 30 seconds from the first non-final chunk, starting at its first write attempt for the sender and at receipt for the receiver. Envd sends Ping every 20 seconds and requires a matching Pong within 60 seconds. Transport resets and timeouts end the epoch. Protocol errors and unauthorized closes also terminate retention. No pending chunks are replayed.
 
 | Close code | Meaning                                     |
 | ---------- | ------------------------------------------- |
@@ -92,4 +92,4 @@ The upgrade and each write have a 10-second deadline. Each direction bounds a lo
 | `1009`     | Logical message exceeds 32 MiB              |
 | `1011`     | Upstream failure or timeout                 |
 
-The Python Envd client provides the Device methods, the wire codec, and a message-oriented adapter for an already accepted tunnel. Host authorization and upgrade lifetime remain the Host's responsibility.
+The Python Envd client provides the Device methods, the wire codec, and a message-oriented adapter for an already accepted tunnel. Cancelling a send waiting for the writer leaves the wire untouched. After the write begins, a bounded writer keeps that message contiguous through `END` or closes the tunnel if writing fails. The caller receives cancellation and treats a dispatched write as uncertain; it does not resend automatically. Host authorization and upgrade lifetime remain the Host's responsibility.

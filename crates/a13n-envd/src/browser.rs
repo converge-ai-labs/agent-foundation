@@ -450,6 +450,10 @@ impl Supervisor {
         mut claimed: oneshot::Receiver<Claim>,
         deadline: Instant,
     ) -> Result<(Phase, Reason), Reason> {
+        let (device_id, generation) = {
+            let inner = self.lock();
+            (inner.state.device_id.clone(), inner.state.generation)
+        };
         let mut base = 0;
         let mut hold = None;
         loop {
@@ -460,6 +464,15 @@ impl Supervisor {
                 started,
             } = self.wait_claim(local, claimed, deadline, hold).await?;
             let opening = self.activity.lease();
+            let diagnostic = crate::websocket::TransportDiagnostic::new(
+                &device_id,
+                generation,
+                tunnel::SUBPROTOCOL,
+            );
+            diagnostic.record(
+                "browser_tunnel_opening",
+                serde_json::json!({"resume": hold.is_some()}),
+            );
             let mut epoch = if started.is_some() {
                 let attached = Epoch::attach(local, base, &self.clock).await?;
                 if attached.is_none() {
@@ -502,6 +515,10 @@ impl Supervisor {
                     }) {
                         return Err(Reason::LocalClosed);
                     }
+                    diagnostic.record(
+                        "browser_tunnel_connected",
+                        serde_json::json!({"resume": hold.is_some()}),
+                    );
                     hold = None;
                     drop(opening);
                     tunnel::Relay {
@@ -511,15 +528,20 @@ impl Supervisor {
                         last_remote: &mut last_remote,
                         lost,
                     }
-                    .run(host, local)
+                    .run(host, local, &diagnostic)
                     .await
                 }
                 // The Host has no committed continuity key until the first tunnel opens.
-                Err(reason) if epoch.is_some() && hold.is_some() && transient(reason) => {
+                Err(reason) => {
+                    diagnostic.record("browser_tunnel_upgrade_failed", serde_json::json!({
+                        "reason": reason, "timeout_kind": (reason == Reason::Timeout).then_some("upgrade"),
+                    }));
+                    if epoch.is_none() || hold.is_none() || !transient(reason) {
+                        return Ok((Phase::Failed, reason));
+                    }
                     drop(opening);
                     reason
                 }
-                Err(reason) => return Ok((Phase::Failed, reason)),
             };
             let Some(epoch) = epoch else {
                 return Err(reason);
@@ -534,7 +556,16 @@ impl Supervisor {
                 }
                 inner.fence(reason)?;
             }
-            epoch.detach(local, &self.clock).await?;
+            let detached = epoch.detach(local, &self.clock).await;
+            diagnostic.record(
+                "browser_tunnel_detach",
+                serde_json::json!({
+                    "outcome": if detached.is_ok() { "detached" } else { "failed" },
+                    "reason": detached.as_ref().err(),
+                    "timeout_kind": matches!(detached, Err(Reason::Timeout)).then_some("detach"),
+                }),
+            );
+            detached?;
             base = epoch.high;
             let now = (self.clock)()?;
             // Failed upgrades do not extend either deadline.

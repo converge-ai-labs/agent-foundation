@@ -3978,6 +3978,8 @@ async def run(
             timeout_graceful_shutdown=3,
             ws="websockets-sansio",
             ws_max_size=1024 * 1024,
+            ws_ping_interval=20.0,
+            ws_ping_timeout=60.0,
         ),
         stopping=stopping,
         app_shutdown=lambda: server.state.shutdown,

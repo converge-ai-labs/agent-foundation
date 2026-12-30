@@ -27,9 +27,13 @@ use super::{
     epoch::Epoch,
     local,
 };
-use crate::{config::ReverseWebSocketConfig, eip::BrowserReason as Reason};
+use crate::{
+    config::ReverseWebSocketConfig,
+    eip::BrowserReason as Reason,
+    websocket::{PING_INTERVAL, PONG_TIMEOUT, TransportDiagnostic, websocket_error_kind},
+};
 
-const SUBPROTOCOL: &str = "a13n.cdp.v1";
+pub(super) const SUBPROTOCOL: &str = "a13n.cdp.v1";
 const TOKEN_HEADER: &str = "x-a13n-tunnel-token";
 const END: u8 = 1;
 const FRAME_LIMIT: usize = 256 * 1024;
@@ -38,13 +42,15 @@ pub(super) const MESSAGE_LIMIT: usize = 32 * 1024 * 1024;
 const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const ASSEMBLY_TIMEOUT: Duration = Duration::from_secs(30);
-const PING_INTERVAL: Duration = Duration::from_secs(20);
-const PONG_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, PartialEq, Eq)]
 struct End {
     code: CloseCode,
     reason: Reason,
+    initiator: &'static str,
+    peer_code: Option<u16>,
+    timeout_kind: Option<&'static str>,
+    exception_type: Option<&'static str>,
 }
 
 impl End {
@@ -56,42 +62,71 @@ impl End {
         }
     }
 
+    const FAILED: Self = Self {
+        code: CloseCode::Error,
+        reason: Reason::TunnelFailed,
+        initiator: "envd",
+        peer_code: None,
+        timeout_kind: None,
+        exception_type: None,
+    };
     const CARRIER_LOST: Self = Self {
         code: CloseCode::Normal,
         reason: Reason::CarrierLost,
+        initiator: "carrier",
+        ..Self::FAILED
     };
     const PROTOCOL: Self = Self {
         code: CloseCode::Protocol,
         reason: Reason::ProtocolError,
+        ..Self::FAILED
     };
     const UTF8: Self = Self {
         code: CloseCode::Invalid,
         reason: Reason::InvalidUtf8,
+        ..Self::FAILED
     };
     const SIZE: Self = Self {
         code: CloseCode::Size,
         reason: Reason::MessageTooLarge,
-    };
-    const TIMEOUT: Self = Self {
-        code: CloseCode::Error,
-        reason: Reason::Timeout,
-    };
-    const FAILED: Self = Self {
-        code: CloseCode::Error,
-        reason: Reason::TunnelFailed,
+        ..Self::FAILED
     };
     const LOCAL_CLOSED: Self = Self {
         code: CloseCode::Normal,
         reason: Reason::LocalClosed,
+        initiator: "chrome",
+        ..Self::FAILED
     };
     const TUNNEL_CLOSED: Self = Self {
         code: CloseCode::Normal,
         reason: Reason::TunnelClosed,
+        initiator: "transport",
+        ..Self::FAILED
     };
     const UNAUTHORIZED: Self = Self {
         code: CloseCode::Policy,
         reason: Reason::Unauthorized,
+        ..Self::FAILED
     };
+
+    const fn timeout(kind: &'static str) -> Self {
+        Self {
+            reason: Reason::Timeout,
+            timeout_kind: Some(kind),
+            ..Self::FAILED
+        }
+    }
+
+    fn peer_close(mut self, frame: Option<CloseFrame>) -> Self {
+        self.initiator = "host";
+        if let Some(frame) = frame {
+            self.peer_code = Some(frame.code.into());
+            if frame.code == CloseCode::Error && frame.reason == "keepalive ping timeout" {
+                self.timeout_kind = Some("pong");
+            }
+        }
+        self
+    }
 }
 
 #[derive(Default)]
@@ -106,7 +141,7 @@ impl Assembly {
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            return Err(End::TIMEOUT);
+            return Err(End::timeout("assembly"));
         }
         let Some((&flags, payload)) = frame.split_first() else {
             return Err(End::PROTOCOL);
@@ -247,7 +282,7 @@ impl Relay<'_> {
         if self.epoch.is_some() {
             let now = (self.clock)().map_err(|_| End::LOCAL_CLOSED)?;
             if now.suspended_since(*self.last_remote) {
-                return Err(End::TIMEOUT);
+                return Err(End::timeout("suspend"));
             }
             *self.last_remote = now;
         }
@@ -268,7 +303,11 @@ impl Relay<'_> {
             },
             // Tungstenite flushes automatic Pong on the next read or write.
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(None),
-            Some(Ok(Message::Close(_))) | None => Err(End::LOCAL_CLOSED),
+            Some(Ok(Message::Close(frame))) => Err(End {
+                peer_code: frame.map(|frame| frame.code.into()),
+                ..End::LOCAL_CLOSED
+            }),
+            None => Err(End::LOCAL_CLOSED),
             Some(Err(error)) => Err(read_error(error, End::LOCAL_CLOSED)),
             Some(Ok(_)) => Err(End::PROTOCOL),
         }
@@ -307,21 +346,27 @@ impl Relay<'_> {
                 Ok(None)
             }
             Some(Ok(Message::Ping(_))) => Ok(None),
-            Some(Ok(Message::Close(frame))) => Err(match frame.map(|f| f.code) {
+            Some(Ok(Message::Close(frame))) => Err(match frame.as_ref().map(|f| f.code) {
                 Some(CloseCode::Policy) => End::UNAUTHORIZED,
                 Some(CloseCode::Normal | CloseCode::Away) | None => End::TUNNEL_CLOSED,
                 Some(CloseCode::Protocol) => End::PROTOCOL,
                 Some(CloseCode::Size) => End::SIZE,
                 Some(CloseCode::Invalid) => End::UTF8,
                 _ => End::FAILED,
-            }),
+            }
+            .peer_close(frame)),
             None => Err(End::TUNNEL_CLOSED),
             Some(Err(error)) => Err(read_error(error, End::FAILED)),
             Some(Ok(_)) => Err(End::PROTOCOL),
         }
     }
 
-    pub async fn run(&mut self, host: HostSocket, local: &mut local::Socket) -> Reason {
+    pub async fn run(
+        &mut self,
+        host: HostSocket,
+        local: &mut local::Socket,
+        diagnostic: &TransportDiagnostic<'_>,
+    ) -> Reason {
         let (host_out, mut host_in) = host.split();
         let host_out = Mutex::new(host_out);
         let expected = AtomicU64::new(0);
@@ -337,7 +382,7 @@ impl Relay<'_> {
                 tokio::select! {
                     _ = super::wait_for_stop(&mut self.lost) => break End::CARRIER_LOST,
                     end = &mut pulse => break end,
-                    _ = async { tokio::time::sleep_until(assembly.deadline.unwrap()).await }, if assembly.deadline.is_some() => break End::TIMEOUT,
+                    _ = async { tokio::time::sleep_until(assembly.deadline.unwrap()).await }, if assembly.deadline.is_some() => break End::timeout("assembly"),
                     result = async { sending.as_mut().unwrap().await }, if sending.is_some() => {
                         if let Err(end) = result { break end; }
                         sending = None;
@@ -361,6 +406,14 @@ impl Relay<'_> {
                 }
             }
         };
+        diagnostic.record(
+            "browser_tunnel_ended",
+            serde_json::json!({
+                "reason": end.reason, "close_initiator": end.initiator,
+                "close_code": end.peer_code.unwrap_or_else(|| end.code.into()),
+                "timeout_kind": end.timeout_kind, "exception_type": end.exception_type,
+            }),
+        );
         let _ = timeout(
             super::STOP_SOCKET_GRACE,
             close(&mut host_out.into_inner(), end.code),
@@ -376,21 +429,38 @@ async fn write_local(
 ) -> Result<(), End> {
     match timeout(WRITE_TIMEOUT, sink.send(message)).await {
         Ok(Ok(())) => Ok(()),
-        _ => Err(End {
+        Ok(Err(error)) => Err(End {
             code: CloseCode::Error,
-            reason: Reason::LocalClosed,
+            exception_type: Some(websocket_error_kind(&error)),
+            ..End::LOCAL_CLOSED
+        }),
+        Err(_) => Err(End {
+            code: CloseCode::Error,
+            timeout_kind: Some("write"),
+            ..End::LOCAL_CLOSED
         }),
     }
 }
 
 fn read_error(error: Error, failure: End) -> End {
     use tokio_tungstenite::tungstenite::error::ProtocolError;
-    match error {
+    let exception_type = Some(websocket_error_kind(&error));
+    let initiator = if failure.reason == Reason::LocalClosed {
+        "chrome"
+    } else {
+        "transport"
+    };
+    let end = match error {
         Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => failure,
         Error::Protocol(_) => End::PROTOCOL,
         Error::Utf8(_) => End::UTF8,
         Error::Capacity(_) => End::SIZE,
         _ => failure,
+    };
+    End {
+        exception_type,
+        initiator,
+        ..end
     }
 }
 
@@ -411,7 +481,7 @@ async fn heartbeat(
             timeout(PONG_TIMEOUT, observed.wait_for(|pong| *pong == sequence)).await,
             Ok(Ok(_))
         ) {
-            return End::TIMEOUT;
+            return End::timeout("pong");
         }
     }
     unreachable!("heartbeat sequence exhausted")
@@ -427,11 +497,14 @@ async fn send_cdp(
     for frame in frames {
         let now = Instant::now();
         let write_deadline = now + WRITE_TIMEOUT;
-        let deadline = message_deadline.map_or(write_deadline, |end| end.min(write_deadline));
+        let (deadline, kind) = match message_deadline {
+            Some(deadline) if deadline <= write_deadline => (deadline, "assembly"),
+            _ => (write_deadline, "write"),
+        };
         if now >= deadline {
-            return Err(End::TIMEOUT);
+            return Err(End::timeout(kind));
         }
-        send_before(sink, frame, deadline).await?;
+        send_before(sink, frame, deadline, kind).await?;
     }
     Ok(())
 }
@@ -440,18 +513,22 @@ async fn send(
     sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
     message: Message,
 ) -> Result<(), End> {
-    send_before(sink, message, Instant::now() + WRITE_TIMEOUT).await
+    send_before(sink, message, Instant::now() + WRITE_TIMEOUT, "write").await
 }
 
 async fn send_before(
     sink: &Mutex<impl Sink<Message, Error = Error> + Unpin>,
     message: Message,
     deadline: Instant,
+    timeout_kind: &'static str,
 ) -> Result<(), End> {
     timeout_at(deadline, async { sink.lock().await.send(message).await })
         .await
-        .map_err(|_| End::TIMEOUT)?
-        .map_err(|_| End::FAILED)
+        .map_err(|_| End::timeout(timeout_kind))?
+        .map_err(|error| End {
+            exception_type: Some(websocket_error_kind(&error)),
+            ..End::FAILED
+        })
 }
 
 async fn close(sink: &mut (impl Sink<Message, Error = Error> + Unpin), code: CloseCode) {
@@ -565,6 +642,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn heartbeat_accepts_a_late_pong_and_expires_a_missing_one() {
+        let (sent, mut pings) = tokio::sync::mpsc::unbounded_channel();
+        let (pong, observed) = watch::channel(0);
+        let pulse = tokio::spawn(async move {
+            let sink = Mutex::new(futures_util::sink::unfold(sent, |sent, message| {
+                Box::pin(async move {
+                    sent.send(message).unwrap();
+                    Ok(sent)
+                })
+            }));
+            heartbeat(&sink, &AtomicU64::new(0), observed).await
+        });
+        let started = Instant::now();
+        assert_eq!(
+            pings.recv().await,
+            Some(Message::Ping(1u64.to_be_bytes().to_vec().into()))
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(20));
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert!(!pulse.is_finished());
+        pong.send_replace(1);
+        assert_eq!(
+            pings.recv().await,
+            Some(Message::Ping(2u64.to_be_bytes().to_vec().into()))
+        );
+        let second = Instant::now();
+        assert_eq!(pulse.await.unwrap(), End::timeout("pong"));
+        assert_eq!(second.elapsed(), Duration::from_secs(60));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn sender_stops_at_the_logical_deadline_even_when_each_write_is_fast_enough() {
         let delivered = std::cell::Cell::new(0);
         let sink = Mutex::new(futures_util::sink::unfold((), |(), _: Message| {
@@ -576,7 +684,7 @@ mod tests {
         }));
         let started = Instant::now();
         let result = send_cdp(&sink, &"x".repeat(4 * PAYLOAD_LIMIT)).await;
-        assert_eq!(result, Err(End::TIMEOUT));
+        assert_eq!(result, Err(End::timeout("assembly")));
         assert_eq!(Instant::now() - started, ASSEMBLY_TIMEOUT);
         assert_eq!(delivered.get(), 3);
     }
