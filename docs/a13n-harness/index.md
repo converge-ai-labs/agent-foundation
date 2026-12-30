@@ -91,6 +91,8 @@ Explore full multi-file reference applications in the repository's [`examples/`]
 | [Installed Provider](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/provider-plugin)         | Packaging and discovering an Environment Provider via Python entry points   |
 | [MCP App](https://github.com/converge-ai-labs/agent-foundation/tree/main/examples/mcp-apps)                           | Interactive browser tool UI backed by a stdio MCP server                    |
 
+For design guidance beyond the code examples, [follow a harness engineering workflow](https://a13n.dev/blog/what-is-harness-engineering/) through tool review, checkpoints, and evaluation. If your app starts to need shared access or background execution, see [which responsibilities move to a managed agent platform](https://a13n.dev/blog/from-harness-to-agent-app/).
+
 ## Versioning and specifications
 
 These guides track the `main` branch. The quickstart installs the published Harness package from PyPI. Runnable examples under `examples/` use their own lockfiles. `a13n-harness` and `a13n-stream-protocol` always release together at the exact same version. Deep architectural contracts live in [`spec/a13n-harness/`](https://github.com/converge-ai-labs/agent-foundation/tree/main/spec/a13n-harness).

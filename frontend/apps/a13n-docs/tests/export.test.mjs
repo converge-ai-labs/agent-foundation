@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
 import { createSearchAPI } from "fumadocs-core/search/server";
 import { staticClient } from "fumadocs-core/search/client/orama-static";
@@ -93,6 +93,16 @@ test("published translations share reciprocal hreflang sets and canonical sectio
         path,
       );
       if (english) assert.deepEqual(headings(html), english, path);
+      const markdown = html.match(/<link\b[^>]*\btype="text\/markdown"[^>]*>/g);
+      if (locale === defaultLocale) {
+        const slug = pageDirectory(path).replace(/\/$/, "") || "index";
+        assert.equal(markdown?.length, 1, path);
+        assert.ok(markdown[0].includes('rel="alternate"'), path);
+        assert.ok(markdown[0].includes(`href="${site}md/${slug}.md"`), path);
+        await access(new URL(`md/${slug}.md`, output));
+      } else {
+        assert.equal(markdown, null, path);
+      }
     }
   }
 });
@@ -191,7 +201,9 @@ test("a translated API reference page stays out of search results in favor of th
     await page(`zh-CN/${operation}`),
     /<meta name="robots" content="noindex, follow"\/>/,
   );
-  assert.doesNotMatch(await page(operation), /<meta name="robots"/);
+  const english = await page(operation);
+  assert.doesNotMatch(english, /<meta name="robots"/);
+  assert.doesNotMatch(english, /<link\b[^>]*\btype="text\/markdown"/);
   assert.doesNotMatch(await page("zh-CN/a13n-service/"), /<meta name="robots"/);
   assert.ok(sitemap.includes(`<loc>https://a13n.dev/docs/${operation}</loc>`));
   assert.ok(!sitemap.includes(`/docs/zh-CN/${operation}`));
@@ -284,6 +296,49 @@ test("machine-readable resources keep canonical English paths and untouched sche
   assert.deepEqual(
     await readFile(new URL("reference/service-openapi.json", output)),
     await readFile(contract),
+  );
+});
+
+test("the LLM index puts the English API subtree last without dropping canonical docs links", async () => {
+  const text = await readFile(new URL("llms.txt", output), "utf8");
+  const links = (tree) => {
+    const urls = new Set();
+    visit(tree, "link", ({ url }) => {
+      assert.ok(!urls.has(url), `Duplicate index entry: ${url}`);
+      urls.add(url);
+    });
+    return urls;
+  };
+  const api = `${site}a13n-service/api-reference/`;
+  const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
+  const expected = new Set(
+    [...sitemap.matchAll(/<loc>(.+?)<\/loc>/g)]
+      .map(([, url]) => url)
+      .filter(
+        (url) =>
+          url !== site &&
+          !activeLocales.some(
+            (locale) =>
+              locale !== defaultLocale && url.startsWith(`${site}${locale}/`),
+          ),
+      ),
+  );
+  const tree = fromMarkdown(text);
+  const section = tree.children.findIndex(
+    (node) =>
+      node.type === "heading" &&
+      node.depth === 2 &&
+      node.children[0]?.value === "Optional",
+  );
+  assert.ok(section > 1, "The reference has its own optional section");
+  assert.deepEqual(links(tree), expected);
+  assert.deepEqual(
+    links({ type: "root", children: tree.children.slice(section + 1) }),
+    new Set([...expected].filter((url) => url.startsWith(api))),
+  );
+  assert.deepEqual(
+    links({ type: "root", children: tree.children.slice(0, section) }),
+    new Set([...expected].filter((url) => !url.startsWith(api))),
   );
 });
 

@@ -4,6 +4,7 @@ import {
   rehypeCodeDefaultOptions,
   remarkMdxMermaid,
 } from "fumadocs-core/mdx-plugins";
+import type { Node } from "fumadocs-core/page-tree";
 import { llms, loader, type InferPageType } from "fumadocs-core/source";
 import { metaSchema, pageSchema } from "fumadocs-core/source/schema";
 import { applyMdxPreset } from "fumadocs-mdx/config";
@@ -323,8 +324,43 @@ export const docsLlms = llms(source, {
 });
 
 export async function docsLlmsIndex() {
-  return rewriteMarkdownLinks(
-    await docsLlms.index(defaultLocale),
-    absoluteLink,
-  );
+  const reference: Node[] = [];
+  // Move the API subtree as a unit, preserving the navigation order within both sections.
+  function guideNodes(nodes: Node[]): Node[] {
+    return nodes.flatMap((node) => {
+      const url =
+        node.type === "folder"
+          ? node.index?.url
+          : node.type === "page"
+            ? node.url
+            : undefined;
+      if (url === serviceApiReference) {
+        reference.push(node);
+        return [];
+      }
+      return [
+        node.type === "folder"
+          ? { ...node, children: guideNodes(node.children) }
+          : node,
+      ];
+    });
+  }
+  const guides = guideNodes(source.getPageTree(defaultLocale).children);
+  const render = (nodes: Node[]) =>
+    Promise.all(nodes.map((node) => docsLlms.indexNode(node, defaultLocale)));
+  const markdown = [
+    "# a13n Documentation",
+    "",
+    "## Documentation Guides",
+    "",
+    ...(await render(guides)),
+    "",
+    "## Optional",
+    "",
+    "Service HTTP API reference by resource and operation.",
+    "",
+    ...(await render(reference)),
+    "",
+  ].join("\n");
+  return rewriteMarkdownLinks(markdown, absoluteLink);
 }

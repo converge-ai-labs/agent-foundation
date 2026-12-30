@@ -1,4 +1,10 @@
 import { docsPath, homePath, localeInfo } from "../src/locales.ts";
+import {
+  project,
+  projectRef,
+  publisher,
+  publisherRef,
+} from "../src/structured-data.ts";
 import type { AuthorProfile, Post } from "./posts.ts";
 import type { Heading } from "./markdown.ts";
 
@@ -21,7 +27,6 @@ import {
   postPath,
   readingTime,
   rssPath,
-  SOCIAL_IMAGE,
 } from "./identity.ts";
 
 const GITHUB = "https://github.com/converge-ai-labs/agent-foundation";
@@ -125,7 +130,13 @@ export function htmlPage(
   // "<" is escaped so a title can never close the script element.
   const structured = JSON.stringify({
     "@context": "https://schema.org",
-    "@graph": [data, breadcrumbs(locale, section, path, title)],
+    "@graph": [
+      section === "blog"
+        ? { ...data, about: projectRef, publisher: publisherRef }
+        : data,
+      breadcrumbs(locale, section, path, title),
+      ...(section === "blog" ? [project, publisher] : []),
+    ],
   }).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="${locale}">
@@ -265,6 +276,7 @@ export function indexPage(
       description: m.description,
       data: {
         "@type": "Blog",
+        "@id": `${url}#blog`,
         inLanguage: locale,
         name: m.name,
         description: m.description,
@@ -399,14 +411,9 @@ ${post.html}
         url,
         wordCount: post.wordCount,
         mainEntityOfPage: { "@type": "WebPage", "@id": url },
-        publisher: {
-          "@type": "Organization",
-          name: "a13n",
-          url: ORIGIN,
-          logo: { "@type": "ImageObject", url: SOCIAL_IMAGE },
-        },
         isPartOf: {
           "@type": "Blog",
+          "@id": `${ORIGIN}${blogPath(locale)}#blog`,
           name: m.name,
           url: `${ORIGIN}${blogPath(locale)}`,
           inLanguage: locale,

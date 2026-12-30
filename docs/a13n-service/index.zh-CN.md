@@ -19,6 +19,8 @@ description: 可自托管的 AI Agent 平台：支持企业私有化部署的多
 | **外部业务系统接入**          | [连接您的应用程序](connect-application.md)             | 通过 API Key 完成鉴权，发起异步任务并实时消费 SSE 流式输出             |
 | **生产级企业集群落地**        | [通过 Helm 部署至 Kubernetes 集群](operations.md)      | 拥有独立弹性扩缩容的 Control/Worker 集群，对接企业自建数据库与 S3 存储 |
 
+[自托管平台实战](https://a13n.dev/blog/zh-CN/self-hosted-ai-agent-platform/)演示如何从检查点恢复执行，[托管智能体用例](https://a13n.dev/use-cases/self-hosted-managed-agents/)（英文）列出了在自有基础设施上需要验证的结果。若在评估控制面和沙箱的部署位置，可参考 [Claude Managed Agents 与 Service 的部署对比](https://a13n.dev/blog/zh-CN/claude-managed-agents-vs-a13n-service/)。
+
 ## 为你的工作构建 agent
 
 在 Service 中构建智能体从挑选提示词与模型开始，并根据具体业务场景灵活挂载底层企业资源：

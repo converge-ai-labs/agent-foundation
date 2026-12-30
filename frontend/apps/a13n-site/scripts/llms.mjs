@@ -46,7 +46,8 @@ export function renderSiteLlms(docs, pages, posts) {
     entry("Blog index", BLOG_PATH),
     ...posts.map((post) => entry(post.title, postPath(post), post.description)),
     "",
-    docs.trimEnd().replace(/^# [^\n]+/, "## Documentation"),
+    // Keep the docs index's guide and optional reference headings as root sections.
+    docs.slice(docs.indexOf("\n") + 1).trim(),
     "",
   ].join("\n");
 }

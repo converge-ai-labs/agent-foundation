@@ -5,7 +5,7 @@ import { renderSiteLlms } from "../scripts/llms.mjs";
 test("the root LLM index groups canonical site links and appends the documentation index", () => {
   const cases = ["/use-cases/", "/use-cases/managed-agents/"];
   const integrations = ["/integrations/", "/integrations/github/"];
-  const docs = `# Doc site\n\n- [Documentation page](${ORIGIN}/docs/demo/)\n`;
+  const docs = `# Doc site\n\n## Documentation Guides\n\n- [Documentation page](${ORIGIN}/docs/demo/)\n\n## Optional\n\n- [API reference](${ORIGIN}/docs/a13n-service/api-reference/)\n`;
   const markdown = renderSiteLlms(
     docs,
     [...integrations, ...cases].map((path) => ({ path, title: "Site page" })),
@@ -25,7 +25,8 @@ test("the root LLM index groups canonical site links and appends the documentati
     ["Use Cases", cases],
     ["MCP Integrations", integrations],
     ["Blog", ["/blog/", "/blog/one/"]],
-    ["Documentation", ["/docs/demo/"]],
+    ["Documentation Guides", ["/docs/demo/"]],
+    ["Optional", ["/docs/a13n-service/api-reference/"]],
   ]);
-  expect(markdown).toContain(docs.slice(docs.indexOf("\n")));
+  expect(markdown).not.toContain("# Doc site");
 });

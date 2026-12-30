@@ -50,6 +50,8 @@ Configure an ordered `backends` list for `search` and `scrape` in the agent's `w
 
 ## Connections
 
+If you are choosing how to extend an agent, [compare MCP, Agent Skills, and ACP](https://a13n.dev/blog/mcp-vs-skills-vs-acp/) to decide whether you need external tools, reusable procedures, or a separate runtime.
+
 Register shared remote Streamable HTTP MCP servers or SaaS connectors under **Connections → New connection** or via `POST /api/v1/connections` (requires `write`; using a connection requires `run`):
 
 ```json

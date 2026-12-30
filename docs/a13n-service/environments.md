@@ -27,6 +27,8 @@ For custom defaults or locally built images, see [workspace provisioning configu
 
 ## Providers
 
+Use the [agent sandbox comparison](https://a13n.dev/blog/ai-agent-sandbox-comparison/) to choose an isolation boundary and decide what must survive a restart. If the workload needs outbound access, see [how Envd enforces sandbox network rules](https://a13n.dev/blog/how-agent-sandboxes-control-outbound-network-access/).
+
 Add an environment provider under **Workspace settings → Providers → Environment** (requires workspace `write` permission):
 
 1. Choose a runtime (Docker, E2B, Daytona, Modal, Vercel, Sprites, boxd, kosa8, or Local) and enter its credentials.
