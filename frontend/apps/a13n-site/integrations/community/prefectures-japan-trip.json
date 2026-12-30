@@ -1,0 +1,9 @@
+{
+  "key": "prefectures-japan-trip",
+  "name": "Prefectures Japan Trip",
+  "description": "23 read-only Japan travel tools: weather, sakura odds, 2027 holidays, customs, visas, transit, hotel tax, and food labels (Streamable HTTP).",
+  "url": "https://www.prefecturestea.com/mcp/japan-trip",
+  "auth": "none",
+  "documentation_url": "https://www.prefecturestea.com/japan-trip-connector",
+  "requirements": "Read-only public endpoint with no account or API key required. Published on the Official MCP Registry as com.prefecturestea/japan-trip."
+}
