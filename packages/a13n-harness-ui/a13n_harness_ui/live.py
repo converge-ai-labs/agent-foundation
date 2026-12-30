@@ -396,6 +396,7 @@ class _LiveSubscriber:
         self.receive = receive
         self.root_thread_id = root_thread_id
         self.root_stream: _RootStream | None = None
+        self.in_place_recovery = True
         self.gap = False
         self.uncovered_gap = False
 
@@ -425,6 +426,11 @@ class LiveSubscription:
         """Transfer the one-time bootstrap; later captures use shared compact state."""
         replay, self.root_stream = self.root_stream, None
         return replay
+
+    def use_reconnect_recovery(self) -> None:
+        """Keep the bootstrap and event queue, but do not pin the producer's mutable Run state."""
+        self._subscriber.in_place_recovery = False
+        self._subscriber.root_stream = None
 
     def capture_root_stream(self, run_id: str) -> RootStreamReplay | None:
         """Refresh this scoped observer's baseline without dropping queued child events.
@@ -617,6 +623,8 @@ class HarnessUiLiveHub:
                     prior = ChainMap({}, current.items)
                     current.position = display.position
                     for subscriber in self._subscribers.get(thread_id, ()):
+                        if not subscriber.in_place_recovery:
+                            continue
                         if subscriber.gap and subscriber.root_stream is not current:
                             subscriber.uncovered_gap = True
                         subscriber.root_stream = current

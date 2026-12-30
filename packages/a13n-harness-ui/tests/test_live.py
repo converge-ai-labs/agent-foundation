@@ -662,6 +662,49 @@ async def test_taken_bootstrap_releases_replay_but_preserves_refresh_and_new_run
     await hub.close()
 
 
+async def test_reconnecting_observer_does_not_retain_completed_run_items() -> None:
+    import weakref
+
+    from a13n_harness_ui.display_history import DisplayPublication
+    from a13n_stream_protocol.display import DisplayFold
+
+    hub = HarnessUiLiveHub()
+    fold = DisplayFold("run", full_content=True)
+
+    async def publish(fold: DisplayFold, delta: str):
+        observations = fold.fold([{"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": delta}])
+        item = next(iter(fold.items.values()))
+        await hub.publish(
+            run_kind="root",
+            root_thread_id="root",
+            parent_thread_id=None,
+            thread_id="root",
+            run_id="run",
+            events=(),
+            display=DisplayPublication(tuple(observations), (item,), fold.position),
+        )
+        return weakref.ref(item)
+
+    await publish(fold, "before")
+    async with hub.subscribe(root_thread_id="root") as observer:
+        observer.use_reconnect_recovery()
+        bootstrap = observer.take_root_stream()
+        assert bootstrap is not None and bootstrap.summary.run_id == "run"
+        async with hub.subscribe(root_thread_id="root") as terminal:
+            item_ref = await publish(fold, "after" * (1024 * 1024))
+            event = await observer.receive()
+            assert event.run_id == "run" and event.display_position == fold.position
+            await hub.finish_root(thread_id="root", run_id="run", saved_continuation_id="saved")
+            del fold
+            assert terminal.capture_root_stream("run") is not None
+            assert item_ref() is not None
+        # The browser stays connected to receive later Runs, but the previous
+        # mutable compact state has no readers once the terminal detaches.
+        assert observer.capture_root_stream("run") is None
+        assert item_ref() is None
+    await hub.close()
+
+
 async def test_live_hub_drops_progress_under_pressure_without_evicting_real_events() -> None:
     from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
     from ag_ui.core.events import CustomEvent
