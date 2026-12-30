@@ -405,6 +405,7 @@ from a13n_harness_ui.root_execution import RootRunAdmission, RootRunExecutor
 from a13n_harness_ui.root_input import detach_input
 from a13n_harness_ui.root_inputs import InputDelivery, StrictRootInputs
 from a13n_harness_ui.root_run import _DELETE_STOP_SECONDS, MessageEditAdmission, RootRunCoordinator
+from a13n_harness_ui.runtime_diagnostics import GcTracker, RuntimeDiagnostics, component_counts, runtime_snapshot
 from a13n_harness_ui.saved_output_models import (
     SavedChildOutputPage,
     SavedOutputTarget,
@@ -1497,6 +1498,15 @@ class HarnessUiApp:
                 accepted_generation_digest=current_digest,
                 candidate_error_code=(None if self._candidate_error is None else self._candidate_error.code),
                 candidate_error_message=(None if self._candidate_error is None else str(self._candidate_error)),
+            )
+
+    async def runtime_diagnostics(self, gc_tracker: GcTracker) -> RuntimeDiagnostics:
+        async with self._operation():
+            return await runtime_snapshot(
+                gc_tracker,
+                component_counts(
+                    self._live_hub, self._root_runs, self._root_executor, self._sides, self._acp_sessions, self._devices
+                ),
             )
 
     async def current_configuration(self) -> LoadedHarnessUiConfiguration | None:

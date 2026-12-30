@@ -564,6 +564,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/diagnostics/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Runtime Diagnostics */
+        get: operations["runtime_diagnostics_api_diagnostics_runtime_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update-notices": {
         parameters: {
             query?: never;
@@ -4584,6 +4601,19 @@ export interface components {
             /** Hint */
             hint?: string | null;
         };
+        /** AcpCounts */
+        AcpCounts: {
+            /** Thread Cache Entries */
+            thread_cache_entries: number;
+            /** Preview Cache Entries */
+            preview_cache_entries: number;
+            /** Resident Sessions */
+            resident_sessions: number;
+            /** Busy Resident Sessions */
+            busy_resident_sessions: number;
+            /** Connected Stdio Subprocesses */
+            connected_stdio_subprocesses: number;
+        };
         /** AcpOption */
         AcpOption: {
             /** Id */
@@ -4839,6 +4869,17 @@ export interface components {
             tool_search: components["schemas"]["AgentToolSearch"];
             /** Sources */
             sources: components["schemas"]["ToolSearchSourceView"][];
+        };
+        /** AllocationSite */
+        AllocationSite: {
+            /** Filename */
+            filename: string;
+            /** Line */
+            line: number;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Count */
+            count: number;
         };
         /** AllowlistDestinations */
         AllowlistDestinations: {
@@ -6448,6 +6489,13 @@ export interface components {
             /** Reset Unavailable */
             reset_unavailable?: string | null;
         };
+        /** ComponentCounts */
+        ComponentCounts: {
+            live_hub: components["schemas"]["LiveHubCounts"];
+            execution: components["schemas"]["ExecutionCounts"];
+            acp: components["schemas"]["AcpCounts"];
+            devices: components["schemas"]["DeviceCounts"];
+        };
         /**
          * ComputerAgentSource
          * @description Application-owned realtime desktop executor.
@@ -7249,6 +7297,15 @@ export interface components {
              */
             host_files?: false;
         };
+        /** DeviceCounts */
+        DeviceCounts: {
+            /** Reverse Carriers */
+            reverse_carriers: number;
+            /** Active Browser Scopes */
+            active_browser_scopes: number;
+            /** Retained Disconnect Diagnostics */
+            retained_disconnect_diagnostics: number;
+        };
         /** DeviceInfo */
         DeviceInfo: {
             /** Id */
@@ -7832,6 +7889,29 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
         };
+        /** EventLoopDiagnostics */
+        EventLoopDiagnostics: {
+            /** Active Tasks */
+            active_tasks: number;
+            /** Top Task Names */
+            top_task_names: components["schemas"]["TaskNameCount"][];
+            scheduled_timers: components["schemas"]["TimerCounts"] | null;
+        };
+        /** ExecutionCounts */
+        ExecutionCounts: {
+            /** Active Runs */
+            active_runs: number;
+            /** Warm Side Prefixes */
+            warm_side_prefixes: number;
+            /** Warm Side Prefix Estimated Bytes */
+            warm_side_prefix_estimated_bytes: number;
+            /** Side Sessions */
+            side_sessions: number;
+            /** Terminal Receipts */
+            terminal_receipts: number;
+            /** Latest Terminal Cache Entries */
+            latest_terminal_cache_entries: number;
+        };
         /** ExecutionIdentity */
         ExecutionIdentity: {
             /** Uid */
@@ -8083,6 +8163,55 @@ export interface components {
             average: number;
             /** Peak */
             peak: number;
+        };
+        /** GcDiagnostics */
+        GcDiagnostics: {
+            /** Counts */
+            counts: [
+                number,
+                number,
+                number
+            ];
+            /** Thresholds */
+            thresholds: [
+                number,
+                number,
+                number
+            ];
+            /** Generations */
+            generations: components["schemas"]["GcGeneration"][];
+            /** Recent Events */
+            recent_events: components["schemas"]["GcEvent"][];
+            /** Recent Slow Count */
+            recent_slow_count: number;
+        };
+        /** GcEvent */
+        GcEvent: {
+            /** Offset Ms */
+            offset_ms: number;
+            /** Generation */
+            generation: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Collected */
+            collected: number;
+            /** Uncollectable */
+            uncollectable: number;
+        };
+        /** GcGeneration */
+        GcGeneration: {
+            /** Generation */
+            generation: number;
+            /** Runs */
+            runs: number;
+            /** Total Duration Ms */
+            total_duration_ms: number;
+            /** Max Duration Ms */
+            max_duration_ms: number;
+            /** Collected */
+            collected: number;
+            /** Uncollectable */
+            uncollectable: number;
         };
         /** GitBranchChange */
         GitBranchChange: {
@@ -8808,6 +8937,21 @@ export interface components {
              * @constant
              */
             id?: "live";
+        };
+        /** LiveHubCounts */
+        LiveHubCounts: {
+            /** Active Root Streams */
+            active_root_streams: number;
+            /** Subscribers */
+            subscribers: number;
+            /** Global Replay Items */
+            global_replay_items: number;
+            /** Global Replay Bytes */
+            global_replay_bytes: number;
+            /** Root Replay Items */
+            root_replay_items: number;
+            /** Root Replay Bytes */
+            root_replay_bytes: number;
         };
         /** @enum {string} */
         LocalProfileId: "environment-native" | "environment-envd" | "environment-desktop" | "environment-sandbox";
@@ -10305,6 +10449,31 @@ export interface components {
         PricingConstraintKind: "always" | "start_date" | "daily_time";
         /** @enum {string} */
         PrivateNetworkAccess: "deny" | "allow_local";
+        /** ProcessDiagnostics */
+        ProcessDiagnostics: {
+            /** Pid */
+            pid: number;
+            /** Uptime Seconds */
+            uptime_seconds?: number | null;
+            /** Rss Bytes */
+            rss_bytes?: number | null;
+            /** Swap Bytes */
+            swap_bytes?: number | null;
+            /** Vms Bytes */
+            vms_bytes?: number | null;
+            /** Thread Count */
+            thread_count?: number | null;
+            /** Fd Count */
+            fd_count?: number | null;
+            /** Fd By Kind */
+            fd_by_kind?: {
+                [key: string]: number;
+            } | null;
+            /** Socket States */
+            socket_states?: {
+                [key: string]: number;
+            } | null;
+        };
         /**
          * ProjectDefaults
          * @description One creation combination; omission falls back and empty lists select none.
@@ -10764,6 +10933,15 @@ export interface components {
             /** Descendant */
             descendant: boolean;
             totals: components["schemas"]["UsageTotals"];
+        };
+        /** RuntimeDiagnostics */
+        RuntimeDiagnostics: {
+            process: components["schemas"]["ProcessDiagnostics"];
+            gc: components["schemas"]["GcDiagnostics"];
+            event_loop: components["schemas"]["EventLoopDiagnostics"];
+            components: components["schemas"]["ComponentCounts"];
+            /** Tracemalloc */
+            tracemalloc: components["schemas"]["TracingDisabled"] | components["schemas"]["TracingEnabled"];
         };
         /** SandboxGrant */
         SandboxGrant: {
@@ -11726,6 +11904,13 @@ export interface components {
             /** Handle Count */
             handle_count?: number | null;
         };
+        /** TaskNameCount */
+        TaskNameCount: {
+            /** Name */
+            name: string;
+            /** Count */
+            count: number;
+        };
         /** TaskPage */
         TaskPage: {
             /** Continuation Id */
@@ -12591,6 +12776,13 @@ export interface components {
             notes: components["schemas"]["NoteWorkSummary"];
             children: components["schemas"]["ChildStatusCounts"];
         };
+        /** TimerCounts */
+        TimerCounts: {
+            /** Total */
+            total: number;
+            /** Cancelled */
+            cancelled: number;
+        };
         /** ToolExecutionOutputView */
         ToolExecutionOutputView: {
             execution: components["schemas"]["ToolExecutionView"];
@@ -12755,6 +12947,26 @@ export interface components {
              * @enum {string}
              */
             presentation: "active" | "dormant" | "direct" | "disabled";
+        };
+        /** TracingDisabled */
+        TracingDisabled: {
+            /**
+             * Enabled
+             * @default false
+             * @constant
+             */
+            enabled?: false;
+        };
+        /** TracingEnabled */
+        TracingEnabled: {
+            /**
+             * Enabled
+             * @default true
+             * @constant
+             */
+            enabled?: true;
+            /** Top Allocations */
+            top_allocations: components["schemas"]["AllocationSite"][];
         };
         /** TranscriptEntry */
         TranscriptEntry: {
@@ -16495,6 +16707,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListenerStatus"];
+                };
+            };
+        };
+    };
+    runtime_diagnostics_api_diagnostics_runtime_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeDiagnostics"];
                 };
             };
         };

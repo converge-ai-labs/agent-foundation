@@ -678,6 +678,18 @@ The foreground listener reports startup, readiness, API response outcomes and sh
 
 On normal listener shutdown, realtime WebSocket delivery ends before connection draining, so an attached browser does not hold shutdown until the transport timeout. This delivery stop neither closes storage early nor separately cancels a Run. The existing ASGI lifespan remains the sole App owner and performs the [App lifetime](#app-lifetime) cleanup after transport draining. Closing one browser connection has no effect on App lifetime. A finished transport drain is not a hard deadline for trusted Python cleanup.
 
+### Local Runtime Diagnostics
+
+`GET /api/diagnostics/runtime` returns a read-only, non-cacheable snapshot of the WebUI process. It uses the same instance-key, Host and Origin checks and explicit authentication bypass as the other owner APIs. Scoped sharing grants do not authorize this route, and the guest API does not expose it.
+
+- `process` reports PID and, where `/proc` is available, process uptime, resident, virtual and swap bytes, OS thread count, and descriptor counts by kind. TCP state counts include only sockets whose inodes appear among the process's open descriptors; kernel states without an owned descriptor are excluded. Unavailable measurements are `null`.
+- `gc` reports current collection counts and thresholds, cumulative cycle and pause totals by generation, and the latest 64 completed cycles since WebUI lifespan startup. Each cycle has a monotonic offset in milliseconds, generation, pause duration, and collected and uncollectable counts. The recent slow count covers cycles in that window exceeding 500 ms.
+- `event_loop` reports active tasks and the top 20 static coroutine names by count. Scheduled and cancelled-but-still-scheduled timer counts are `null` when the loop does not expose its timer queue.
+- `components` reports point-in-time counts for live streams, subscribers and replay buffers, active Runs, warm side prefixes, side sessions and terminal receipts, resident ACP sessions and their connected stdio subprocesses, and admitted reverse Device carriers, active browser scopes and retained disconnect diagnostics. Global and root replay figures are separate retention measures and can reference the same events.
+- `tracemalloc` reports `enabled: false` unless Python allocation tracing is already active, for example via `PYTHONTRACEMALLOC=1` before launch. When active, the request captures at most 20 allocation sites in the response, with source basenames, line numbers, bytes and block counts. The App does not start tracing or retain allocation snapshots.
+
+Between requests, diagnostics only record bounded pause statistics on GC callbacks for the lifetime of WebUI. A request does not walk the Python GC heap or force a collection. The snapshot excludes resource identifiers, messages, credentials, raw paths and socket endpoints.
+
 ### Inbound Management MCP
 
 WebUI serves stateless Streamable HTTP at `/api/automation/mcp` on its existing listener. It shares the listener's instance-key, Host and Origin checks and explicit authentication bypass. Scoped guest grants do not authorize this endpoint. It runs inside the same App lifetime and exposes `list_projects`, `get_project`, `create_project`, `list_threads`, `get_thread`, `create_thread`, `send_thread_message`, and `post_to_inbox`.
