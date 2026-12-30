@@ -9,7 +9,7 @@ fencing concurrent use and deciding what an uncertain outcome means belong to th
 
 import base64
 from dataclasses import dataclass, field
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 import httpx2
 from a13n_harness.providers.endpoint_policy import EndpointPolicyError
@@ -20,7 +20,10 @@ from mcp.client.auth.utils import (
     build_protected_resource_metadata_discovery_urls,
     create_client_registration_request,
     create_oauth_metadata_request,
+    extract_field_from_www_auth,
     extract_resource_metadata_from_www_auth,
+    extract_scope_from_www_auth,
+    get_client_metadata_scopes,
     handle_auth_metadata_response,
     handle_protected_resource_response,
     handle_registration_response,
@@ -119,15 +122,30 @@ async def start_authorization(
         "code_challenge": pkce.code_challenge,
         "code_challenge_method": "S256",
         "resource": server.resource,
-        **({} if server.scope is None else {"scope": server.scope}),
+        **({"scope": server.scope} if server.scope else {}),
     }
-    endpoint = str(metadata.authorization_endpoint)
     return AuthorizationStart(
         client=server.client(client_id, client_secret, authentication, "authorization_code"),
-        url=f"{endpoint}{'&' if '?' in endpoint else '?'}{urlencode(query)}",
+        url=_authorization_url(str(metadata.authorization_endpoint), query),
         verifier=pkce.code_verifier,
         iss_required=bool(metadata.authorization_response_iss_parameter_supported),
     )
+
+
+def _authorization_url(endpoint: str, params: dict[str, str]) -> str:
+    parsed = urlsplit(endpoint)
+    existing = parse_qsl(parsed.query, keep_blank_values=True)
+    prompts = dict.fromkeys(prompt for name, value in existing if name == "prompt" for prompt in value.split())
+    if "offline_access" in params.get("scope", "").split():
+        prompts["consent"] = None
+    if len(prompts) > 1:
+        prompts.pop("none", None)  # The OIDC `none` prompt can only appear alone.
+    if prompts:
+        params["prompt"] = " ".join(prompts)
+    query = urlencode(
+        [*((name, value) for name, value in existing if name != "prompt" and name not in params), *params.items()]
+    )
+    return parsed._replace(query=query).geturl()
 
 
 async def request_client_token(
@@ -142,7 +160,7 @@ async def request_client_token(
 
 def check_issuer(client: OAuthClient, iss: str | None, *, required: bool) -> None:
     """RFC 9207 mix-up defence: a present `iss` must name the issuer exactly; a promised one must be present."""
-    if (iss is None and required) or (iss is not None and not issuers_match(iss, client.issuer)):
+    if (iss is None and required) or (iss is not None and iss != client.issuer):
         raise OAuthError("issuer_mismatch")
 
 
@@ -202,21 +220,36 @@ async def _discover(http: httpx2.AsyncClient, server_url: str, settings: OAuthSe
     """The server's authorization server (RFC 9728, RFC 8414); empty scopes request those the server advertises."""
     resource = resource_url_from_server_url(server_url)
     issuer: str | None = None
-    scopes = settings.scopes
-    challenge = await _resource_challenge(http, server_url)
+    protected = None
+    unavailable = False
+    challenged, challenge, challenge_scope = await _resource_challenge(http, server_url)
     for url in build_protected_resource_metadata_discovery_urls(challenge, server_url):
-        protected = await handle_protected_resource_response(await _send(http, create_oauth_metadata_request(url)))
+        response = await _send(http, create_oauth_metadata_request(url))
+        unavailable |= response.status_code == 429 or response.status_code >= 500
+        protected = await handle_protected_resource_response(response)
         if protected is not None:
             if not check_resource_allowed(server_url, str(protected.resource)):
                 raise OAuthError("resource_mismatch")
             resource, issuer = str(protected.resource), str(protected.authorization_servers[0])
-            scopes = scopes or tuple(protected.scopes_supported or ())
             break
+    if protected is None:
+        if unavailable:
+            raise OAuthError("protected_resource_metadata_unavailable")
+        if not challenged:
+            raise OAuthError("protected_resource_metadata_required")
     metadata = await _server_metadata(http, issuer, server_url)
-    return _AuthorizationServer(metadata, resource, " ".join(scopes) or None)
+    machine = settings.grant_type == "client_credentials"
+    if settings.scopes:
+        scope = " ".join(settings.scopes)
+    else:
+        grant_types = ["client_credentials"] if machine else ["authorization_code", "refresh_token"]
+        scope = get_client_metadata_scopes(challenge_scope, protected, metadata, grant_types)
+        if machine and scope:
+            scope = " ".join(item for item in scope.split() if item != "offline_access")
+    return _AuthorizationServer(metadata, resource, scope or None)
 
 
-async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> str | None:
+async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> tuple[bool, str | None, str | None]:
     # Streamable HTTP may challenge only POSTs. Use the initial handshake, without credentials or a session.
     request = http.build_request(
         "POST",
@@ -235,16 +268,29 @@ async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> str 
     )
     response = await _send(http, request, stream=True)
     try:
-        return extract_resource_metadata_from_www_auth(response) if response.status_code == 401 else None
+        metadata_url = extract_resource_metadata_from_www_auth(response)
+        scope = extract_scope_from_www_auth(response)
+        if response.status_code == 401 or (
+            response.status_code == 403
+            and (metadata_url or scope or extract_field_from_www_auth(response, "error") == "insufficient_scope")
+        ):
+            return True, metadata_url, scope
+        if response.is_success:
+            return False, None, None
+        raise OAuthError(f"mcp_initialize_http_{response.status_code}")
     finally:
         await response.aclose()
 
 
 async def _server_metadata(http: httpx2.AsyncClient, issuer: str | None, server_url: str) -> OAuthMetadata:
+    origin = urlsplit(str(httpx2.URL(server_url)))._replace(path="", query="", fragment="").geturl()
     for url in build_oauth_authorization_server_metadata_discovery_urls(issuer, server_url):
         found, metadata = await handle_auth_metadata_response(await _send(http, create_oauth_metadata_request(url)))
         if metadata is not None:
-            if issuer is not None and not issuers_match(str(metadata.issuer), issuer):
+            actual = str(metadata.issuer)
+            # Only the legacy endpoint infers an issuer from the resource origin.
+            matches = actual == issuer if issuer is not None else issuers_match(actual, origin)
+            if not matches:
                 raise OAuthError("issuer_mismatch")
             return metadata
         if not found:

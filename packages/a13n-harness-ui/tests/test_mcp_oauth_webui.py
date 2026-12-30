@@ -88,8 +88,19 @@ async def webui(tmp_path, origins):
         yield server, opened
 
 
-async def test_narrow_callback_cookie_auth_and_admin_only_status(tmp_path):
+@pytest.mark.parametrize("deferred_auth", [False, True])
+async def test_narrow_callback_cookie_auth_and_admin_only_status(tmp_path, deferred_auth):
     async with webui(tmp_path, [PUBLIC]) as (server, app):
+        if deferred_auth:
+
+            def deferred(request):
+                if request.url.path == "/mcp":
+                    return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+                if request.url.path == "/.well-known/oauth-protected-resource/mcp":
+                    return httpx2.Response(307, headers={"Location": "/metadata"})
+                return handler(request)
+
+            app._mcp_oauth.client_factory = lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(deferred))
         transport = httpx.ASGITransport(app=server)
         async with httpx.AsyncClient(transport=transport, base_url=PUBLIC, headers=AUTH) as browser:
             started = await browser.post("/api/mcp-authorization/start", json={"kind": "mcp", "id": "mcp-test"})

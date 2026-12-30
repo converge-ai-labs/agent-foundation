@@ -3,17 +3,45 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from uuid import uuid4
 
 import httpx2
 from anyio import Event, fail_after
-from mcp.client.auth import OAuthClientProvider
-from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from mcp.client.auth import OAuthFlowError
+from mcp.client.auth.oauth2 import PKCEParameters, check_registration_usable
+from mcp.client.auth.utils import (
+    build_oauth_authorization_server_metadata_discovery_urls,
+    build_protected_resource_metadata_discovery_urls,
+    create_client_registration_request,
+    create_oauth_metadata_request,
+    extract_field_from_www_auth,
+    extract_resource_metadata_from_www_auth,
+    extract_scope_from_www_auth,
+    get_client_metadata_scopes,
+    handle_auth_metadata_response,
+    handle_protected_resource_response,
+    handle_registration_response,
+    handle_token_response_scopes,
+    issuers_match,
+    validate_authorization_response_iss,
+)
+from mcp.shared.auth import (
+    AuthorizationCodeResult,
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthMetadata,
+    OAuthToken,
+    ProtectedResourceMetadata,
+)
+from mcp.shared.auth_utils import calculate_token_expiry, check_resource_allowed, resource_url_from_server_url
+from mcp.shared.inbound import MCP_PROTOCOL_VERSION_HEADER
+from mcp.types.version import LATEST_HANDSHAKE_VERSION
 from pydantic import AnyUrl
 
 from a13n_harness_ui.composition.models import ResolvedMcpRecipe
@@ -159,174 +187,289 @@ class Logins:
     async def _run(self, attempt: _Attempt, transport: McpRemoteTransport) -> None:
         assert transport.oauth is not None
         requested_scope = transport.oauth.scope
-
-        class Provider(OAuthClientProvider):
-            async def _perform_authorization(self) -> httpx2.Request:
-                if requested_scope is not None:
-                    self.context.client_metadata.scope = requested_scope
-                return await super()._perform_authorization()
-
-        async def redirect(url: str) -> None:
-            require_secure_url(url)
-            attempt.authorization_url = url
-            attempt.state = "waiting"
-            attempt.ready.set()
-
-        async def callback() -> AuthorizationCodeResult:
-            await attempt.received.wait()
-            if attempt.callback is None:
-                raise OAuthError("Authorization was declined; start again.", code="mcp_oauth_login_declined")
-            return attempt.callback
-
-        metadata = OAuthClientMetadata(
-            redirect_uris=[AnyUrl(attempt.origin + CALLBACK_PATH)],
-            client_name="Harness UI",
-            token_endpoint_auth_method="none",
-            scope=requested_scope,
-            application_type="native"
-            if urlsplit(attempt.origin).hostname in {"localhost", "127.0.0.1", "::1"}
-            else "web",
-        )
-        storage = _LoginStorage(self.service, attempt.binding, transport.url, requested_scope)
-        provider = Provider(transport.url, metadata, storage, redirect_handler=redirect, callback_handler=callback)
-        storage.provider = provider
-        request = httpx2.Request(
-            "POST",
-            transport.url,
-            headers={"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28"},
-            json={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2026-07-28",
-                    "capabilities": {},
-                    "clientInfo": {"name": "Harness UI", "version": "1"},
-                },
-            },
-        )
-        flow = provider.async_auth_flow(request)
-        registration_prepared = False
         try:
             from a13n_harness_ui.mcp_adapters import resolve_mcp_values
 
-            # Authored tenant/routing headers belong only to the original MCP resource.
-            # Discovery, registration and token requests are constructed separately by the SDK.
-            request.headers.update(await resolve_mcp_values(transport.headers, self.service.configuration_root))
+            headers = await resolve_mcp_values(transport.headers, self.service.configuration_root)
             with fail_after(600):
-                async with self.service.client_factory() as client:
-                    outbound = await anext(flow)
-                    while True:
-                        if storage.connected:
-                            # Code exchange committed; subsequent MCP initialization is a separate check.
-                            attempt.state = "connected"
-                            break
-                        context = provider.context
-                        if outbound.method == "POST" and outbound is not request:
-                            discovered = context.oauth_metadata
-                            if discovered is None or discovered.registration_endpoint is None:
-                                raise OAuthError(
-                                    "The provider does not advertise DCR; this server is unsupported.",
-                                    code="mcp_oauth_dcr_required",
-                                )
-                            if (
-                                context.client_info is None
-                                and requested_scope is not None
-                                and not registration_prepared
-                            ):
-                                from mcp.client.auth.utils import create_client_registration_request
+                async with self.service.client_factory() as http:
+                    challenged, metadata_url, challenge_scope = await _probe(http, transport.url, headers)
+                    protected, metadata = await _discover(http, transport.url, metadata_url, challenged=challenged)
+                    issuer = str(metadata.issuer)
+                    resource = str(protected.resource) if protected else resource_url_from_server_url(transport.url)
+                    redirect_uri = attempt.origin + CALLBACK_PATH
+                    grant_types = ["authorization_code", "refresh_token"]
+                    scope = requested_scope
+                    if scope is None:
+                        scope = get_client_metadata_scopes(challenge_scope, protected, metadata, grant_types)
+                    client = await _register(
+                        http,
+                        metadata,
+                        OAuthClientMetadata(
+                            redirect_uris=[AnyUrl(redirect_uri)],
+                            client_name="Harness UI",
+                            token_endpoint_auth_method="none",
+                            grant_types=grant_types,
+                            scope=scope,
+                            application_type="native"
+                            if urlsplit(attempt.origin).hostname in {"localhost", "127.0.0.1", "::1"}
+                            else "web",
+                        ),
+                    )
+                    bundle = OAuthBundle(
+                        resource_url=transport.url,
+                        issuer=issuer,
+                        metadata=metadata,
+                        resource_metadata=protected,
+                        protocol_version=LATEST_HANDSHAKE_VERSION,
+                        client=client,
+                        tokens=None,
+                        requested_scope=requested_scope,
+                        expires_at=None,
+                    )
+                    await self.service.repository.save(attempt.binding, bundle, expected_version=0)
 
-                                context.client_metadata.scope = requested_scope
-                                outbound = create_client_registration_request(
-                                    discovered, context.client_metadata, transport.url
-                                )
-                                registration_prepared = True
-                        require_secure_url(str(outbound.url))
-                        response = await client.send(outbound)
-                        if outbound.method == "POST" and outbound is not request:
-                            # The SDK logs exceptions with upstream response material.
-                            # Validate credential responses before entering its generator.
-                            _validate_credential_response(response, registration=context.client_info is None)
-                        try:
-                            outbound = await flow.asend(response)
-                        except StopAsyncIteration:
-                            if not storage.connected:
-                                raise OAuthError(
-                                    "The server did not complete OAuth authorization.", code="mcp_oauth_login_failed"
-                                ) from None
-                            attempt.state = "connected"
-                            break
+                    pkce = PKCEParameters.generate()
+                    attempt.authorization_url = _authorization_url(
+                        str(metadata.authorization_endpoint),
+                        {
+                            "response_type": "code",
+                            "client_id": client.client_id,
+                            "redirect_uri": redirect_uri,
+                            "state": secrets.token_urlsafe(32),
+                            "code_challenge": pkce.code_challenge,
+                            "code_challenge_method": "S256",
+                            "resource": resource,
+                            **({"scope": scope} if scope else {}),
+                        },
+                    )
+                    attempt.state = "waiting"
+                    attempt.ready.set()
+                    await attempt.received.wait()
+                    if attempt.callback is None:
+                        raise OAuthError("Authorization was declined; start again.", code="mcp_oauth_login_declined")
+                    try:
+                        validate_authorization_response_iss(attempt.callback.iss, metadata)
+                    except OAuthFlowError:
+                        raise OAuthError(
+                            "The authorization callback did not identify the expected issuer.",
+                            code="mcp_oauth_callback_invalid",
+                        ) from None
+                    tokens = await _exchange_code(
+                        http,
+                        str(metadata.token_endpoint),
+                        client,
+                        {
+                            "grant_type": "authorization_code",
+                            "code": attempt.callback.code,
+                            "redirect_uri": redirect_uri,
+                            "code_verifier": pkce.code_verifier,
+                            "resource": resource,
+                        },
+                    )
+                    require_scopes(tokens, requested_scope)
+                    if tokens.scope is None:
+                        tokens.scope = scope
+                    # The SDK started persisting token binding fields in 2.4.
+                    if "bound_issuer" in OAuthToken.model_fields:
+                        tokens.bound_issuer = issuer
+                    if "bound_client_id" in OAuthToken.model_fields:
+                        tokens.bound_client_id = client.client_id
+                    bundle.tokens = tokens
+                    bundle.expires_at = calculate_token_expiry(tokens.expires_in)
+                    await self.service.repository.save(attempt.binding, bundle, expected_version=1)
+                    attempt.state = "connected"
         except asyncio.CancelledError:
             raise
         except OAuthError as exc:
             attempt.state = "failed"
             attempt.error = str(exc)
         except Exception:
-            # SDK errors may embed state, code, credentials, or provider response bodies.
+            # Upstream failures can contain URLs, state, codes or credentials.
             attempt.state = "failed"
             attempt.error = "Could not connect. Check DCR support and authorization, then start again."
         finally:
-            await flow.aclose()
             attempt.ready.set()
 
 
-class _LoginStorage:
-    def __init__(self, service: McpOAuth, binding: OAuthBinding, resource: str, scope: str | None) -> None:
-        self.service, self.binding, self.resource, self.scope = service, binding, resource, scope
-        self.provider: OAuthClientProvider | None = None
-        self.client: OAuthClientInformationFull | None = None
-        self.version = 0
-        self.connected = False
-
-    async def get_tokens(self) -> OAuthToken | None:
-        return None
-
-    async def get_client_info(self) -> OAuthClientInformationFull | None:
-        return None
-
-    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        self.client = client_info
-        await self._save(None)
-
-    async def set_tokens(self, tokens: OAuthToken) -> None:
-        require_scopes(tokens, self.scope)
-        if not tokens.access_token:
-            raise OAuthError("The provider returned an empty access token.", code="mcp_oauth_login_failed")
-        await self._save(tokens)
-        self.connected = True
-
-    async def _save(self, tokens: OAuthToken | None) -> None:
-        assert self.provider is not None and self.client is not None
-        context = self.provider.context
-        if context.oauth_metadata is None or context.oauth_metadata.registration_endpoint is None:
-            raise OAuthError("The provider does not advertise DCR.", code="mcp_oauth_dcr_required")
-        bundle = OAuthBundle(
-            resource_url=self.resource,
-            issuer=str(context.oauth_metadata.issuer),
-            metadata=context.oauth_metadata,
-            resource_metadata=context.protected_resource_metadata,
-            protocol_version=context.protocol_version,
-            client=self.client,
-            tokens=tokens,
-            requested_scope=self.scope,
-            expires_at=context.token_expiry_time if tokens is not None else None,
+async def _probe(http: httpx2.AsyncClient, url: str, headers: dict[str, str]) -> tuple[bool, str | None, str | None]:
+    require_secure_url(url)
+    # Tenant/routing headers belong only to this original request. Close the stream without
+    # consuming it: only the response status and challenge matter, and SSE can stay open.
+    request = httpx2.Request(
+        "POST",
+        url,
+        headers={
+            "Accept": "application/json, text/event-stream",
+            MCP_PROTOCOL_VERSION_HEADER: LATEST_HANDSHAKE_VERSION,
+            **headers,
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LATEST_HANDSHAKE_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "Harness UI", "version": "1"},
+            },
+        },
+    )
+    response = await http.send(request, stream=True, follow_redirects=False)
+    try:
+        metadata_url = extract_resource_metadata_from_www_auth(response)
+        scope = extract_scope_from_www_auth(response)
+        if response.status_code == 401 or (
+            response.status_code == 403
+            and (metadata_url or scope or extract_field_from_www_auth(response, "error") == "insufficient_scope")
+        ):
+            return True, metadata_url, scope
+        if response.is_success:
+            return False, None, None
+        raise OAuthError(
+            f"MCP initialization returned HTTP {response.status_code}; check the server URL.",
+            code="mcp_oauth_probe_failed",
         )
-        await self.service.repository.save(self.binding, bundle, expected_version=self.version)
-        self.version += 1
+    finally:
+        await response.aclose()
 
 
-def _validate_credential_response(response: httpx2.Response, *, registration: bool) -> None:
-    if response.is_redirect:
-        return  # SDK redirect checks still apply; every yielded URL must pass HTTPS validation.
+async def _discover(
+    http: httpx2.AsyncClient, url: str, metadata_url: str | None, *, challenged: bool
+) -> tuple[ProtectedResourceMetadata | None, OAuthMetadata]:
+    protected = None
+    unavailable = False
+    for candidate in build_protected_resource_metadata_discovery_urls(metadata_url, url):
+        response = await _send(http, create_oauth_metadata_request(candidate))
+        unavailable |= response.status_code == 429 or response.status_code >= 500
+        protected = await handle_protected_resource_response(response)
+        if protected is not None:
+            resource = str(protected.resource)
+            require_secure_url(resource)
+            if not check_resource_allowed(url, resource):
+                raise OAuthError(
+                    "Protected resource metadata does not match the MCP server.", code="mcp_oauth_resource"
+                )
+            break
+    if protected is None:
+        if unavailable:
+            raise OAuthError(
+                "The MCP server's protected resource metadata is temporarily unavailable; try again.",
+                code="mcp_oauth_resource_metadata_failed",
+            )
+        if not challenged:
+            raise OAuthError(
+                "The MCP server did not challenge initialization or publish protected resource metadata.",
+                code="mcp_oauth_resource_metadata_required",
+            )
+
+    issuer = str(protected.authorization_servers[0]) if protected else None
+    if issuer is not None:
+        require_secure_url(issuer)
+    origin = urlsplit(str(httpx2.URL(url)))._replace(path="", query="", fragment="").geturl()
+    for candidate in build_oauth_authorization_server_metadata_discovery_urls(issuer, url):
+        found, metadata = await handle_auth_metadata_response(
+            await _send(http, create_oauth_metadata_request(candidate))
+        )
+        if metadata is not None:
+            actual = str(metadata.issuer)
+            # Only legacy discovery infers an issuer from the MCP URL's origin.
+            matches = actual == issuer if issuer is not None else issuers_match(actual, origin)
+            if not matches:
+                raise OAuthError("Authorization server metadata has an unexpected issuer.", code="mcp_oauth_issuer")
+            if metadata.registration_endpoint is None:
+                raise OAuthError(
+                    "The provider does not advertise DCR; this server is unsupported.", code="mcp_oauth_dcr_required"
+                )
+            if "S256" not in (metadata.code_challenge_methods_supported or ()):
+                raise OAuthError("The provider does not advertise PKCE S256.", code="mcp_oauth_pkce_required")
+            require_secure_url(str(metadata.authorization_endpoint))
+            require_secure_url(str(metadata.token_endpoint))
+            return protected, metadata
+        if not found:
+            break
+    raise OAuthError("Could not find authorization server metadata.", code="mcp_oauth_server_metadata_required")
+
+
+async def _register(
+    http: httpx2.AsyncClient, metadata: OAuthMetadata, client_metadata: OAuthClientMetadata
+) -> OAuthClientInformationFull:
+    issuer = str(metadata.issuer)
+    request = create_client_registration_request(metadata, client_metadata, issuer)
+    response = await _send(http, request)
+    if response.status_code not in {200, 201}:
+        raise OAuthError("The provider rejected client registration.", code="mcp_oauth_login_failed")
+    try:
+        client = await handle_registration_response(response)
+        check_registration_usable(client)
+    except OAuthFlowError:
+        raise OAuthError(
+            "The provider returned unusable client registration data.", code="mcp_oauth_login_failed"
+        ) from None
+    client.issuer = issuer
+    return client
+
+
+def _authorization_url(endpoint: str, params: dict[str, str]) -> str:
+    parsed = urlsplit(endpoint)
+    existing = parse_qsl(parsed.query, keep_blank_values=True)
+    if "offline_access" in params.get("scope", "").split():
+        # OIDC expects consent when offline access is requested. Keep other configured prompts.
+        prompts = dict(existing).get("prompt", "").split()
+        params["prompt"] = " ".join(dict.fromkeys([*(prompt for prompt in prompts if prompt != "none"), "consent"]))
+    query = urlencode([*((key, value) for key, value in existing if key not in params), *params.items()])
+    url = parsed._replace(query=query).geturl()
+    require_secure_url(url)
+    return url
+
+
+async def _exchange_code(
+    http: httpx2.AsyncClient, endpoint: str, client: OAuthClientInformationFull, form: dict[str, str]
+) -> OAuthToken:
+    headers = {"Accept": "application/json"}
+    secret = client.client_secret
+    if secret is not None and client.token_endpoint_auth_method == "client_secret_basic":
+        pair = f"{quote(client.client_id, safe='')}:{quote(secret, safe='')}"
+        headers["Authorization"] = "Basic " + base64.b64encode(pair.encode()).decode()
+    else:
+        form = {**form, "client_id": client.client_id}
+        if secret is not None and client.token_endpoint_auth_method == "client_secret_post":
+            form["client_secret"] = secret
+    response = await _send(http, httpx2.Request("POST", endpoint, data=form, headers=headers))
     if response.status_code not in {200, 201}:
         raise OAuthError("The provider rejected authorization; start again.", code="mcp_oauth_login_failed")
     try:
-        if registration:
-            value = response.json()
-            if isinstance(value, dict):
-                value.pop("issuer", None)  # The SDK binds this field itself.
-            OAuthClientInformationFull.model_validate(value)
-        else:
-            OAuthToken.model_validate_json(response.content)
-    except ValueError:
+        tokens = await handle_token_response_scopes(response)
+    except OAuthFlowError:
         raise OAuthError("The provider returned invalid authorization data.", code="mcp_oauth_login_failed") from None
+    if not tokens.access_token:
+        raise OAuthError("The provider returned an empty access token.", code="mcp_oauth_login_failed")
+    return tokens
+
+
+def _next_same_origin_redirect(response: httpx2.Response) -> httpx2.Request | None:
+    # HTTPX resolves Location and preserves the method/body for 307/308.
+    target = response.next_request
+    source = response.request
+    if target is None or target.method != source.method:
+        return None
+    if response.status_code not in {307, 308} and not (
+        source.method == "GET" and response.status_code in {301, 302, 303}
+    ):
+        return None
+    if (source.url.scheme, source.url.netloc) != (target.url.scheme, target.url.netloc):
+        return None
+    require_secure_url(str(target.url))
+    return target
+
+
+async def _send(http: httpx2.AsyncClient, request: httpx2.Request) -> httpx2.Response:
+    remaining = 5
+    while True:
+        require_secure_url(str(request.url))
+        response = await http.send(request, follow_redirects=False)
+        if remaining == 0 or (redirect := _next_same_origin_redirect(response)) is None:
+            return response
+        await response.aclose()
+        request = redirect
+        remaining -= 1
