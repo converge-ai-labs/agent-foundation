@@ -1233,9 +1233,41 @@ async def test_keyboard_focus_revalidates_after_releasing_the_node(browser, kind
         else TypeText(kind="type", target=target, text="abc")
     )
     result = json.loads(await interact(browser, page, action, revision="observed"))
-    assert result["dispatch"] == "not_dispatched" and result["navigated"] is True, result
-    assert "expired" in result["error"]
+    assert result["dispatch"] == ("dispatched" if kind == "press" else "not_dispatched"), result
+    assert result["navigated"] is True and "expired" in result["error"]
     assert events == ([("rawKeyDown", "Control"), ("keyUp", "Control")] if kind == "press" else [])
+
+
+async def test_modifier_focus_change_reports_partial_dispatch_without_dialog(browser):
+    import json
+
+    from a13n_harness.capabilities.browser.cdp import Frame, Node
+
+    page = Page("one", "session", revision="observed")
+    page.frames["root"] = Frame("root", page.session)
+    page.elements["ref"] = Node(1, "root", page.session)
+    focused = True
+    events = []
+
+    async def send(method, params, _session):
+        nonlocal focused
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "field"}}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": focused}}
+        if method == "Input.dispatchKeyEvent":
+            event = (params["type"], params["key"])
+            events.append(event)
+            if event == ("rawKeyDown", "Shift"):
+                focused = False
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    action = Press(kind="press", target=Ref(kind="ref", ref="ref"), key="Shift+Tab")
+    result = json.loads(await interact(browser, page, action, revision="observed"))
+    assert result["dispatch"] == "dispatched" and result["verification"] == "unverified", result
+    assert result["dialog_pending"] is False
+    assert events == [("rawKeyDown", "Shift"), ("keyUp", "Shift")]
 
 
 @pytest.mark.parametrize("outcome", ["unknown", "acknowledged", "cancelled"])

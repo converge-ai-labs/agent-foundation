@@ -194,7 +194,7 @@ async def press(
         await down(key, number, modifier=False, text=text)
     except BrowserError as exc:
         primary_error = exc
-        if pressed and page.dialog is not None and exc.dispatch == "not_dispatched":
+        if pressed and exc.dispatch == "not_dispatched":
             exc.dispatch = "dispatched"
         raise
     except asyncio.CancelledError as exc:

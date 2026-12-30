@@ -1391,7 +1391,8 @@ async def test_microtask_focus_change_never_writes_to_replacement(isolated_backe
             }
         )
         result = json.loads(await call("act", action={"target": _locator("Original"), **fields}))
-        assert result["dispatch"] == "not_dispatched" and result["verification"] == "unverified", result
+        expected_dispatch = "dispatched" if kind == "press-with-modifier" else "not_dispatched"
+        assert result["dispatch"] == expected_dispatch and result["verification"] == "unverified", result
         assert await backend.browser.evaluate(
             backend.page, "[original.value,other.value,document.activeElement.id]"
         ) == [
