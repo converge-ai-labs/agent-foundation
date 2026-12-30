@@ -362,6 +362,210 @@ async def test_dcr_login_uses_sdk_pkce_and_commits_before_mcp_probe(
         await logins.close()
 
 
+@pytest.mark.parametrize(
+    ("content_type", "authentication", "retry", "callback_issuer"),
+    [
+        ("application/json", "none", False, "https://auth.example"),
+        ("text/event-stream", "client_secret_post", False, "https://auth.example"),
+        ("application/json", "client_secret_basic", False, "https://auth.example"),
+        ("application/json", "client_secret_basic", True, "https://auth.example"),
+        ("application/json", "none", False, None),
+        ("application/json", "none", False, "https://other.example"),
+    ],
+)
+async def test_deferred_auth_login(repository, tmp_path, content_type, authentication, retry, callback_issuer):
+    import base64
+    import hashlib
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    from a13n_harness_ui.composition.models import ResolvedMcpRecipe
+    from a13n_harness_ui.configuration.models import McpOAuthConfiguration, McpRemoteTransport
+    from a13n_harness_ui.mcp_oauth.login import Logins
+
+    server = "https://mcp.example/mcp"
+    issuer = "https://auth.example"
+    origin = "http://127.0.0.1:8000"
+    client_id, client_secret = "client:id", "fictional+secret"
+    token_requests = []
+    mcp_methods = []
+    challenge = ""
+
+    class OpenEventStream(httpx2.AsyncByteStream):
+        def __aiter__(self):
+            raise AssertionError("login must not drain the initialize event stream")
+
+        async def aclose(self):
+            mcp_methods.append("closed")
+
+    def handler(request):
+        url = str(request.url)
+        if url == server:
+            method = json.loads(request.content)["method"]
+            mcp_methods.append(method)
+            if method == "tools/call":
+                assert request.headers["authorization"] == "Bearer fictional-access"
+                return httpx2.Response(200, json={"result": {}})
+            assert method == "initialize"
+            assert "authorization" not in request.headers
+            if content_type == "text/event-stream":
+                return httpx2.Response(200, headers={"content-type": content_type}, stream=OpenEventStream())
+            return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+        if url == "https://mcp.example/.well-known/oauth-protected-resource/mcp":
+            return httpx2.Response(307, headers={"Location": "/metadata"})
+        if url == "https://mcp.example/metadata":
+            return httpx2.Response(
+                200, json={"resource": server, "authorization_servers": [issuer], "scopes_supported": ["tools"]}
+            )
+        if url == issuer + "/.well-known/oauth-authorization-server":
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "authorization_endpoint": issuer + "/authorize?audience=mcp",
+                    "token_endpoint": issuer + "/token",
+                    "registration_endpoint": issuer + "/register",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["different", "offline_access"],
+                    "authorization_response_iss_parameter_supported": True,
+                },
+            )
+        if url == issuer + "/register":
+            metadata = json.loads(request.content)
+            assert metadata["scope"] == "tools offline_access"
+            assert metadata["token_endpoint_auth_method"] == "none"
+            return httpx2.Response(
+                201,
+                json={
+                    **metadata,
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "token_endpoint_auth_method": authentication,
+                    "issuer": "https://ignored.example",
+                },
+            )
+        assert url == issuer + "/token"
+        token_requests.append(request)
+        form = parse_qs(request.content.decode())
+        assert form["resource"] == [server]
+        assert form["redirect_uri"] == [origin + "/oauth/mcp/callback"]
+        assert form["code"] == ["one-time-code"]
+        hashed = hashlib.sha256(form["code_verifier"][0].encode()).digest()
+        assert base64.urlsafe_b64encode(hashed).decode().rstrip("=") == challenge
+        if authentication == "client_secret_basic":
+            assert base64.b64decode(request.headers["authorization"].split()[1]) == b"client%3Aid:fictional%2Bsecret"
+        else:
+            assert "authorization" not in request.headers
+        if authentication == "client_secret_post":
+            assert form["client_secret"] == [client_secret]
+        else:
+            assert "client_secret" not in form
+        if retry and len(token_requests) == 1:
+            assert form["client_id"] == [client_id]
+            return httpx2.Response(400, json={"error": "invalid_request"})
+        if retry:
+            assert "client_id" not in form
+        else:
+            assert form["client_id"] == [client_id]
+        return httpx2.Response(200, json={"access_token": "fictional-access", "expires_in": 600})
+
+    upstream = httpx2.MockTransport(handler)
+    service = McpOAuth(repository, tmp_path, tmp_path, client_factory=lambda: httpx2.AsyncClient(transport=upstream))
+    logins = Logins(service)
+    recipe = ResolvedMcpRecipe(
+        server_id="mcp-test", transport=McpRemoteTransport(url=server, oauth=McpOAuthConfiguration())
+    )
+    try:
+        status, cookie = await logins.start(await service.bind(recipe), origin)
+        assert status.state == "waiting", status
+        account = await service.bind(recipe)
+        pending = await repository.get(account.oauth_binding)
+        assert pending.bundle.client.issuer == issuer
+        assert pending.bundle.tokens is None
+        params = parse_qs(urlsplit(status.authorization_url).query)
+        assert params["scope"] == ["tools offline_access"]
+        assert params["prompt"] == ["consent"] and params["audience"] == ["mcp"]
+        assert params["resource"] == [server]
+        assert params["code_challenge_method"] == ["S256"]
+        challenge = params["code_challenge"][0]
+        logins.receive(
+            state=params["state"][0],
+            cookie=cookie,
+            origin=origin,
+            code="one-time-code",
+            issuer=callback_issuer,
+            error=None,
+        )
+        await logins._attempts[status.attempt_id].task
+        completed = logins.status(status.attempt_id)
+        assert mcp_methods == (["initialize", "closed"] if content_type == "text/event-stream" else ["initialize"])
+        if callback_issuer != issuer:
+            assert completed.state == "failed" and "issuer" in completed.error
+            assert not token_requests
+            return
+        assert completed.state == "connected", completed
+        assert len(token_requests) == (2 if retry else 1)
+        stored = (await repository.get(account.oauth_binding)).bundle
+        assert stored.tokens.scope == "tools offline_access"
+        assert stored.tokens.bound_issuer == issuer and stored.tokens.bound_client_id == client_id
+        async with httpx2.AsyncClient(transport=upstream, auth=service.auth(account.oauth_binding, server)) as runtime:
+            assert (await runtime.post(server, json={"method": "tools/call"})).is_success
+        assert mcp_methods[-1] == "tools/call"
+    finally:
+        await logins.close()
+
+
+@pytest.mark.parametrize(
+    ("initialize", "prm", "error", "paths"),
+    [
+        (
+            200,
+            None,
+            "protected resource metadata",
+            ["/mcp", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"],
+        ),
+        (200, "https://mcp.example/another", "does not match", ["/mcp", "/.well-known/oauth-protected-resource/mcp"]),
+        (404, None, "HTTP 404", ["/mcp"]),
+        (500, None, "HTTP 500", ["/mcp"]),
+    ],
+)
+async def test_login_stops_without_oauth_discovery_authority(repository, tmp_path, initialize, prm, error, paths):
+    from a13n_harness_ui.composition.models import ResolvedMcpRecipe
+    from a13n_harness_ui.configuration.models import McpOAuthConfiguration, McpRemoteTransport
+    from a13n_harness_ui.mcp_oauth.login import Logins
+
+    requested = []
+
+    def handler(request):
+        requested.append(request.url.path)
+        if request.url.path == "/mcp":
+            return httpx2.Response(initialize)
+        if prm is not None:
+            return httpx2.Response(200, json={"resource": prm, "authorization_servers": ["https://auth.example"]})
+        return httpx2.Response(404)
+
+    service = McpOAuth(
+        repository,
+        tmp_path,
+        tmp_path,
+        client_factory=lambda: httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    logins = Logins(service)
+    recipe = await service.bind(
+        ResolvedMcpRecipe(
+            server_id="mcp-test",
+            transport=McpRemoteTransport(url="https://mcp.example/mcp", oauth=McpOAuthConfiguration()),
+        )
+    )
+    try:
+        status, _ = await logins.start(recipe, "http://127.0.0.1:8000")
+        assert status.state == "failed" and error in status.error
+        assert requested == paths
+    finally:
+        await logins.close()
+
+
 async def test_missing_dcr_endpoint_fails_without_registration_post(repository, tmp_path):
     from a13n_harness_ui.composition.models import ResolvedMcpRecipe
     from a13n_harness_ui.configuration.models import McpOAuthConfiguration, McpRemoteTransport

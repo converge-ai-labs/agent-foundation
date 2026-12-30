@@ -21,6 +21,8 @@ from mcp.client.auth.utils import (
     create_client_registration_request,
     create_oauth_metadata_request,
     extract_resource_metadata_from_www_auth,
+    extract_scope_from_www_auth,
+    get_client_metadata_scopes,
     handle_auth_metadata_response,
     handle_protected_resource_response,
     handle_registration_response,
@@ -119,8 +121,10 @@ async def start_authorization(
         "code_challenge": pkce.code_challenge,
         "code_challenge_method": "S256",
         "resource": server.resource,
-        **({} if server.scope is None else {"scope": server.scope}),
+        **({"scope": server.scope} if server.scope else {}),
     }
+    if "offline_access" in (server.scope or "").split():
+        query["prompt"] = "consent"
     endpoint = str(metadata.authorization_endpoint)
     return AuthorizationStart(
         client=server.client(client_id, client_secret, authentication, "authorization_code"),
@@ -202,21 +206,28 @@ async def _discover(http: httpx2.AsyncClient, server_url: str, settings: OAuthSe
     """The server's authorization server (RFC 9728, RFC 8414); empty scopes request those the server advertises."""
     resource = resource_url_from_server_url(server_url)
     issuer: str | None = None
-    scopes = settings.scopes
-    challenge = await _resource_challenge(http, server_url)
+    protected = None
+    challenged, challenge, challenge_scope = await _resource_challenge(http, server_url)
     for url in build_protected_resource_metadata_discovery_urls(challenge, server_url):
         protected = await handle_protected_resource_response(await _send(http, create_oauth_metadata_request(url)))
         if protected is not None:
             if not check_resource_allowed(server_url, str(protected.resource)):
                 raise OAuthError("resource_mismatch")
             resource, issuer = str(protected.resource), str(protected.authorization_servers[0])
-            scopes = scopes or tuple(protected.scopes_supported or ())
             break
+    if protected is None and not challenged:
+        raise OAuthError("protected_resource_metadata_required")
     metadata = await _server_metadata(http, issuer, server_url)
-    return _AuthorizationServer(metadata, resource, " ".join(scopes) or None)
+    grant_types = (
+        ["client_credentials"]
+        if settings.grant_type == "client_credentials"
+        else ["authorization_code", "refresh_token"]
+    )
+    scope = " ".join(settings.scopes) or get_client_metadata_scopes(challenge_scope, protected, metadata, grant_types)
+    return _AuthorizationServer(metadata, resource, scope or None)
 
 
-async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> str | None:
+async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> tuple[bool, str | None, str | None]:
     # Streamable HTTP may challenge only POSTs. Use the initial handshake, without credentials or a session.
     request = http.build_request(
         "POST",
@@ -235,7 +246,13 @@ async def _resource_challenge(http: httpx2.AsyncClient, server_url: str) -> str 
     )
     response = await _send(http, request, stream=True)
     try:
-        return extract_resource_metadata_from_www_auth(response) if response.status_code == 401 else None
+        metadata_url = extract_resource_metadata_from_www_auth(response)
+        scope = extract_scope_from_www_auth(response)
+        if response.status_code == 401 or (response.status_code == 403 and (metadata_url or scope)):
+            return True, metadata_url, scope
+        if response.is_success:
+            return False, None, None
+        raise OAuthError(f"mcp_initialize_http_{response.status_code}")
     finally:
         await response.aclose()
 

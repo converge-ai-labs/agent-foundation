@@ -19,7 +19,14 @@ from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.tools import ToolDispatch
-from a13n_service.providers.tools.oauth import OAuthClient, OAuthError, renew_access
+from a13n_service.providers.tools.mcp import OAuthSettings
+from a13n_service.providers.tools.oauth import (
+    OAuthClient,
+    OAuthError,
+    renew_access,
+    request_client_token,
+    start_authorization,
+)
 from a13n_service.resources.connections.credentials import AccountFlow, HeadersSecret, OAuthTokens, protect, reveal
 from a13n_service.resources.connections.operations import claim_operation, recover_operations
 from a13n_service.resources.connections.routes import router as connections_router
@@ -931,6 +938,116 @@ async def test_a_confidential_client_authenticates_with_its_write_only_secret(co
             await session.scalars(select(AuditEventRow.details).where(AuditEventRow.target_id == created["id"]))
         ).all()
     assert events and CLIENT_SECRET not in json.dumps(events)
+
+
+@pytest.mark.parametrize(
+    ("initialize", "grant_type", "configured", "expected"),
+    [
+        (200, "authorization_code", (), "tools offline_access"),
+        (401, "authorization_code", (), "challenge offline_access"),
+        (403, "authorization_code", (), "challenge offline_access"),
+        (401, "authorization_code", ("explicit",), "explicit"),
+        (200, "client_credentials", (), "tools"),
+        (401, "client_credentials", (), "challenge"),
+    ],
+)
+async def test_mcp_oauth_scope_selection(initialize, grant_type, configured, expected) -> None:
+    server = "https://mcp.example/mcp"
+    issuer = "https://auth.example"
+    prm = "https://mcp.example/.well-known/oauth-protected-resource/mcp"
+    if initialize != 200:
+        prm = "https://mcp.example/discovery"
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == server:
+            assert request.method == "POST" and json.loads(request.content)["method"] == "initialize"
+            headers = {"WWW-Authenticate": f'Bearer resource_metadata="{prm}", scope="challenge"'}
+            return httpx2.Response(initialize, headers=headers if initialize != 200 else {})
+        if url == prm:
+            return httpx2.Response(
+                200, json={"resource": server, "authorization_servers": [issuer], "scopes_supported": ["tools"]}
+            )
+        if url == issuer + "/.well-known/oauth-authorization-server":
+            return httpx2.Response(
+                200,
+                json={
+                    "issuer": issuer,
+                    "authorization_endpoint": issuer + "/authorize",
+                    "registration_endpoint": issuer + "/register",
+                    "token_endpoint": issuer + "/token",
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["S256"],
+                    "scopes_supported": ["unrelated", "offline_access"],
+                },
+            )
+        if url == issuer + "/register":
+            data = json.loads(request.content)
+            assert data["scope"] == expected
+            return httpx2.Response(201, json={**data, "client_id": "browser-client"})
+        assert url == issuer + "/token"
+        params = parse_qs(request.content.decode())
+        assert params["grant_type"] == [grant_type]
+        assert params["scope"] == [expected] and params["resource"] == [server]
+        return httpx2.Response(200, json={"access_token": "fictional-access"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(upstream)) as http:
+        if grant_type == "client_credentials":
+            settings = OAuthSettings(
+                grant_type="client_credentials",
+                client_id="machine-client",
+                token_endpoint_auth_method="client_secret_post",
+            )
+            client, _ = await request_client_token(
+                http, server_url=server, settings=settings, client_secret=CLIENT_SECRET
+            )
+            assert client.scope == expected
+        else:
+            started = await start_authorization(
+                http,
+                server_url=server,
+                settings=OAuthSettings(scopes=configured),
+                client_secret=None,
+                redirect_uri=CALLBACK,
+                state="test-state",
+                client_name="Test client",
+            )
+            query = parse_qs(urlsplit(started.url).query)
+            assert query["scope"] == [expected] and query["resource"] == [server]
+            assert query["code_challenge_method"] == ["S256"]
+            assert query.get("prompt") == (["consent"] if "offline_access" in expected.split() else None)
+
+
+@pytest.mark.parametrize(
+    ("initialize", "error", "discovery"),
+    [
+        (200, "protected_resource_metadata_required", True),
+        (404, "mcp_initialize_http_404", False),
+        (500, "mcp_initialize_http_500", False),
+    ],
+)
+async def test_mcp_oauth_requires_discovery_authority(initialize, error, discovery) -> None:
+    requested = []
+    server = "https://mcp.example/mcp"
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        requested.append(request.url.path)
+        return httpx2.Response(initialize if str(request.url) == server else 404)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(upstream)) as http:
+        with pytest.raises(OAuthError, match=error):
+            await start_authorization(
+                http,
+                server_url=server,
+                settings=OAuthSettings(),
+                client_secret=None,
+                redirect_uri=CALLBACK,
+                state="test-state",
+                client_name="Test client",
+            )
+    assert requested == ["/mcp"] + (
+        ["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource"] if discovery else []
+    )
 
 
 async def test_a_client_credentials_grant_authorizes_a_machine_account_without_a_browser(connection_http) -> None:  # type: ignore[no-untyped-def]
