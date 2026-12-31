@@ -349,16 +349,15 @@ class NativeProcessTrees:
         with suppress(TimeoutError):
             await asyncio.wait_for(self._wait_initial_exit(process), timeout=self._terminate_grace_seconds)
 
-    async def _cleanup_tree(self, process_id: int) -> None:
+    async def _cleanup_tree(self, process_id: int) -> Literal["complete", "failed"]:
         if os.name != "nt":
-            await self._cleanup_group(process_id)
-            return
+            return await self._cleanup_group(process_id)
         tree = self._windows_trees.get(process_id)
         if tree is None:
-            return
+            return "complete"
         async with tree.lock:
             if tree.closed:
-                return
+                return "complete"
             cleanup = asyncio.create_task(
                 asyncio.to_thread(
                     tree.job.terminate_and_wait,
@@ -374,19 +373,26 @@ class NativeProcessTrees:
                 tree.job.close()
                 tree.closed = True
                 self._windows_trees.pop(process_id, None)
+        return "complete"
 
-    async def _cleanup_group(self, process_group: int) -> None:
-        try:
-            os.killpg(process_group, os_signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            # macOS can report EPERM when concurrent process.wait() reaps the
-            # final member of a session-owned group. No signalable child remains.
-            return
-        await asyncio.sleep(self._terminate_grace_seconds)
-        try:
-            os.killpg(process_group, os_signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+    async def _cleanup_group(self, process_group: int) -> Literal["complete", "failed"]:
+        # Even SIGKILL only dispatches a signal. The root can already be reaped
+        # while an orphaned descendant is still visible to the group's reaper.
+        loop = asyncio.get_running_loop()
+        for sig in (os_signal.SIGTERM, os_signal.SIGKILL):
+            try:
+                os.killpg(process_group, sig)
+                deadline = loop.time() + self._terminate_grace_seconds
+                while True:
+                    os.killpg(process_group, 0)
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(0.01, remaining))
+            except (ProcessLookupError, PermissionError):
+                # macOS can report EPERM when process.wait() reaps the final member.
+                return "complete"
+        return "failed"
 
 
 class LocalProcessManager(NativeProcessTrees):
@@ -705,7 +711,7 @@ class LocalProcessManager(NativeProcessTrees):
             )
             record.stdin_open = False
             record.terminal.set()
-            await self._cleanup_tree(record.process.pid)
+            cleanup = await self._cleanup_tree(record.process.pid)
             _, pending = await asyncio.wait((stdout_task, stderr_task), timeout=self._terminate_grace_seconds)
             if pending:
                 # Close inherited read pipes, not the consumers: a spool write
@@ -724,7 +730,7 @@ class LocalProcessManager(NativeProcessTrees):
                 stdout=await record.stdout.finish(),
                 stderr=await record.stderr.finish(),
             )
-            record.status = record.status.model_copy(update={"cleanup": "complete"})
+            record.status = record.status.model_copy(update={"cleanup": cleanup})
         except BaseException:
             if record.process.returncode is None:
                 await asyncio.shield(self._terminate_process(record.process))
@@ -947,6 +953,12 @@ class LocalProcessManager(NativeProcessTrees):
             )
         if record.watcher is not None:
             await asyncio.shield(record.watcher)
+        if record.status.cleanup == "failed":
+            raise EnvironmentError(
+                "The process group has not confirmed termination.",
+                code="environment_timeout",
+                details={"dispatch_stage": "dispatched"},
+            )
         return ProcessControlResult(process=self._info(record), receipt=self._receipt())
 
     async def release(self, handle: BoundProcessHandle) -> EnvironmentOperationReceipt:

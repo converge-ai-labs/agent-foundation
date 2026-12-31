@@ -866,7 +866,7 @@ async def test_shell_settles_only_after_output_capture_closes(tmp_path, monkeypa
     async def delayed_cleanup(self, pid):
         cleanup_started.set()
         await cleanup_release.wait()
-        await original(self, pid)
+        return await original(self, pid)
 
     monkeypatch.setattr(LocalProcessManager, "_cleanup_group", delayed_cleanup)
     runtime = ToolExecutionRuntime()
