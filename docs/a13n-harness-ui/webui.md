@@ -171,16 +171,18 @@ To preselect **Coordinate agents** in new Project chats, turn on **Settings → 
 
 ## Agent collaboration
 
-Agents can inspect related chats, spin up new work, and message existing conversations within their role:
+Independent roots, including Coordinators, Bot, and Live, can find and inspect visible root chats across Projects. Managed workers can see themselves and their Coordinator, and send messages only to their Coordinator.
 
-| Tool                  | Creates / targets                                         | Who can call it                                              |
-| --------------------- | --------------------------------------------------------- | ------------------------------------------------------------ |
-| `create_thread`       | A new independent root chat                               | Ordinary roots, Bot, and Coordinators (current Project only) |
-| `create_worker`       | A managed worker chat in the Coordinator's Project        | Coordinators only                                            |
-| `spawn_subagent`      | A child execution inside the current conversation         | Root chats with dynamic subagents enabled                    |
-| `send_thread_message` | Sends a follow-up or steering message to an existing chat | Allowed roots within collaboration scope                     |
+| Tool                         | Creates / targets                                                                                                    | Who can call it                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `list_threads`, `get_thread` | Find visible chats or inspect a chat’s history and active Run                                                        | Independent roots and workers, within the scope above    |
+| `create_thread`              | An independent chat in any Project or without a Project; set `coordinator=true` to create a Coordinator in a Project | Independent roots                                        |
+| `create_worker`              | A managed worker chat in the Coordinator's Project                                                                   | Coordinators only                                        |
+| `spawn_subagent`             | A child execution inside the current conversation                                                                    | Root chats with dynamic subagents enabled                |
+| `send_thread_message`        | Send a follow-up or steer an existing chat                                                                           | Independent roots; workers can message their Coordinator |
+| `stop_thread`                | Request a stop for another chat’s exact active Run using its receipt from `get_thread`; use voice controls for Live  | Independent roots                                        |
 
-Ask a Coordinator to “start a separate chat about release planning in this Project.” It opens a top-level chat alongside the Coordinator and gives you a link. Completing that chat does not wake the Coordinator. To delegate work and get a report back, ask for a worker. If agent-initiated creation is disabled, use the **+** button next to the Project to open a chat yourself.
+Ask a Coordinator to “open a separate chat for release planning in the QA Project.” It sends you the chat link. To delegate work and receive reports through the Coordinator, ask for a worker. If agent-initiated creation is disabled, use the **+** button next to a Project to open a chat yourself.
 
 Open **Settings → Agents → Policies & execution** to adjust creation policy:
 
