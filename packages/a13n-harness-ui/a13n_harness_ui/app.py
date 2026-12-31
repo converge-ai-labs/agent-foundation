@@ -7441,6 +7441,7 @@ async def open_harness_ui_app(
                     store=store,
                     configurations=configurations,
                     threads=threads,
+                    projections=projections,
                     runs=root_runs,
                     summaries=summary_hub,
                     bot=app._bot,

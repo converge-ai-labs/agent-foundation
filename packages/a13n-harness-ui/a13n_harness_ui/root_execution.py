@@ -421,7 +421,7 @@ class RootRunExecutor:
             None
         )
         self.acp_schedule_catalog: (
-            Callable[[ResolvedRunComposition], tuple[AbstractCapability[AgentContext], ...]] | None
+            Callable[[ResolvedRunComposition, Thread], tuple[AbstractCapability[AgentContext], ...]] | None
         ) = None
         self.observe_thread_branch: Callable[[Thread], Awaitable[None]] | None = None
         self._pending_read_models: dict[
@@ -1146,7 +1146,11 @@ class RootRunExecutor:
                         *self._conversation_capabilities(composition, browser_catalog),
                         *(inbound.capabilities() if inbound is not None else ()),
                         # Discovery only. The prompt's own admission supplies execution authority.
-                        *(self.acp_schedule_catalog(composition) if self.acp_schedule_catalog is not None else ()),
+                        *(
+                            self.acp_schedule_catalog(composition, thread)
+                            if self.acp_schedule_catalog is not None
+                            else ()
+                        ),
                     ),
                     subscription_sources=self._subscription_sources,
                     memory_positions=positions,
@@ -1308,6 +1312,22 @@ class RootRunExecutor:
             if previous_composition is None
             else await self._store.objects.read_model(previous_composition, ResolvedRunComposition)
         )
+        last_execution = thread.last_execution
+        if (
+            ingress in {"guest_prompt", "app"}
+            and deferred_resume is not None
+            and (
+                interactive_schedules
+                or (
+                    last_execution is not None
+                    and last_execution.schedule_origin is not None
+                    and last_execution.status in {"suspended", "running"}
+                )
+            )
+        ):
+            raise RunCoordinationError(
+                "The owner must resolve the pending Schedule decision.", code="thread_deferred_pending"
+            )
         if (
             ingress == "guest_prompt"
             and deferred_resume is not None
