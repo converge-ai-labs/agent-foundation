@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shlex
 from collections.abc import Callable
@@ -123,6 +124,7 @@ class AcpInputs:
     run_id: str | None = None
     server_name: str | None = None
     timeout_seconds: float | None = None
+    prompt_revocation: Callable[[], asyncio.Event | None] | None = None
 
     async def request(
         self,
@@ -131,6 +133,7 @@ class AcpInputs:
         *,
         private_form_url: str | None = None,
     ) -> ElicitResult[Any]:
+        revoked = self.prompt_revocation() if self.prompt_revocation is not None else None
         return await self.inputs.request(
             params,
             thread_id=self.thread_id,
@@ -140,6 +143,7 @@ class AcpInputs:
             run_id=self.run_id,
             tool_call_id=tool_call_id,
             require_active=self.require_active,
+            revoked=revoked,
             timeout_seconds=self.timeout_seconds,
             private_form_url=private_form_url,
         )

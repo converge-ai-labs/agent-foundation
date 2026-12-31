@@ -27,7 +27,7 @@ from a13n_harness.environment.mounts import EnvironmentFileRef
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.providers.environment.direct_local.processes import _settle_task
 
-from .mcp import AcpHostToolBridge, AcpHostToolScope
+from .mcp import _ACP_MCP_REQUEST, _ACP_PROMPT_REVOKED, AcpHostToolBridge, AcpHostToolScope
 from .transport import _OUTPUT_PAGE, _PROCESS_OUTPUT, _RUNNING, _stop_process
 
 type AcpUpdate = (
@@ -75,6 +75,12 @@ class AcpRunBinding:
     review_permission_command: (
         Callable[[schema.ToolCallUpdate, tuple[schema.PermissionOption, ...]], Awaitable[str | None]] | None
     ) = None
+    _prompt_revoked: asyncio.Event | None = field(default=None, init=False, repr=False)
+
+    @property
+    def prompt_revocation(self) -> asyncio.Event | None:
+        """Revocation of the originating prompt, including inside retained Host tools."""
+        return _ACP_PROMPT_REVOKED.get() or self._prompt_revoked
 
 
 @dataclass
@@ -359,6 +365,8 @@ class AcpEnvironmentClient:
 
     def _revoke(self) -> None:
         binding = self.binding
+        if binding is not None and binding._prompt_revoked is not None:
+            binding._prompt_revoked.set()
         self.binding = AcpRunBinding(on_update=binding.on_update) if binding is not None else None
         for task in (*self._interaction_tasks, *self._environment_tasks):
             if not isinstance(task, asyncio.Task) or not task.cancelling():
@@ -389,7 +397,10 @@ class AcpEnvironmentClient:
                 "Use the bound ACP session ID when supplying a session or calling a tool.",
                 {"code": "acp_mcp_session_invalid"},
             )
-        return await self._mcp()._message(server_id, method, params or {}, tool_call_id)
+        request = _ACP_MCP_REQUEST.get()
+        return await self._mcp()._message(
+            server_id, method, params or {}, tool_call_id, request[1] if request else None
+        )
 
     @_scoped_environment_callback
     async def read_text_file(

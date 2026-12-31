@@ -108,23 +108,27 @@ async def test_direct_cdp_open_timeout_is_bounded():
 
 
 async def test_direct_cdp_cancellation_closes_open_socket():
-    import anyio
-
+    discovery = asyncio.Event()
     disconnected = asyncio.Event()
 
     async def handler(socket):
         try:
-            async for _ in socket:
-                pass  # Keep initial discovery pending until the caller cancels.
+            async for raw in socket:
+                if json.loads(raw)["method"] == "Target.setDiscoverTargets":
+                    discovery.set()  # Leave the request pending until the caller cancels.
         finally:
             disconnected.set()
 
     async with serve(handler, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        with anyio.move_on_after(0.1) as cancelled:
-            await Chromium.connect(f"ws://127.0.0.1:{port}/", discover=False, timeout=5, endpoint_policy=LOCAL)
-        assert cancelled.cancel_called
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            attempt = tasks.create_task(
+                Chromium.connect(f"ws://127.0.0.1:{port}/", discover=False, timeout=10, endpoint_policy=LOCAL)
+            )
+            await discovery.wait()
+            attempt.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await attempt
             await disconnected.wait()
 
 

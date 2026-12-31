@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from inspect import iscoroutinefunction
 from typing import Any, Literal, cast
 
@@ -33,6 +33,27 @@ RESOLVE_TOOL_HANDOFF_KEY = "a13n.resolve-tool-handoff"
 INSPECT_ON_HANDOFF_KEY = "a13n.inspect-on-handoff"
 _ACP_HOST_TOOL: ContextVar[bool] = ContextVar("a13n_acp_host_tool", default=False)
 _ACP_EXTERNAL_CALL: ContextVar[tuple[str, bool] | None] = ContextVar("a13n_acp_external_call", default=None)
+
+
+@dataclass
+class _AcpToolDelivery:
+    """One request's result candidate, committed by the transport after writing it."""
+
+    pending: tuple[ToolExecutionRuntime, ToolExecutionRecord] | None = None
+    receipt: tuple[str, str] | None = None
+    on_receipt: Callable[[tuple[str, str]], None] | None = None
+
+    async def commit(self) -> None:
+        if self.receipt is not None and self.on_receipt is not None:
+            self.on_receipt(self.receipt)
+            self.receipt = None
+        pending, self.pending = self.pending, None
+        if pending is not None:
+            runtime, record = pending
+            await runtime.acknowledge_delivery(record.thread_id, record.execution_id)
+
+
+_ACP_TOOL_DELIVERY: ContextVar[_AcpToolDelivery | None] = ContextVar("a13n_acp_tool_delivery", default=None)
 
 
 type ToolHandoffMode = (
@@ -177,12 +198,29 @@ class RunToolExecutions:
             return waiter.result()
         return await inspect()
 
-    def receipt(self, record: ToolExecutionRecord) -> dict[str, Any]:
+    def receipt(self, record: ToolExecutionRecord) -> dict[str, str]:
         value = record.receipt()
-        self.returns[record.tool_call_id] = value
+        if _ACP_HOST_TOOL.get():
+            from a13n_harness.tools._output import _NESTED_TOOL_EXECUTION
+
+            delivery = _ACP_TOOL_DELIVERY.get()
+            if delivery is not None and not (_OWNED_TOOL_EXECUTION.get() or _NESTED_TOOL_EXECUTION.get()):
+                delivery.receipt = record.execution_id, record.status
+        else:
+            self.returns[record.tool_call_id] = value
         return value
 
-    def delivered_result(self, call_id: str, record: ToolExecutionRecord, result: Any) -> Any:
+    def delivered_result(
+        self, runtime: ToolExecutionRuntime, call_id: str, record: ToolExecutionRecord, result: Any
+    ) -> Any:
+        if _ACP_HOST_TOOL.get():
+            from a13n_harness.tools._output import _NESTED_TOOL_EXECUTION
+
+            delivery = _ACP_TOOL_DELIVERY.get()
+            # A nested result can be consumed privately by CodeAct and never reach the peer.
+            if delivery is not None and not (_OWNED_TOOL_EXECUTION.get() or _NESTED_TOOL_EXECUTION.get()):
+                delivery.pending = runtime, record
+            return result
         self.returns[call_id] = result
         self.deliveries[call_id] = record.execution_id
         # Stream consumers may observe results after canonical acknowledgement or

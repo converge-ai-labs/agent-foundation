@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import json
-import subprocess
 import sys
 from dataclasses import replace
 from types import SimpleNamespace as Row
@@ -317,18 +316,3 @@ async def test_worker_caps_stdout_and_stderr_without_returning_raw_data(fd, tmp_
     monkeypatch.setattr(_sdk_process, "_WORKER", "fake_oversized")
     with pytest.raises(SecretStoreError, match=r"^secret_format_invalid$"):
         await _sdk_process.run_worker(_CONTEXT, {})
-
-
-def test_service_help_does_not_import_native_secret_libraries():
-    code = """
-import sys
-from a13n_service.cli import main
-try:
-    main(['--help'])
-except SystemExit as e:
-    assert e.code == 0
-assert not any(x == 'bitwarden_sdk' or x.startswith('onepassword') for x in sys.modules)
-"""
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stderr
-    assert "Usage:" in result.stdout

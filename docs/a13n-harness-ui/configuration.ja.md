@@ -50,6 +50,9 @@ tools:
   enable_ask_user_question: true
   ask_user_question_mode: async
   enable_codeact: true
+  execution:
+    mode: auto
+    foreground_wait_seconds: 5
   interaction_timeout_seconds: 120
 input:
   steering_mode: immediate # or queued
@@ -67,6 +70,7 @@ subagents:
 
 - `tools.enable_ask_user_question` / `enable_codeact`：自動選択時と Agent で明示的に指定した場合の両方に適用する、グローバルな有効・無効の設定です。
 - `tools.ask_user_question_mode`：`async`（デフォルト）では、[WebUI](webui.md#pending-questions-approvals-and-external-results) や[ターミナル](everyday-use.md#approvals-and-questions)で回答する間も対話型の Agent が作業を継続します。質問時に Run を一時停止するには `sync` を選びます。WebUI では **Settings → Chats** でモードを変更できます。
+- `tools.execution`：既定の `mode: auto` では、CodeAct や下流の MCP 呼び出しなど、対応するホストツールが 5 秒後にバックグラウンドへ移ります。ネイティブと ACP の両方のエージェントに適用されます。`mode: inline` にすると待機を続けますが、プロセスで実行する Shell は引き続き `foreground_wait_seconds` 後にバックグラウンドへ移ります。
 - `input.steering_mode`：`immediate`（デフォルト）はモデルの生成を中断するか、対応するツールの待機を解除します。`queued` は次に安全に入力を取り込める時点で指示を渡します。
 - `agent_creation`：Agent 自身が作成を行う場合に使える Agent と Model、およびそのデフォルトを管理します。旧 `subagents.dynamic.{allowed_models, default_model}` の値は、競合チェックのうえ読み込み時に `agent_creation` に取り込まれ、WebUI での保存時に自動移行されます。
 

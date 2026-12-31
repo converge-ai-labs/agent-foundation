@@ -4463,7 +4463,7 @@
   "Background compaction": "バックグラウンド圧縮",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "ネイティブエージェントのコンテキスト圧縮をバックグラウンドで行います。無効にしても同期圧縮は引き続き利用できます。",
   "CodeAct execution": "CodeAct 実行",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "ネイティブエージェントが run_code などの CodeAct ツールを使えるようにします。無効にすると、エージェント側で有効にしていても CodeAct は利用できません。",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "エージェントが run_code などの CodeAct ツールを使えるようにします。無効にすると、エージェント側で有効にしていても CodeAct は利用できません。",
   "Instance shell review override": "インスタンス全体のシェルレビューの上書き",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "有効（対応モデルで Guardian を設定済み）。個別のエージェントのシェルレビュールールを上書きします。",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "有効（レビューモデル {{model}}）。個別のエージェントのシェルレビュールールを上書きします。",

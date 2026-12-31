@@ -4514,7 +4514,7 @@
   "Background compaction": "बैकग्राउंड कॉम्पैक्शन",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "नेटिव एजेंटों के लिए बैकग्राउंड में संदर्भ कॉम्पैक्शन चलाएं। इसे बंद करने पर सिंक्रोनस कॉम्पैक्शन उपलब्ध रहता है।",
   "CodeAct execution": "CodeAct निष्पादन",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "नेटिव एजेंटों को run_code जैसे CodeAct टूल उपयोग करने की अनुमति दें। इसे बंद करने पर उन एजेंटों के लिए भी CodeAct अक्षम हो जाता है जिन्होंने इसे सक्षम किया है।",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "एजेंटों को run_code जैसे CodeAct टूल उपयोग करने की अनुमति दें। इसे बंद करने पर उन एजेंटों के लिए भी CodeAct अक्षम हो जाता है जिन्होंने इसे सक्षम किया है।",
   "Instance shell review override": "इंस्टेंस शेल समीक्षा ओवरराइड",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "सक्षम (संगत मॉडलों के लिए Guardian कॉन्फ़िगर है)। प्रति-एजेंट शेल समीक्षा नियमों को ओवरराइड करता है।",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "समीक्षक {{model}} के साथ सक्षम। प्रति-एजेंट शेल समीक्षा नियमों को ओवरराइड करता है।",

@@ -4463,7 +4463,7 @@
   "Background compaction": "백그라운드 압축",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "네이티브 에이전트의 컨텍스트 압축을 백그라운드에서 실행합니다. 이 옵션을 꺼도 동기 압축은 사용할 수 있습니다.",
   "CodeAct execution": "CodeAct 실행",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "네이티브 에이전트가 run_code와 같은 CodeAct 도구를 사용하도록 허용합니다. 이 옵션을 끄면 개별 에이전트에서 CodeAct를 활성화했어도 사용할 수 없습니다.",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "에이전트가 run_code와 같은 CodeAct 도구를 사용하도록 허용합니다. 이 옵션을 끄면 개별 에이전트에서 CodeAct를 활성화했어도 사용할 수 없습니다.",
   "Instance shell review override": "인스턴스 전체 셸 검토 재정의",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "활성화됨(호환 모델에 Guardian 설정됨). 에이전트별 셸 검토 규칙보다 우선합니다.",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "검토 모델 {{model}}로 활성화됨. 에이전트별 셸 검토 규칙보다 우선합니다.",

@@ -4565,7 +4565,7 @@
   "Background compaction": "Compactación en segundo plano",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "Compacta el contexto en segundo plano para los agentes nativos. Si desactivas esta opción, la compactación síncrona sigue disponible.",
   "CodeAct execution": "Ejecución de CodeAct",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "Permite que los agentes nativos usen herramientas de CodeAct, como run_code. Si desactivas esta opción, CodeAct deja de estar disponible incluso para los agentes que lo tienen habilitado.",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "Permite que los agentes usen herramientas de CodeAct, como run_code. Si desactivas esta opción, CodeAct deja de estar disponible incluso para los agentes que lo tienen habilitado.",
   "Instance shell review override": "Revisión de shell para toda la instancia",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "Habilitada (Guardian configurado para los modelos compatibles). Reemplaza las reglas de revisión de shell de cada agente.",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "Habilitada con {{model}} para la revisión. Reemplaza las reglas de revisión de shell de cada agente.",

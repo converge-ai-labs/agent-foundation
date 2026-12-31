@@ -20,6 +20,7 @@ from uuid import uuid4
 from a13n_harness import (
     AgentIdentityRef,
     AgentInstanceContext,
+    CodeActStateOwner,
     DeferredToolRequests,
     DeferredToolResume,
     HarnessEvent,
@@ -896,6 +897,8 @@ class RootRunExecutor:
                         retained_history_directory=environment.retained_history_directory,
                         model_resolver=resolve,
                         prefix_observer=observe,
+                        tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
+                        codeact_state=CodeActStateOwner(),
                         unattended=True,
                     ),
                     reconstructed.definition_capability_ids,

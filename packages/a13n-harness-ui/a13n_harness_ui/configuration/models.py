@@ -170,7 +170,9 @@ class TerminalDisplayConfiguration(ConfigurationModel):
 
 
 class ToolExecutionConfiguration(ToolExecutionConfig):
-    """Harness UI waits inline by default while retaining immediate handoff support."""
+    """Harness UI hands off eligible tools after the foreground wait by default."""
+
+    mode: Literal["inline", "auto"] = "auto"
 
 
 @dataclass

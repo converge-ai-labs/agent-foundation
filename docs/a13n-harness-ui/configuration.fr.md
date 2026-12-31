@@ -50,6 +50,9 @@ tools:
   enable_ask_user_question: true
   ask_user_question_mode: async
   enable_codeact: true
+  execution:
+    mode: auto
+    foreground_wait_seconds: 5
   interaction_timeout_seconds: 120
 input:
   steering_mode: immediate # or queued
@@ -67,6 +70,7 @@ subagents:
 
 - `tools.enable_ask_user_question` / `enable_codeact` : interrupteurs globaux qui s’appliquent aux sélections automatiques et explicites des Agents.
 - `tools.ask_user_question_mode` : `async` (par défaut) laisse les Agents interactifs travailler pendant que vous répondez dans la [WebUI](webui.md#pending-questions-approvals-and-external-results) ou dans [le terminal](everyday-use.md#approvals-and-questions). Choisissez `sync` pour suspendre le Run le temps de la réponse. Dans la WebUI, réglez le mode sous **Settings → Chats**.
+- `tools.execution` : Avec `mode: auto` (par défaut), les outils de l’hôte compatibles, comme CodeAct et les appels MCP en aval, passent en arrière-plan après cinq secondes. Ce réglage s’applique aux agents natifs et ACP. Avec `mode: inline`, l’agent continue d’attendre ; les commandes Shell exécutées dans un processus passent toujours en arrière-plan après `foreground_wait_seconds`.
 - `input.steering_mode` : `immediate` (par défaut) interrompt la génération du modèle ou libère les attentes d’outils compatibles ; `queued` remet la consigne au prochain point sûr.
 - `agent_creation` : définit les Agents et Models autorisés et les valeurs par défaut pour les créations lancées par un agent. Au chargement, les anciennes clés `subagents.dynamic.{allowed_models, default_model}` sont toujours intégrées à `agent_creation` après vérification des conflits. La WebUI les migre automatiquement lors de l’enregistrement.
 

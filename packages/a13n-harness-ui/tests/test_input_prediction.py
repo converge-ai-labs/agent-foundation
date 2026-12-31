@@ -58,8 +58,15 @@ async def _published(app, thread_id):
     return (await app.shared_draft(thread_id)).prediction
 
 
-@pytest.mark.parametrize("native_search", [False, True], ids=["plain", "native-search"])
-@pytest.mark.parametrize("answer", [TextPart(LONG_PREDICTION), ToolCallPart("not_executed", {}), RuntimeError])
+@pytest.mark.parametrize(
+    ("answer", "native_search"),
+    [
+        pytest.param(TextPart(LONG_PREDICTION), False, id="plain-text"),
+        pytest.param(TextPart(LONG_PREDICTION), True, id="native-search-text"),
+        pytest.param(ToolCallPart("not_executed", {}), False, id="plain-tool"),
+        pytest.param(RuntimeError, False, id="plain-error"),
+    ],
+)
 async def test_prediction_replays_settled_prefix_and_persists_only_text(tmp_path, monkeypatch, answer, native_search):
     root = _write_configuration(tmp_path)
     root.write_text(

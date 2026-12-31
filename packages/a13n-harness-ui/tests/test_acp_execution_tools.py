@@ -239,6 +239,26 @@ async def test_acp_reopens_to_advertise_a_recovered_configured_mcp_server(tmp_pa
         assert _acp_counter_result(continued)["count"] == 1
 
 
+async def test_acp_downstream_mcp_is_owned_without_device_or_codeact(tmp_path):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    from .test_app import _settings
+
+    config = _acp_mcp_config(tmp_path, startup="pass")
+    config.write_text(config.read_text() + "tools:\n  enable_codeact: false\n")
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config) as app:
+        thread = await app.create_thread(defaults=RootThreadDefaults(mcp_server_ids=("mcp-counter",)))
+        for _ in range(2):
+            reply = await _acp_mcp_turn(app, thread.thread_id, "upstream_counter")
+            assert "run_code" not in reply["tools"]
+            assert "tool_execution_result" in reply["tools"]
+            assert _acp_counter_result(reply)["count"] == 1
+        records = await app._tool_executions.runtime.summarize(thread.thread_id)
+        assert len(records) == 2 and len({record.run_id for record in records}) == 2
+        assert all(record.tool_name == "upstream_counter" and record.delivery_acknowledged for record in records)
+
+
 async def test_acp_keeps_confirmed_prewarm_options_when_mcp_recovers(tmp_path):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.thread_service import RootThreadDefaults
@@ -794,7 +814,12 @@ async def test_acp_codeact_toggle_refreshes_tools_and_delivers_catalog_tombstone
             return "\n".join(block["text"] for block in blocks if block["type"] == "text")
 
         runners = {"run_code", "run_program"}
-        assert "CodeAct callable host tools" in prompt_text(await reply("echo-prompt"))
+        first_prompt = prompt_text(await reply("echo-prompt"))
+        assert "CodeAct callable host tools" in first_prompt
+        assert "separate from peer-native background tasks" in first_prompt
+        assert "Stopping the prompt does not cancel background work" in first_prompt
+        assert "Use CodeAct store/load" in first_prompt
+        assert "separate from peer-native background tasks" not in prompt_text(await reply("echo-prompt"))
         baseline = await reply("echo-tools")
         assert runners <= set(baseline["tools"])
         saved = await app._store.threads.acp_state(thread_id)
@@ -815,6 +840,40 @@ async def test_acp_codeact_toggle_refreshes_tools_and_delivers_catalog_tombstone
     frames = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     assert sum(frame["kind"] == "initialize" for frame in frames) == (3 if recoverable else 1)
     assert sum(frame["kind"] == "session/resume" for frame in frames) == (2 if recoverable else 0)
+
+
+async def test_acp_resume_preserves_unchanged_tool_execution_guidance(tmp_path):
+    from a13n_harness_ui.app import open_harness_ui_app
+
+    from .test_app import _settings
+
+    journal = tmp_path / "wire.jsonl"
+    settings = _settings(tmp_path / "data")
+    config = _ui_peer_config(tmp_path, f"steer-journal={journal}")
+    guidance = "It is separate from peer-native background tasks."
+
+    async def reply(app, thread_id):
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="echo-prompt")
+        outcome = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=15)
+        assert outcome.status == "completed", outcome
+        blocks = json.loads(await _latest_reply_text(app, thread_id))
+        raw = await app._store.threads.acp_state(thread_id)
+        assert raw is not None
+        history = AcpSessionState.model_validate_json(raw).delivered_context
+        return "\n".join(block["text"] for block in blocks if block["type"] == "text"), history
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+        prompt, history = await reply(app, thread_id)
+        assert guidance in prompt
+        (delivered,) = [entry for entry in history if entry[0] == "a13n.acp.tool_execution"]
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        prompt, history = await reply(app, thread_id)
+        assert guidance not in prompt
+        assert [entry for entry in history if entry[0] == "a13n.acp.tool_execution"] == [delivered]
+    frames = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert sum(frame["kind"] == "session/resume" for frame in frames) == 1
 
 
 async def test_acp_codeact_state_and_display_survive_host_reload_and_clear_context(tmp_path):

@@ -741,6 +741,16 @@ for line in sys.stdin.buffer:
             text(json.dumps(tool))
             send(id=ident, result={"stopReason": "end_turn"})
             continue
+        if (
+            MODE == "ui"
+            and "fetch-codeact-completions" in FLAGS
+            and (completion := re.search(r"Tool notification · run_code · execution_id=([^\s]+) · finished", message))
+        ):
+            assert not any("Tool executions requiring attention (0)" in block for block in blocks), blocks
+            tool = mcp("tools/call", {"name": "tool_execution_result", "arguments": {"execution_id": completion[1]}})
+            text(json.dumps(tool))
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and any(block.strip() == "call-screenshot" for block in blocks):
             tool = mcp("tools/call", {"name": "screenshot", "arguments": {}})
             text(json.dumps(tool))

@@ -46,8 +46,17 @@ def test_server_sizes_websocket_messages_without_increasing_queue(
     monkeypatch, clean_environment, message_bytes, ws_max_size
 ):
     options = {}
+
+    async def sentinel_app(scope, receive, send):
+        pytest.fail("The CLI should hand the ASGI app to uvicorn without running it")
+
+    def run(app, **kwargs):
+        assert app is sentinel_app
+        options.update(kwargs)
+
     monkeypatch.setenv("A13N_CLIENT_ENVIRONMENTS__MESSAGE_BYTES", str(message_bytes))
-    monkeypatch.setattr(service_cli.uvicorn, "run", lambda app, **kwargs: options.update(kwargs))
+    monkeypatch.setattr(service_cli, "build_app", lambda **kwargs: sentinel_app)
+    monkeypatch.setattr(service_cli.uvicorn, "run", run)
     result = CliRunner().invoke(main, ["run"], catch_exceptions=False)
     assert result.exit_code == 0, result.output
     assert options["ws_max_size"] == ws_max_size
