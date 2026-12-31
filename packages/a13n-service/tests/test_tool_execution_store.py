@@ -984,17 +984,35 @@ async def test_execution_inspection_api_scopes_pages_results_and_cancellation(se
 
 
 async def test_published_result_keeps_only_fenced_cleanup_authority(service, scripted_model, runs_kit):
+    from a13n_service.infra.db import lock
+    from a13n_service.runs.tables import RunRow
     from a13n_service.runs.tool_executions.authority import lock_execution
+    from sqlalchemy import text
+
+    from .test_browser_control_leases import wait_for_blocked_transaction
 
     _, lease = await _origin(service, scripted_model, runs_kit)
     store, record = Store(service.runtime), _record(lease)
     await _save(store, lease, StoredToolExecution(record))
     complete = record.model_copy(
-        update={"status": "succeeded", "completed_at": datetime.now(UTC), "result_available": True}
+        update={
+            "status": "succeeded",
+            "completed_at": datetime.now(UTC),
+            "result_available": True,
+            "foreground_released": True,
+        }
     )
     await _save(store, lease, StoredToolExecution(complete, "captured output"))
-    async with transaction(service.runtime.storage) as session:
-        await lock_execution(session, lease, record.execution_id, cleanup=True)
+    # Pause owner cleanup after its first lock. Delivery must wait here, not
+    # hold the execution while the inbox foreign key waits for the same Run.
+    async with asyncio.TaskGroup() as tasks:
+        async with transaction(service.runtime.storage) as session:
+            await lock(session, RunRow, lease.run_id)
+            blocker = await session.scalar(text("SELECT pg_backend_pid()"))
+            delivery = tasks.create_task(_deliver(service.runtime))
+            await wait_for_blocked_transaction(service.runtime.storage, blocker)
+            await lock_execution(session, lease, record.execution_id, cleanup=True)
+    assert len(delivery.result()) == 1
     for candidate, cleanup in [(lease, False), (replace(lease, token="stale"), True)]:
         with pytest.raises(LeaseLost):
             async with transaction(service.runtime.storage) as session:

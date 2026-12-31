@@ -15,13 +15,14 @@ def tool_results(runtime: Runtime) -> Handler:
     async def deliver(claimed: Claim) -> None:
         async with transaction(runtime.storage) as session:
             thread = await lock(session, ThreadRow, claimed.target["thread_id"])
+            # The inbox FK also locks the origin. Match retained cleanup's Run → execution order.
+            origin = await lock(session, RunRow, claimed.target["origin_run_id"])
             row = await lock(session, ToolExecutionRow, claimed.payload["execution_id"])
             current = await now(session)
             if row is None or row.expires_at is None or row.expires_at <= current:
                 await settle(session, claimed, "delivered", error="result_expired")
                 return
-            origin = await session.get(RunRow, row.run_id)
-            if thread is None or origin is None or row.thread_id != thread.id:
+            if thread is None or origin is None or row.thread_id != thread.id or row.run_id != origin.id:
                 await settle(session, claimed, "dead", error="invalid_target")
                 return
             if await managed_inline(session, origin):
