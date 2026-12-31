@@ -123,8 +123,13 @@ async def test_memories_are_configured_with_preconditions_and_guides(service) ->
     assert (await service.client.delete(item, headers={"if-match": etag(unchanged.json())})).status_code == 204
     assert (await service.client.get(item)).status_code == 404
     async with short_session(service.runtime.storage) as session:
-        audit = (await session.scalars(select(AuditEventRow).where(AuditEventRow.target_id == memory["id"]))).all()
-    assert [event.action for event in audit] == [
+        query = (
+            select(AuditEventRow.action)
+            .where(AuditEventRow.target_id == memory["id"])
+            .order_by(AuditEventRow.occurred_at, AuditEventRow.id)
+        )
+        actions = (await session.scalars(query)).all()
+    assert actions == [
         "memory.create",
         "memory.update",
         "memory.update",
