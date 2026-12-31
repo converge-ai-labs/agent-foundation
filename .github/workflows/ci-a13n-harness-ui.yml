@@ -87,7 +87,7 @@ jobs:
       - name: Classify UI inputs
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'push'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             tests:
@@ -208,7 +208,7 @@ jobs:
       - name: Detect shipped WebUI inputs
         id: assets
         if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.filter.outputs.webui_unit == 'true'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: every
           filters: |
@@ -266,7 +266,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -321,7 +321,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -346,7 +346,7 @@ jobs:
 
       - name: Retain UI test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-python-${{ matrix.shard }}-py${{ matrix.python-version }}-${{ github.run_attempt }}
           path: test-results/
@@ -380,7 +380,7 @@ jobs:
 
       - name: Set up uv
         if: matrix.project == 'protocol'
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -395,7 +395,7 @@ jobs:
         run: uv run --locked --no-sync python packages/a13n-harness-ui/build_skills.py
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           package_json_file: frontend/package.json
 
@@ -418,7 +418,7 @@ jobs:
 
       - name: Retain WebUI test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: webui-${{ strategy.job-index }}-${{ github.run_attempt }}
           path: frontend/apps/a13n-harness-ui/test-results/*.xml
@@ -442,14 +442,14 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: py3.13-ui
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           package_json_file: frontend/package.json
 
@@ -486,14 +486,14 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: py3.13-ui
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           package_json_file: frontend/package.json
 
@@ -543,7 +543,7 @@ jobs:
 
       - name: Retain distribution test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-distribution-${{ github.run_attempt }}
           path: test-results/
@@ -566,7 +566,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-suffix: unlocked-harness-ui
@@ -656,7 +656,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           package_json_file: frontend/package.json
 
@@ -697,7 +697,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -728,7 +728,7 @@ jobs:
 
       - name: Retain Windows test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ui-windows-${{ matrix.shard }}-${{ github.run_attempt }}
           path: test-results/

@@ -84,7 +84,7 @@ jobs:
 
       - name: Classify image inputs
         id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           # Select package-root metadata/build hooks and runtime trees, not tests.
           filters: |
@@ -142,7 +142,7 @@ jobs:
 
       - name: Classify frontend production inputs
         id: frontend-image
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: every
           filters: |
@@ -262,7 +262,7 @@ jobs:
           cargo build --release --locked --package a13n-envd --no-default-features --features "$features" --target "$TARGET"
 
       - name: Upload sandbox binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sandbox-binary-${{ matrix.arch }}-${{ matrix.envd-variant }}
           path: target/${{ matrix.target }}/release/a13n-envd
@@ -293,27 +293,27 @@ jobs:
 
       - name: Download AMD64 sandbox binary
         if: matrix.name == 'a13n-sandbox'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: sandbox-binary-amd64-${{ matrix.envd_variant }}
           path: tmp/sandbox-binaries/amd64
 
       - name: Download ARM64 sandbox binary
         if: matrix.name == 'a13n-sandbox'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: sandbox-binary-arm64-${{ matrix.envd_variant }}
           path: tmp/sandbox-binaries/arm64
 
       - name: Set up QEMU for arm64
         if: contains(matrix.platforms, 'arm64')
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -321,14 +321,14 @@ jobs:
 
       - name: Generate image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ matrix.image }}
           tags: |
             type=raw,value=${{ matrix.tag }}
 
       - name: Build and publish image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
