@@ -24,10 +24,12 @@ from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, UnexpectedMod
 from pydantic_ai.messages import InstructionPart, ToolCallPart
 from pydantic_ai.tool_manager import ToolManager
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.toolsets import AbstractToolset, CombinedToolset
+from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, DynamicToolset, WrapperToolset
+from pydantic_ai.toolsets._capability_owned import CapabilityOwnedToolset
 from pydantic_ai.toolsets.prepared import PreparedToolset
 from pydantic_core import to_jsonable_python
 
+from a13n_harness._mcp_types import is_mcp_toolset
 from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, _ACP_HOST_TOOL, TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.capabilities.memory import FILE_MEMORY_CAPABILITY_ID, FileMemoryCapability
 from a13n_harness.context import AgentContext
@@ -68,6 +70,9 @@ class AcpHostToolScope:
         return cast(T, await self.capability.wrap_run(self.context, handler=cast(Any, handler)))
 
     async def instructions(self) -> tuple[str, ...]:
+        manager = await self._manager()
+        ctx = manager.ctx
+        assert ctx is not None
         sources = self.capability.get_instructions()
         if isinstance(sources, str | InstructionPart) or callable(sources):
             sources = [sources]
@@ -75,7 +80,7 @@ class AcpHostToolScope:
         for source in sources or ():
             if callable(source):
                 value = (
-                    cast(Callable[..., Any], source)(self.context)
+                    cast(Callable[..., Any], source)(ctx)
                     if signature(source).parameters
                     else cast(Callable[[], Any], source)()
                 )
@@ -84,6 +89,8 @@ class AcpHostToolScope:
             value = await value if isawaitable(value) else value
             if value is not None:
                 texts.append(value.content if isinstance(value, InstructionPart) else str(value))
+        if isinstance(ctx.deps, AgentContext) and ctx.deps.toolset_instructions:
+            await _collect_host_toolset_instructions(manager.toolset, ctx, texts)
         # ACP has no lowered-instruction history. Forward only the Host's startup
         # notice from lowered MCP projections, never the server's instructions.
         texts.extend(
@@ -218,6 +225,37 @@ class AcpHostToolScope:
         if isinstance(result, ToolDenied):
             return _tool_result(result.message, error=True)
         return _tool_result(result)
+
+
+async def _collect_host_toolset_instructions(
+    toolset: AbstractToolset[AgentContext], ctx: RunContext[AgentContext], texts: list[str]
+) -> None:
+    from a13n_harness.tools.invocation import _SilentInstructionsToolset
+    from a13n_harness.toolsets._instructions import InstructionFunctionToolset
+    from a13n_harness.toolsets.tool_search import ToolSearchSurfaceToolset, _GroupedToolset
+
+    # Walk the prepared tree without invoking its aggregate instruction hooks:
+    # those would also read external MCP instructions and arbitrary Toolset text.
+    if is_mcp_toolset(toolset) or isinstance(toolset, _SilentInstructionsToolset):
+        return
+    if isinstance(toolset, CapabilityOwnedToolset):
+        owner = toolset.capability
+        if not owner.defer_loading and owner._effective_authority == "operator":
+            await _collect_host_toolset_instructions(toolset.live, ctx._attributed_to(owner), texts)
+    elif isinstance(toolset, CombinedToolset):
+        for child in toolset.toolsets:
+            await _collect_host_toolset_instructions(child, ctx, texts)
+    elif isinstance(toolset, DynamicToolset):
+        if toolset._toolset is not None:
+            await _collect_host_toolset_instructions(toolset._toolset, ctx, texts)
+    elif isinstance(toolset, WrapperToolset):
+        if isinstance(toolset, _GroupedToolset) and not toolset._has_direct_tools(ctx):
+            return
+        await _collect_host_toolset_instructions(toolset.wrapped, ctx, texts)
+        if isinstance(toolset, ToolSearchSurfaceToolset) and (part := toolset._control_instructions(ctx)) is not None:
+            texts.append(part.content)
+    elif isinstance(toolset, InstructionFunctionToolset):
+        texts.extend(part.content for part in await toolset.get_instructions(ctx) or ())
 
 
 def _serialize_tool_value(value: Any) -> str:

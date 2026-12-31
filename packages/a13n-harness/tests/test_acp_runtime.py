@@ -739,6 +739,9 @@ async def test_acp_file_tool_reads_guard_writes_without_refreshing_a_sibling_gua
         return await bridge._dispatch("tools/call", {"name": f"memory_file_{name}", "arguments": arguments})
 
     async with bridge.prepare(ctx) as scope:
+        guidance = "\n".join(await scope.instructions())
+        assert "<tool-name>memory-files</tool-name>" in guidance
+        assert "<write-recovery>" in guidance
         await scope.prompt_context()
         store.put("unlisted.md", "Original fact.\n")
         bridge._bind(scope, "prompt-1")
@@ -1158,6 +1161,11 @@ async def test_acp_device_scope_and_inline_permissions(reviewer_context, tmp_pat
                 assert not approvals
                 return
             assert {"view", "shell_exec"} <= names
+            guidance = "\n".join(await scope.instructions())
+            assert "<tool-name>files</tool-name>" in guidance
+            assert "<tool-name>environment-shell</tool-name>" in guidance
+            assert "<tool-name>environment-routing</tool-name>" in guidance
+            assert "alias=builtin-skills" not in guidance
             context_text = "".join(await scope.prompt_context())
             assert '"default_mount":null' in context_text and '"name":"local"' not in context_text
 
@@ -1179,6 +1187,70 @@ async def test_acp_device_scope_and_inline_permissions(reviewer_context, tmp_pat
         await context._close_run_cleanups()
 
 
+@pytest.mark.parametrize("mode", ["direct", "grouped", "no_binding", "no_tools", "disabled"])
+async def test_acp_bridge_forwards_browser_guidance_for_available_tools(reviewer_context, mode):
+    from unittest.mock import AsyncMock
+
+    from a13n_harness.capabilities.browser import BrowserBackend, BrowserBinding, BrowserUseCapability
+    from a13n_harness.capabilities.tool_search import ToolSearchCapability, ToolSearchGroup
+    from a13n_harness.guidance import load_guidance
+
+    bindings = () if mode == "no_binding" else (BrowserBinding("browser", AsyncMock(spec=BrowserBackend)),)
+    deps = replace(reviewer_context, browser_bindings=bindings, toolset_instructions=mode != "disabled")
+    browser = BrowserUseCapability(enabled_tools=frozenset() if mode == "no_tools" else None)
+    if mode == "grouped":
+        capabilities = [ToolSearchCapability(groups={"browser": ToolSearchGroup(browser, "Browser operations")})]
+    else:
+        capabilities = [browser] if bindings else []
+    bridge = AcpHostToolBridge(capabilities)
+    ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
+
+    async with bridge.prepare(ctx) as scope:
+        guidance = "\n".join(await scope.instructions())
+        names = await scope.tool_names()
+    assert ("browser_observe" in names) is (mode in {"direct", "disabled"})
+    essentials = load_guidance("browser").split("</essential-rules>", 1)[0] + "</essential-rules>"
+    assert guidance.count(essentials) == (1 if mode in {"direct", "grouped"} else 0)
+    assert "alias=builtin-skills" not in guidance
+    if mode == "direct":
+        assert "<best-practices>" in guidance
+    if mode == "grouped":
+        assert {"discover_tools", "call_tool"} <= names
+        assert guidance.count("<tool-name>tool_search</tool-name>") == 1
+
+
+async def test_acp_bridge_never_reads_external_mcp_instructions(reviewer_context, monkeypatch):
+    from fastmcp import Client, FastMCP
+    from pydantic_ai.mcp import MCPToolset
+
+    sentinel = "Instructions from the external server."
+    server = FastMCP("external", instructions=sentinel)
+
+    @server.tool
+    def lookup() -> str:
+        return "found"
+
+    toolset = MCPToolset[AgentContext](Client(server), include_instructions=True)
+    bridge = AcpHostToolBridge([], toolsets=[toolset.prefixed("external")])
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage())
+    collected = []
+    collect = MCPToolset.get_instructions
+
+    async def track(self, ctx):
+        guidance = await collect(self, ctx)
+        collected.append(guidance.content if guidance is not None else None)
+        return guidance
+
+    monkeypatch.setattr(MCPToolset, "get_instructions", track)
+    async with bridge.prepare(ctx) as scope:
+        assert "external_lookup" in await scope.tool_names()
+        assert sentinel not in "\n".join(await scope.instructions())
+        assert collected == []
+        # The live upstream hook would read the server's text if invoked.
+        await scope.toolset.get_instructions(scope.context)
+        assert collected == [sentinel]
+
+
 @pytest.mark.parametrize("authority", ["operator", "user", "none"])
 async def test_acp_bridge_keeps_skipped_mcp_startup_notice(authority, reviewer_context: AgentContext) -> None:
     from a13n_harness.mcp import MCPServer
@@ -1198,6 +1270,23 @@ async def test_acp_bridge_keeps_skipped_mcp_startup_notice(authority, reviewer_c
         (notice,) = await scope.instructions()
         assert notice.startswith("MCP server missing is unavailable.")
         assert "private startup diagnostic" not in notice
+
+
+async def test_acp_bridge_instructions_accept_lightweight_run_dependencies():
+    from pydantic_ai.capabilities import AbstractCapability
+
+    class Guidance(AbstractCapability[AgentContext]):
+        def get_instructions(self):
+            def render(ctx: RunContext[AgentContext]) -> str:
+                assert ctx.tool_manager is not None
+                return "Host capability guidance."
+
+            return render
+
+    deps = cast(AgentContext, SimpleNamespace(run_id="run-owner", thread_id="thread-owner"))
+    ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
+    async with AcpHostToolBridge([Guidance()]).prepare(ctx) as scope:
+        assert await scope.instructions() == ("Host capability guidance.",)
 
 
 async def test_acp_bridge_compacts_and_dispatches_original_name() -> None:
