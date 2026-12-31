@@ -18,6 +18,9 @@ os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if not config.pluginmanager.hasplugin("xdist"):
+        config.addinivalue_line("markers", "xdist_group(name): group tests for pytest-xdist worker scheduling")
+
     # The minimal test environments do not install SQLAlchemy. Keep its leak
     # gate in pytest's warning filters when the dependency is available.
     if find_spec("sqlalchemy") is not None:
@@ -29,9 +32,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 # xdist reads group marks in this hook, so assign them before its hook runs.
 @pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if not config.pluginmanager.hasplugin("xdist"):
-        return
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
         if item.get_closest_marker("xdist_group") is not None:
             continue
