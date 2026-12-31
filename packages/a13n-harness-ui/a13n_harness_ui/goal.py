@@ -172,7 +172,7 @@ class GoalCapability(AbstractModelContextCapability):
         self._file_root: str | None = None
         self.view_enabled = False
         self.acp_reads_host_files = False
-        self._finished = False
+        self._editing_closed = False
         self._offered_goal: GoalState | None = None
         self._reply_revision = 0
         self._audit_epoch = self._request_audit_epoch = 0
@@ -205,7 +205,7 @@ class GoalCapability(AbstractModelContextCapability):
 
     async def edit(self, objective: str, *, expected_revision: int, expected_goal_id: str | None) -> GoalState:
         current = self.offered_goal()
-        if current is None or self._finished or current.status not in {"working", "checking", "auditing"}:
+        if current is None or self._editing_closed or current.status not in {"working", "checking", "auditing"}:
             raise StoreConflictError("The active Goal is no longer editable.", code="goal_edit_conflict")
         updated = revised_goal(
             current, objective, expected_revision=expected_revision, expected_goal_id=expected_goal_id
@@ -214,10 +214,10 @@ class GoalCapability(AbstractModelContextCapability):
             updated = await project_goal(updated, self._files, self._thread_id)
         # File I/O can overlap model progress; preserve the current phase, usage and audit.
         current = self.offered_goal()
-        if current is None or self._finished or current.status not in {"working", "checking", "auditing"}:
+        if current is None or self._editing_closed or current.status not in {"working", "checking", "auditing"}:
             raise StoreConflictError("The active Goal is no longer editable.", code="goal_edit_conflict")
         self._completion_candidate = False
-        self.goal = current.model_copy(
+        accepted = current.model_copy(
             update={
                 "goal_id": updated.goal_id,
                 "revision": updated.revision,
@@ -225,9 +225,10 @@ class GoalCapability(AbstractModelContextCapability):
                 "goal_file_path": updated.goal_file_path,
             }
         )
+        self.goal = accepted
         if self._changed is not None:
-            await self._changed(self.goal.public_view())
-        return self.goal
+            await self._changed(accepted.public_view())
+        return accepted
 
     def request_blocks(
         self, history: ModelContextHistory, offered: GoalState | None, *, fresh_session: bool = False
@@ -312,17 +313,20 @@ class GoalCapability(AbstractModelContextCapability):
                 self._usage(snapshot.summary, snapshot.usage_id)
                 await self._publish(ctx)
             result = await handler()
+            self._editing_closed = True
             if self._completion_candidate and self.goal is not None:
                 self.goal = self.goal.model_copy(update={"status": "verified"})
                 await self._publish(ctx)
             return result
         finally:
+            self._editing_closed = True
             self._active_run_id = None
 
     async def before_model_request(
         self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         if ctx.run_id == self._active_run_id:
+            self._editing_closed = False
             goal = self.offered_goal()
             self._offered_goal = goal if self._initial_input and goal is not None and goal.revision == 1 else None
             self._request_audit_epoch = self._audit_epoch
@@ -402,6 +406,10 @@ class GoalCapability(AbstractModelContextCapability):
             await self.after_reply(ctx, output, enqueue)
             if not enqueued and (plan := self.revision_retry()) is not None:
                 enqueue(plan)
+            if not enqueued:
+                # A later hook can await before the Run settles. This reply can no
+                # longer schedule another request for an edit accepted in that gap.
+                self._editing_closed = True
         return output
 
     def revision_retry(self) -> GoalContinuation | None:
@@ -475,7 +483,7 @@ class GoalCapability(AbstractModelContextCapability):
         usage: RunUsageSummary | None = None,
     ) -> HarnessState:
         """Finalize the portable candidate before the Host publishes its head."""
-        self._finished = True
+        self._editing_closed = True
         if self.goal is None:
             return await to_thread.run_sync(with_goal, state, None)
         snapshot = await to_thread.run_sync(UsageSnapshot.from_state, state)

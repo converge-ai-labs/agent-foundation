@@ -311,21 +311,21 @@ class RootRunCoordinator:
         expected_goal_id: str | None,
         expected_continuation_id: str | None,
         notify: bool,
-    ) -> bool:
+    ) -> GoalView | None:
         """Run under the Thread fence shared with admission and inactive mutations."""
         operation = self._active_operation(thread_id)
         if operation is None:
-            return False
+            return None
         if expected_continuation_id is not None:
             raise StoreConflictError("The selected Goal changed. Reload it before saving.", code="goal_edit_conflict")
         if notify:
             raise StoreConflictError("Only a waiting Goal can be notified.", code="goal_edit_conflict")
         if operation.goal_capability is None or operation.settling or operation.cancel_requested:
             raise StoreConflictError("The Goal is changing phase. Reload it before saving.", code="goal_edit_conflict")
-        await operation.goal_capability.edit(
+        accepted = await operation.goal_capability.edit(
             objective, expected_revision=expected_revision, expected_goal_id=expected_goal_id
         )
-        return True
+        return accepted.public_view()
 
     def replace_goal_checkpoint(self, thread_id: str, previous: str, replacement: str, *, waiting: bool) -> None:
         if waiting:
@@ -1014,6 +1014,8 @@ class RootRunCoordinator:
                     )
                 if monotonic() < timeout.deadline:
                     raise RunCoordinationError("The interaction deadline moved.", code="thread_interaction_extended")
+                # An inactive Goal edit may have replaced this response's selected head.
+                response = timeout.response
             matching = pending is not None and (
                 prompt is not None
                 or prepare_prompt is not None
@@ -2015,7 +2017,7 @@ class RootRunCoordinator:
                 await self._submit(
                     thread_id=thread_id,
                     prompt=None,
-                    response=pending.response,
+                    response=None,
                     mutation=None,
                     model_overrides=None,
                     touch=False,

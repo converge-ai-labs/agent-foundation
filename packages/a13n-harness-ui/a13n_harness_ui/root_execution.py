@@ -2213,11 +2213,10 @@ class RootRunExecutor:
                         **selection,
                     )
                 elif interrupted is not None:
-                    # The old model request joined without a response. Reuse its
-                    # exact selected checkpoint, including saved display and
-                    # metadata, rather than persisting partial streamed output.
-                    await self._store.read_continuation(thread_id, interrupted.checkpoint, include_display=True)
-                    continuation = RootContinuationSelection(status="selected", reference=interrupted.checkpoint)
+                    # Reuse the exact request boundary, without persisting partial
+                    # output. An accepted owner edit is independent of the model
+                    # response and may be newer than that boundary.
+                    continuation = await self._interrupted_continuation(interrupted, goal_capability.goal)
                 if paused_state is not None or interrupted is not None:
                     if (
                         continuation.reference is not None
@@ -2636,6 +2635,47 @@ class RootRunExecutor:
             thread.thread_id, selected, published_ref, state, continuation.run_composition, messages
         )
         return RootContinuationSelection(status="selected", reference=published_ref)
+
+    async def _interrupted_continuation(
+        self, item: RestartItem, current_goal: GoalState | None
+    ) -> RootContinuationSelection:
+        stored = await self._store.read_continuation(
+            item.thread_id, item.checkpoint, include_display=True, for_publication=True
+        )
+        boundary_goal = await to_thread.run_sync(saved_goal, stored.harness_state)
+        if (
+            boundary_goal is None
+            or current_goal is None
+            or boundary_goal.goal_id != current_goal.goal_id
+            or boundary_goal.revision >= current_goal.revision
+        ):
+            return RootContinuationSelection(status="selected", reference=item.checkpoint)
+        # Preserve the boundary's usage, audit, and last delivered revision. Only
+        # changes committed by the owner may cross the interrupted request.
+        goal = boundary_goal.model_copy(
+            update={
+                "revision": current_goal.revision,
+                "objective": current_goal.objective,
+                "goal_file_path": current_goal.goal_file_path,
+            }
+        )
+        state = await to_thread.run_sync(with_goal, stored.harness_state, goal)
+        replacement = stored.model_copy(update={"harness_state": state})
+        reference: ObjectRef | None = None
+        try:
+            model = await to_thread.run_sync(project_continuation, replacement)
+            reference = await publish_continuation(self._store.objects, replacement)
+            async with checkpoint_lock(self._store.layout.root, item.thread_id):
+                await self._store.threads.select_continuation(
+                    thread_id=item.thread_id,
+                    expected=item.checkpoint,
+                    replacement=reference,
+                    read_model=model,
+                    activity_changed=False,
+                )
+        except Exception as exc:
+            return RootContinuationSelection(status="failed", reference=reference, error=exc)
+        return RootContinuationSelection(status="selected", reference=reference)
 
     async def _remove_run_checkpoint(self, thread_id: str, reference: ObjectRef) -> None:
         try:

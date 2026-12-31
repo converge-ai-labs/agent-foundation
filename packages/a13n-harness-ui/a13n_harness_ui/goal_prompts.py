@@ -77,11 +77,12 @@ def goal_update_prompt(
                 baseline.split("\n"), goal.split("\n"), f"rev {delivered_revision}", f"rev {revision}", lineterm=""
             )
         )
-    content = (
-        f"Apply the owner's objective changes:\n<diff>\n{escape(diff)}\n</diff>"
-        if diff and len(diff) < len(goal)
-        else _objective(goal, revision, path)
-    )
+    if diff and len(diff) < len(goal):
+        content = f"Apply the owner's objective changes:\n<diff>\n{escape(diff)}\n</diff>"
+        if path is not None:
+            content += f"\nFull objective: {goal_reference(revision, path)}."
+    else:
+        content = _objective(goal, revision, path)
     return (
         f'<goal-updated from="{delivered_revision}" to="{revision}">\n'
         "The owner revised the objective. Reassess work against the new revision.\n"

@@ -35,7 +35,7 @@ function canScrollInSwipeDirection(
 /** Lets a touch drag a left- or right-edge drawer back off screen to dismiss it.
  * Vertical drags and horizontal scroll containers keep scrolling; a drag never activates a row. */
 export function useSwipeDismiss(
-  onDismiss: () => void,
+  onDismiss: () => void | boolean,
   edge: "left" | "right" = "left",
 ) {
   // Pointer listeners outlive renders; read the latest callback when they fire.
@@ -97,10 +97,10 @@ export function useSwipeDismiss(
         if (
           event.type === "pointerup" &&
           (progress > popup.offsetWidth / 3 ||
-            (velocity > 0.5 && progress > 32))
+            (velocity > 0.5 && progress > 32)) &&
+          latest.current() !== false
         ) {
           popup.style.translate = `${sign * 100}% 0`;
-          latest.current();
         } else {
           popup.style.translate = "0px 0";
           popup.addEventListener("transitionend", settle, { once: true });

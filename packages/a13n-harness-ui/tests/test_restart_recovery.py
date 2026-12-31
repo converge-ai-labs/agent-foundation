@@ -6,6 +6,7 @@ import json
 import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import AppStateError, RunCoordinationError
+from a13n_harness_ui.goal import saved_goal
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import StoredContinuation, open_local_store
@@ -361,7 +362,10 @@ async def test_abnormal_exit_and_cli_do_not_arm_recovery(tmp_path, monkeypatch, 
         assert await store.restarts.claim() is None
 
 
-async def test_drain_timeout_recovers_the_exact_model_boundary(tmp_path, monkeypatch):
+@pytest.mark.parametrize("edit_goal", [False, True])
+async def test_drain_timeout_recovers_the_exact_model_boundary(tmp_path, monkeypatch, edit_goal):
+    from .test_goal import _text
+
     root = _write_configuration(tmp_path)
     settings = _settings(tmp_path / "state", shutdown_timeout_seconds=0.05)
     started = Event()
@@ -373,14 +377,23 @@ async def test_drain_timeout_recovers_the_exact_model_boundary(tmp_path, monkeyp
         if requests == 1:
             started.set()
             await Event().wait()
+        if edit_goal:
+            assert '<goal-updated from="0" to="2">' in _text(messages)
+            return ModelResponse(parts=[TextPart("Checked the new objective.\n[GOAL_COMPLETE]")])
         return ModelResponse(parts=[TextPart("Continued from the saved model request")])
 
     install_model(monkeypatch, model)
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
         thread = await app.create_thread()
-        await app.submit_thread(thread_id=thread.thread_id, prompt="Wait")
+        await app.submit_thread(thread_id=thread.thread_id, prompt="Wait", mode="goal" if edit_goal else "normal")
         with fail_after(10):
             await started.wait()
+        before_edit = (await app.get_thread(thread.thread_id)).continuation_id
+        if edit_goal:
+            edited = await app.edit_thread_goal(
+                thread_id=thread.thread_id, objective="Inspect the revised output", expected_revision=1
+            )
+            assert edited.thread.goal is not None and edited.thread.goal.revision == 2
     assert app._restart.committing and not app._restart.errors
     async with open_local_store(settings.storage) as store:
         batch = await store.restarts.get()
@@ -389,9 +402,18 @@ async def test_drain_timeout_recovers_the_exact_model_boundary(tmp_path, monkeyp
         assert current.continuation == batch.items[0].checkpoint
         saved = await store.read_continuation(thread.thread_id, current.continuation, include_display=True)
         assert not any(isinstance(p, TextPart) for m in saved.harness_state.message_history for p in m.parts)
+        assert (current.continuation.logical_digest != before_edit) is edit_goal
+        if edit_goal:
+            goal = saved_goal(saved.harness_state)
+            assert goal is not None and goal.objective == "Inspect the revised output"
+            assert (goal.revision, goal.delivered_revision, goal.iteration) == (2, 0, 0)
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
         await wait_for_recovered_completion(app, thread.thread_id)
         assert requests == 2
+        if edit_goal:
+            goal = (await app.get_thread(thread.thread_id)).thread.goal
+            assert goal is not None and goal.status == "verified"
+            assert goal.revision == goal.delivered_revision == 2
 
 
 @pytest.mark.parametrize(("parent_completes", "finalization_failure"), [(False, None), (True, "state")])

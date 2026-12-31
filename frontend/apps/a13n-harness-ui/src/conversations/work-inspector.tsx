@@ -23,7 +23,7 @@ import { useThreadWork, workCaption } from "./work";
 import { useDebug } from "../shell/debug";
 import { ErrorNotice } from "../shell/ui";
 import { TaskList, NoteList } from "./work-lists";
-import { GoalStatus, type GoalEdit } from "./goal-status";
+import { GoalStatus, type GoalDocumentMode } from "./goal-status";
 import styles from "./work-inspector.module.css";
 
 const activityViews = {
@@ -50,8 +50,9 @@ export function WorkInspector({
   autoFollowup,
   onCancelGoal,
   cancellingGoal,
-  goalContinuationId,
-  onEditGoal,
+  canEditGoal,
+  onOpenGoalDocument,
+  goalTriggerRef,
   goalOpenRequest,
   status,
   connectionStatus,
@@ -73,8 +74,9 @@ export function WorkInspector({
   autoFollowup?: boolean | null;
   onCancelGoal?: () => void;
   cancellingGoal?: boolean;
-  goalContinuationId?: string | null;
-  onEditGoal?: (change: GoalEdit) => Promise<void>;
+  canEditGoal?: boolean;
+  onOpenGoalDocument?: (mode: GoalDocumentMode) => void;
+  goalTriggerRef?: React.Ref<HTMLButtonElement>;
   goalOpenRequest?: number;
 }) {
   const { t } = useTranslation();
@@ -142,8 +144,9 @@ export function WorkInspector({
               autoFollowup={autoFollowup}
               onCancelGoal={guest ? undefined : onCancelGoal}
               cancellingGoal={cancellingGoal}
-              continuationId={goalContinuationId}
-              onEdit={guest ? undefined : onEditGoal}
+              canEdit={!guest && canEditGoal}
+              onOpenDocument={onOpenGoalDocument}
+              triggerRef={goalTriggerRef}
             />
           )}
           {showDetails &&

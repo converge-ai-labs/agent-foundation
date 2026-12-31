@@ -205,6 +205,41 @@ export function acpCommandCompletion(
   return complete;
 }
 
+// CodeMirror owns each option's DOM. Draw the small neutral command glyphs
+// there instead of creating React roots for transient completion rows.
+const commandGlyphs: Record<LocalCommandName | "agent", string> = {
+  goal: "M8 2a6 6 0 1 0 6 6 M8 5a3 3 0 1 0 3 3 M8 8l5-5m-3 0h3v3",
+  worktree:
+    "M5 5.5v5m0-1c0-3 6-1 6-4 M5 2.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM11 2.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM5 10.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z",
+  coordinate: "M6 2.5h4v4H6z M2 10h4v4H2zm8 0h4v4h-4z M8 6.5V8m-4 2V8h8v2",
+  clear: "M3 7a5.5 5.5 0 1 1 2.4 5.9 M3 3v4h4",
+  btw: "M3 11.5 2 14l3.2-1.3A6 6 0 1 0 3 11.5ZM5 8h.1m2.9 0h.1m2.9 0h.1",
+  agent: "m3 5 3 3-3 3m5 0h5",
+};
+
+function commandPickerIcon(option: {
+  label: string;
+  source?: SkillOption["source"];
+}) {
+  const source = option.source;
+  const key =
+    source === "acp-command"
+      ? "agent"
+      : source === "Mode" || source === "Action"
+        ? (option.label.slice(1) as LocalCommandName)
+        : undefined;
+  if (!key) return null;
+  const namespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(namespace, "svg");
+  icon.setAttribute("class", skillStyles.commandIcon);
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("viewBox", "0 0 16 16");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", commandGlyphs[key]);
+  icon.append(path);
+  return icon;
+}
+
 function localCommandCompletion(
   commands: () => readonly LocalCommand[],
   apply: (name: LocalCommandName, view: EditorView, end: number) => void,
@@ -827,7 +862,7 @@ export function ComposerEditor({
                       localRef.current.some(
                         (item) =>
                           item.name === nextCommand.name &&
-                          item.kind === "Mode",
+                          (item.kind === "Mode" || item.name === "goal"),
                       )
                     ) {
                       queueMicrotask(() => {
@@ -907,11 +942,16 @@ export function ComposerEditor({
                 icons: false,
                 aboveCursor: true,
                 tooltipClass: () => skillStyles.picker,
-                optionClass: (option) =>
-                  (option as Partial<SkillOption>).source === "acp-command"
-                    ? `${skillStyles.option} ${skillStyles.commandOption}`
-                    : skillStyles.option,
+                optionClass: (option) => {
+                  const source = (option as Partial<SkillOption>).source;
+                  return source === "acp-command" ||
+                    source === "Mode" ||
+                    source === "Action"
+                    ? skillStyles.option
+                    : `${skillStyles.option} ${skillStyles.skillOption}`;
+                },
                 addToOptions: [
+                  { position: 10, render: commandPickerIcon },
                   {
                     position: 90,
                     render: (option) => {

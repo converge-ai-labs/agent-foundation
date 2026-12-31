@@ -61,7 +61,13 @@ import {
   useAppContextSelection,
 } from "../mcp-apps/context-selection";
 import { ComposerStatus } from "./composer-status";
-import { currentGoal, type GoalEdit } from "./goal-status";
+import {
+  currentGoal,
+  goalIsActive,
+  type GoalDocumentMode,
+  type GoalEdit,
+} from "./goal-status";
+import { GoalDocumentSheet, type GoalDocumentTarget } from "./goal-document";
 import { RunActivity } from "./run-activity";
 import {
   AcpOptions,
@@ -360,6 +366,8 @@ function ConversationContent({
     if (detail.data) tracker?.observe(detail.data.thread, detail.dataUpdatedAt);
   }, [detail.data, detail.dataUpdatedAt, tracker]);
   const [goalOpenRequest, setGoalOpenRequest] = useState(0);
+  const [goalDocument, setGoalDocument] = useState<GoalDocumentTarget>();
+  const goalTriggerRef = useRef<HTMLButtonElement>(null);
   const editGoal = useMutation({
     mutationFn: ({
       threadId,
@@ -1685,15 +1693,27 @@ function ConversationContent({
       />
     ) : null;
   const goal = currentGoal(thread, observedOperation.data);
-  const showGoal =
-    !!goal && !guest && !readOnly && !transport.shareId && !thread?.archived;
+  const showGoal = !!goal && !publication && !readOnly;
+  const ownsGoal =
+    showGoal && !guest && !transport.shareId && !thread?.archived;
+  const canEditGoal = ownsGoal && !disconnected;
+  const inspectGoal = ownsGoal && goalIsActive(goal?.status);
+  const openGoalDocument = (mode: GoalDocumentMode) => {
+    if (!goal) return;
+    setGoalDocument({
+      threadId,
+      goal,
+      continuationId: detail.data?.continuation_id,
+      mode,
+    });
+  };
   const waitingGoal =
-    showGoal &&
+    ownsGoal &&
     isCoordinator &&
     goal?.status === "waiting" &&
     thread?.root_activity.state === "inactive";
   const activeGoal =
-    showGoal &&
+    ownsGoal &&
     (thread?.root_activity.state === "preparing" ||
       thread?.root_activity.state === "running") &&
     ["working", "checking", "auditing", "waiting"].includes(
@@ -2002,20 +2022,16 @@ function ConversationContent({
             connected={connection === "Live"}
             goal={showGoal ? goal : null}
             goalOpenRequest={goalOpenRequest}
-            goalContinuationId={goalContinuationId}
-            onEditGoal={
-              !guest && !readOnly && !thread?.archived && !disconnected && goal
-                ? async (change) => {
-                    await editGoal.mutateAsync({ threadId, change });
-                  }
-                : undefined
-            }
+            canEditGoal={canEditGoal}
+            onOpenGoalDocument={openGoalDocument}
+            goalTriggerRef={goalTriggerRef}
             autoFollowup={thread?.auto_followup}
             onCancelGoal={onCancelGoal}
             cancellingGoal={cancellingGoal}
             activity={thread?.root_activity}
             external={!!acpAgent}
             onUseGoal={
+              ownsGoal &&
               goal &&
               thread?.root_activity.state === "inactive" &&
               detail.data?.available_actions?.includes("run") &&
@@ -2422,7 +2438,7 @@ function ConversationContent({
             restorePendingRef={restorePendingRef}
             onPreparing={setComposerPreparing}
             onInspectGoal={
-              showGoal && goal
+              inspectGoal
                 ? () => setGoalOpenRequest((value) => value + 1)
                 : undefined
             }
@@ -2716,20 +2732,60 @@ function ConversationContent({
     </>
   );
   return (
-    <ConversationOpening
-      ready={pageReady}
-      label={t("Opening chat…")}
-      onContinue={() => setShowAvailable(true)}
-    >
-      <ReplyAnnotations
-        dictation={dictation}
-        reader={reader}
-        draft={draft}
-        enabled={canCompose && !thread?.archived}
+    <>
+      <ConversationOpening
+        ready={pageReady}
+        label={t("Opening chat…")}
+        onContinue={() => setShowAvailable(true)}
       >
-        <ThreadInboxContext value={threadInbox}>{content}</ThreadInboxContext>
-      </ReplyAnnotations>
-    </ConversationOpening>
+        <ReplyAnnotations
+          dictation={dictation}
+          reader={reader}
+          draft={draft}
+          enabled={canCompose && !thread?.archived}
+        >
+          <ThreadInboxContext value={threadInbox}>{content}</ThreadInboxContext>
+        </ReplyAnnotations>
+      </ConversationOpening>
+      {goalDocument && (
+        <GoalDocumentSheet
+          target={goalDocument}
+          live={{ goal: goal ?? null, continuationId: goalContinuationId }}
+          activity={thread?.root_activity}
+          writable={
+            !guest &&
+            !readOnly &&
+            !transport.shareId &&
+            !thread?.archived &&
+            !disconnected
+          }
+          onSave={(threadId, change) =>
+            editGoal.mutateAsync({ threadId, change })
+          }
+          onReadLatest={async () => {
+            const fresh = await detail.refetch({ throwOnError: true });
+            const receiptId = fresh.data?.thread.root_activity.receipt_id;
+            if (
+              fresh.data?.thread.root_activity.state !== "inactive" &&
+              receiptId
+            ) {
+              await queries.fetchQuery({
+                queryKey: ["thread", threadId, "operation", receiptId],
+                queryFn: ({ signal }) =>
+                  result(
+                    transport.client.GET("/api/operations/{receipt_id}", {
+                      params: { path: { receipt_id: receiptId } },
+                      signal,
+                    }),
+                  ),
+              });
+            }
+          }}
+          onClosed={() => setGoalDocument(undefined)}
+          returnFocus={goalTriggerRef}
+        />
+      )}
+    </>
   );
 }
 

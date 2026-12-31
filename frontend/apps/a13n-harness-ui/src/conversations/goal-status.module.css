@@ -29,13 +29,13 @@
   color: var(--a13n-tertiary);
 }
 .trigger[data-tone="success"] > svg {
-  color: var(--success-foreground);
+  color: color-mix(in srgb, var(--a13n-success) 48%, var(--a13n-text));
 }
 .trigger[data-tone="warning"] > svg {
-  color: var(--warning-foreground);
+  color: var(--a13n-text);
 }
 .trigger[data-tone="danger"] > svg {
-  color: var(--destructive);
+  color: var(--a13n-danger);
 }
 
 .popup {
@@ -83,16 +83,16 @@
   color: var(--a13n-secondary);
 }
 .badge[data-tone="success"] {
-  background: color-mix(in srgb, var(--success) 12%, transparent);
-  color: var(--success-foreground);
+  background: color-mix(in srgb, var(--a13n-success) 12%, transparent);
+  color: color-mix(in srgb, var(--a13n-success) 48%, var(--a13n-text));
 }
 .badge[data-tone="warning"] {
-  background: color-mix(in srgb, var(--warning) 14%, transparent);
-  color: var(--warning-foreground);
+  background: color-mix(in srgb, var(--a13n-warning) 14%, transparent);
+  color: var(--a13n-text);
 }
 .badge[data-tone="danger"] {
-  background: color-mix(in srgb, var(--destructive) 12%, transparent);
-  color: var(--destructive-foreground);
+  background: color-mix(in srgb, var(--a13n-danger) 12%, transparent);
+  color: var(--a13n-danger);
 }
 .close {
   flex-shrink: 0;
@@ -112,13 +112,13 @@
   line-height: 1.5;
 }
 .callout[data-tone="success"] {
-  background: color-mix(in srgb, var(--success) 8%, transparent);
+  background: color-mix(in srgb, var(--a13n-success) 8%, transparent);
 }
 .callout[data-tone="warning"] {
-  background: color-mix(in srgb, var(--warning) 9%, transparent);
+  background: color-mix(in srgb, var(--a13n-warning) 9%, transparent);
 }
 .callout[data-tone="danger"] {
-  background: color-mix(in srgb, var(--destructive) 8%, transparent);
+  background: color-mix(in srgb, var(--a13n-danger) 8%, transparent);
 }
 .callout h3 {
   margin: 0;
@@ -127,13 +127,13 @@
   color: var(--a13n-text);
 }
 .callout[data-tone="success"] h3 {
-  color: var(--success-foreground);
+  color: color-mix(in srgb, var(--a13n-success) 48%, var(--a13n-text));
 }
 .callout[data-tone="warning"] h3 {
-  color: var(--warning-foreground);
+  color: var(--a13n-text);
 }
 .callout[data-tone="danger"] h3 {
-  color: var(--destructive-foreground);
+  color: var(--a13n-danger);
 }
 .callout p {
   margin: 4px 0 0;
@@ -141,7 +141,7 @@
 }
 .callout > p:first-child {
   margin-top: 0;
-  color: var(--warning-foreground);
+  color: var(--a13n-text);
 }
 
 .objective {
@@ -149,13 +149,12 @@
 }
 .sectionLabel {
   display: block;
-  margin-bottom: 6px;
   font-size: var(--a13n-text-xs);
   font-weight: 500;
   color: var(--a13n-secondary);
 }
 .objectiveCard {
-  border: var(--harness-group-border, 0);
+  border: 1px solid var(--a13n-border-soft);
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--a13n-surface);
@@ -168,32 +167,28 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.objectiveCard p[data-expanded="false"] {
+.objectiveCard p {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
 }
-.expandToggle {
-  display: inline-flex;
+.objectiveHeading {
+  display: flex;
+  justify-content: space-between;
   align-items: center;
-  margin-top: 6px;
-  padding: 0;
-  background: none;
-  border: 0;
-  color: var(--a13n-secondary);
-  font: inherit;
+  margin-bottom: 6px;
+}
+.objectiveHeading button,
+.readFull {
   font-size: var(--a13n-text-xs);
-  font-weight: 500;
-  cursor: pointer;
 }
-.expandToggle:hover {
-  color: var(--a13n-text);
+.readFull {
+  margin: 4px 0 -4px -7px;
 }
-.expandToggle:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: 2px;
-  border-radius: 4px;
+.delivery {
+  color: var(--a13n-secondary);
+  font-weight: 400;
 }
 
 .metrics {
@@ -234,44 +229,4 @@
   justify-content: center;
   gap: 6px;
   font-size: var(--a13n-text-sm);
-}
-
-@media (pointer: coarse) {
-  .expandToggle {
-    min-height: 44px;
-    margin-top: 2px;
-  }
-}
-
-.revision {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-.revision button {
-  margin-inline-start: auto;
-}
-
-.editor {
-  display: block;
-  width: 100%;
-  resize: vertical;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-  color: var(--foreground);
-  font: inherit;
-}
-
-.editorActions {
-  display: flex;
-  justify-content: end;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
 }

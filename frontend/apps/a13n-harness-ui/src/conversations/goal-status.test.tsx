@@ -1,8 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { currentGoal, GoalStatus } from "./goal-status";
-import type { Schema } from "../transport/client";
+import { useRef, useState } from "react";
+import { ApiError, type Schema } from "../transport/client";
+import {
+  GoalDocumentSheet,
+  type GoalDocumentTarget,
+  type GoalDocumentHead,
+} from "./goal-document";
 
 afterEach(cleanup);
 it.each([
@@ -194,7 +208,7 @@ it("omits running boilerplate and shows honest token states before usage arrives
   expect(compact.getAttribute("title")).toBe("12,420 in · 1,835 out");
 });
 
-it("shows the objective expand toggle only when the clamped text overflows", () => {
+it("opens the full clamped objective in read-only Preview", async () => {
   const scrollHeight = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "scrollHeight",
@@ -217,21 +231,22 @@ it("shows the objective expand toggle only when the clamped text overflows", () 
   });
   try {
     render(
-      <GoalStatus
-        goal={{
-          objective: "A very long objective ".repeat(20),
-          status: "working",
-          iteration: 0,
-          max_iterations: 10,
-        }}
-        open
+      <GoalFixture
+        goal={{ ...waiting, objective: "A very long objective ".repeat(20) }}
       />,
     );
-    const toggle = screen.getByRole("button", { name: "Show more" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(toggle);
-    const collapse = screen.getByRole("button", { name: "Show less" });
-    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /Inspect Goal/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Read full objective" }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Goal" });
+    expect(
+      within(sheet)
+        .getByRole("button", { name: "Preview" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(within(sheet).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(sheet).getByText(/A very long objective/)).toBeTruthy();
   } finally {
     if (scrollHeight) {
       Object.defineProperty(
@@ -280,44 +295,236 @@ it("keeps a waiting Goal active and distinguishes closing the popover from endin
   ).toBe(true);
 });
 
-it.each([false, true])(
-  "saves a waiting objective with explicit notify=%s",
-  async (notify) => {
-    const edit = vi.fn().mockResolvedValue(undefined);
-    render(
+const waiting: Schema<"GoalView"> = {
+  objective: "# Previous objective",
+  goal_id: "goal-one",
+  revision: 3,
+  delivered_revision: 1,
+  status: "waiting",
+};
+
+function GoalFixture({
+  goal = waiting,
+  continuationId = "selected-head",
+  onSave = vi.fn(),
+  onReadLatest = vi.fn(),
+  writable = true,
+}: {
+  goal?: Schema<"GoalView">;
+  continuationId?: string;
+  onSave?: (
+    threadId: string,
+    change: import("./goal-status").GoalEdit,
+  ) => Promise<unknown>;
+  onReadLatest?: () => Promise<void>;
+  writable?: boolean;
+}) {
+  const [target, setTarget] = useState<GoalDocumentTarget>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const live: GoalDocumentHead = { goal, continuationId };
+  return (
+    <>
       <GoalStatus
-        goal={{
-          objective: "Previous objective",
-          goal_id: "goal-one",
-          revision: 3,
-          delivered_revision: 1,
-          status: "waiting",
-          needs_restore_audit: true,
-        }}
-        continuationId="selected-head"
-        onEdit={edit}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Inspect Goal: Waiting for workers" }),
-    );
-    expect(await screen.findByText("Revision 3")).toBeTruthy();
-    expect(screen.getByText("Update pending")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Edit objective" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Goal objective" }), {
-      target: { value: "Verify retry behavior" },
+        goal={goal}
+        canEdit={writable}
+        triggerRef={trigger}
+        onOpenDocument={(mode) =>
+          setTarget({ threadId: "thread-one", goal, continuationId, mode })
+        }
+      />
+      {target && (
+        <GoalDocumentSheet
+          target={target}
+          live={live}
+          activity={{ state: "inactive" }}
+          writable={writable}
+          onSave={onSave}
+          onReadLatest={onReadLatest}
+          onClosed={() => setTarget(undefined)}
+          returnFocus={trigger}
+        />
+      )}
+    </>
+  );
+}
+
+async function openEditor() {
+  fireEvent.click(screen.getByRole("button", { name: /Inspect Goal/ }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit objective" }),
+  );
+  const sheet = await screen.findByRole("dialog", { name: "Goal" });
+  return within(sheet);
+}
+
+it.each(["Save", "Save & notify"] as const)(
+  "saves a waiting objective using %s",
+  async (button) => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    render(<GoalFixture onSave={save} />);
+    const sheet = await openEditor();
+    expect(
+      sheet.getByText("Revision 3 · Agent received revision 1"),
+    ).toBeTruthy();
+    const input = sheet.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Goal objective",
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: notify ? "Save & notify" : "Save" }),
-    );
-    expect(edit).toHaveBeenCalledOnce();
-    expect(edit).toHaveBeenCalledWith({
+    const action = sheet.getByRole<HTMLButtonElement>("button", {
+      name: button,
+    });
+    expect(action.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "  " } });
+    expect(action.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: "Verify retry behavior" } });
+    fireEvent.click(action);
+    expect(save).toHaveBeenCalledExactlyOnceWith("thread-one", {
       objective: "Verify retry behavior",
       expected_revision: 3,
       expected_goal_id: "goal-one",
       expected_continuation_id: "selected-head",
-      notify,
+      notify: button === "Save & notify",
     });
-    await screen.findByRole("button", { name: "Edit objective" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Goal" })).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Edit objective" })).toBeNull();
   },
 );
+
+it("keeps the textarea and draft across Preview and a disconnect, then Mod+S saves quietly", async () => {
+  const save = vi.fn().mockResolvedValue(undefined);
+  const view = render(<GoalFixture onSave={save} />);
+  const sheet = await openEditor();
+  const input = sheet.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.change(input, { target: { value: "# Edited draft" } });
+  fireEvent.click(sheet.getByRole("button", { name: "Preview" }));
+  expect(sheet.getByRole("heading", { name: "Edited draft" })).toBeTruthy();
+  view.rerender(<GoalFixture onSave={save} writable={false} />);
+  expect(
+    sheet.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+  ).toBe(true);
+  fireEvent.click(sheet.getByRole("button", { name: "Edit" }));
+  expect(sheet.getByRole("textbox")).toBe(input);
+  expect(input.value).toBe("# Edited draft");
+  view.rerender(<GoalFixture onSave={save} />);
+  fireEvent.click(sheet.getByRole("button", { name: "Preview" }));
+  const preview = sheet.getByRole("button", { name: "Preview" });
+  fireEvent.keyDown(preview, { key: "s", ctrlKey: true, isComposing: true });
+  fireEvent.keyDown(preview, { key: "s", ctrlKey: true, repeat: true });
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.keyDown(preview, { key: "s", metaKey: true });
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    "thread-one",
+    expect.objectContaining({ notify: false }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Goal" })).toBeNull(),
+  );
+});
+
+it("guards dirty close and allows an explicit discard", async () => {
+  render(<GoalFixture />);
+  const sheet = await openEditor();
+  const input = sheet.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.change(input, { target: { value: "Local changes" } });
+  expect(
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+  ).toBe(false);
+  fireEvent.click(sheet.getByRole("button", { name: "Close Goal" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Discard objective changes?",
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+  expect(input.value).toBe("Local changes");
+  fireEvent.click(sheet.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Goal" })).toBeNull(),
+  );
+  expect(
+    window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+  ).toBe(true);
+});
+
+it("compares the draft and latest revision after a conflict, then saves against the adopted head", async () => {
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new ApiError("Stale revision", 409, "goal_edit_conflict"),
+    )
+    .mockResolvedValueOnce(undefined);
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  const view = render(<GoalFixture onSave={save} onReadLatest={refresh} />);
+  const sheet = await openEditor();
+  fireEvent.change(sheet.getByRole("textbox"), {
+    target: { value: "# My authored change" },
+  });
+  fireEvent.click(sheet.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  await act(async () =>
+    view.rerender(
+      <GoalFixture
+        goal={{ ...waiting, revision: 4, objective: "# Server revision" }}
+        continuationId="latest-head"
+        onSave={save}
+        onReadLatest={refresh}
+      />,
+    ),
+  );
+  expect(
+    sheet.getByText("Revision 4 is available. Your draft is kept."),
+  ).toBeTruthy();
+  expect(
+    sheet.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+  ).toBe(true);
+  expect(
+    sheet.getByRole("heading", { name: "My authored change" }),
+  ).toBeTruthy();
+  fireEvent.click(sheet.getByRole("button", { name: "Review latest" }));
+  expect(sheet.getByRole("heading", { name: "Server revision" })).toBeTruthy();
+  fireEvent.click(sheet.getByRole("button", { name: "My draft" }));
+  expect(
+    sheet.getByRole("heading", { name: "My authored change" }),
+  ).toBeTruthy();
+  fireEvent.click(sheet.getByRole("button", { name: "Edit latest" }));
+  expect(sheet.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
+    "# Server revision",
+  );
+  expect(
+    sheet.getByRole("button", { name: "Copy previous draft" }),
+  ).toBeTruthy();
+  fireEvent.change(sheet.getByRole("textbox"), {
+    target: { value: "# Manually merged" },
+  });
+  fireEvent.click(sheet.getByRole("button", { name: "Save" }));
+  expect(save).toHaveBeenLastCalledWith(
+    "thread-one",
+    expect.objectContaining({
+      expected_revision: 4,
+      expected_continuation_id: "latest-head",
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Goal" })).toBeNull(),
+  );
+});
+
+it("pauses saves when the live revision changes and keeps the draft if the Goal ends", async () => {
+  const view = render(<GoalFixture />);
+  const sheet = await openEditor();
+  fireEvent.change(sheet.getByRole("textbox"), {
+    target: { value: "# Unsubmitted revision" },
+  });
+  view.rerender(<GoalFixture goal={{ ...waiting, revision: 4 }} />);
+  expect(
+    sheet.getByText("Revision 4 is available. Your draft is kept."),
+  ).toBeTruthy();
+  view.rerender(
+    <GoalFixture goal={{ ...waiting, revision: 4, status: "verified" }} />,
+  );
+  expect(sheet.getByRole("button", { name: "Copy draft" })).toBeTruthy();
+  expect(
+    sheet.getByRole("heading", { name: "Unsubmitted revision" }),
+  ).toBeTruthy();
+  expect(sheet.queryByRole("button", { name: "Save" })).toBeNull();
+});

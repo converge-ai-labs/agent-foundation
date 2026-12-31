@@ -1025,10 +1025,7 @@ export function Composer({
         !applyLocalCommand(local.name, prefix.end, editor.current ?? undefined)
       )
         return;
-      if (
-        local.name === "clear" ||
-        (local.name === "goal" && (activeGoal || waitingGoal))
-      )
+      if (local.name === "clear" || (local.name === "goal" && onInspectGoal))
         return;
       if (local.name === "coordinate") stageCoordinator = true;
       source = text.toString();
@@ -1752,30 +1749,33 @@ export function Composer({
   const localCommands =
     transport.shareId || queuedInput
       ? []
-      : localComposerCommands({
-          goal:
-            activeGoal || waitingGoal
-              ? !!onInspectGoal
-              : !modeDisabled || modeUnavailable,
-          worktree: waitingGoal
-            ? t("End the waiting Goal before choosing Worktree.")
-            : !worktreeAvailable
-              ? t("Worktree mode is unavailable for this chat.")
-              : !modeDisabled || modeUnavailable,
-          coordinate: canChooseCoordinator
-            ? !coordinatorDisabled || modeUnavailable
-            : false,
-          clear: preThread
-            ? false
-            : (!!canClearContext &&
-                !!continuationId &&
-                !busy &&
-                !submitting &&
-                !unknown &&
-                !disconnected) ||
-              t("This chat cannot clear context right now."),
-          btw: sideAvailable,
-        });
+      : localComposerCommands(
+          {
+            goal:
+              !!onInspectGoal ||
+              (!(activeGoal || waitingGoal) &&
+                (!modeDisabled || modeUnavailable)),
+            worktree: waitingGoal
+              ? t("End the waiting Goal before choosing Worktree.")
+              : !worktreeAvailable
+                ? t("Worktree mode is unavailable for this chat.")
+                : !modeDisabled || modeUnavailable,
+            coordinate: canChooseCoordinator
+              ? !coordinatorDisabled || modeUnavailable
+              : false,
+            clear: preThread
+              ? false
+              : (!!canClearContext &&
+                  !!continuationId &&
+                  !busy &&
+                  !submitting &&
+                  !unknown &&
+                  !disconnected) ||
+                t("This chat cannot clear context right now."),
+            btw: sideAvailable,
+          },
+          !!onInspectGoal,
+        );
   const applyLocalCommand = (
     name: LocalCommandName,
     end: number,
@@ -1803,7 +1803,7 @@ export function Composer({
     } else {
       draft.doc.getText("text").delete(0, end);
     }
-    if (name === "goal" && (activeGoal || waitingGoal)) onInspectGoal?.();
+    if (name === "goal" && onInspectGoal) onInspectGoal();
     else if (name === "clear") setSlashClear(continuationId ?? undefined);
     else if (name === "coordinate") setCoordinatorMode(true);
     else {
@@ -2151,6 +2151,7 @@ export function Composer({
                 triggerRef={taskOptionsTrigger}
                 coordinatorEnabled={coordinatorRequested}
                 goalHint={goalHint}
+                waitingGoal={waitingGoal}
                 goal={
                   <Switch
                     aria-label={t("Goal")}
@@ -2240,7 +2241,7 @@ export function Composer({
                   className={styles.composerMode}
                   aria-pressed={true}
                   aria-label={t("Turn off agent coordination")}
-                  title={t("Turn off agent coordination")}
+                  title={t("Agent coordination stays on after sending.")}
                   disabled={coordinatorDisabled}
                   onClick={() => {
                     setCoordinatorMode(false);

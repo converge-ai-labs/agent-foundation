@@ -841,7 +841,7 @@ it.each(["input.paste", "undo", "remote"])(
   },
 );
 
-it.each(["working", "waiting"] as const)(
+it.each(["working", "waiting", "suspended"] as const)(
   "opens the %s Goal without ending or sending it",
   async (phase) => {
     const inspect = vi.fn();
@@ -859,14 +859,65 @@ it.each(["working", "waiting"] as const)(
         onCancelGoal: end,
       },
     );
-    editComposer(editor(), "/goal", 0);
+    editComposer(editor(), "/goalKeep this draft", 0);
     editComposer(editor(), " ", 5);
     await waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+    expect(values(draft.doc).prompt).toBe("Keep this draft");
     expect(end).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
     expect(draft.mode).toBe("normal");
   },
 );
+
+it("shows separate local Action and Agent /goal entries with visible source labels", async () => {
+  const { editor, draft } = renderSkillComposer(
+    vi.fn(),
+    { state: "inactive" },
+    vi.fn(),
+    "",
+    {
+      onInspectGoal: vi.fn(),
+      acpCommands: [{ name: "goal", description: "Peer objective" }],
+    },
+  );
+  act(() => editor().focus());
+  editComposer(editor(), "/", 0);
+  const local = await screen.findByRole("option", {
+    name: /\/goal.*Inspect current Goal.*Action/,
+  });
+  const agent = await screen.findByRole("option", {
+    name: /\/goal.*Peer objective.*Agent/,
+  });
+  expect(getComputedStyle(within(local).getByText("Action")).display).not.toBe(
+    "none",
+  );
+  expect(getComputedStyle(within(agent).getByText("Agent")).display).not.toBe(
+    "none",
+  );
+  expect(local.querySelector("svg path")?.getAttribute("d")).not.toBe(
+    agent.querySelector("svg path")?.getAttribute("d"),
+  );
+  await act(async () => {});
+  expect(values(draft.doc).prompt).toBe("/");
+});
+
+it("does not activate /clear on a typed separator", async () => {
+  const { editor, draft } = renderSkillComposer(
+    vi.fn(),
+    { state: "inactive" },
+    vi.fn(),
+    "",
+    {
+      canClearContext: true,
+      continuationId: "selected-head",
+    },
+  );
+  editComposer(editor(), "/clear", 0);
+  editComposer(editor(), " ", 6);
+  await act(async () => {});
+  expect(values(draft.doc).prompt).toBe("/clear ");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
 
 it("rejects attachment-only Goal before promoting the Coordinator", async () => {
   const post = vi.fn();

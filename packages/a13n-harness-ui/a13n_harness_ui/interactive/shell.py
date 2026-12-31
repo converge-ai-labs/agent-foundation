@@ -1502,7 +1502,13 @@ class CliShell:
                 raise ValueError(
                     "Finish the active interaction before opening a side question. Your draft is preserved."
                 )
-            if (card or target.interaction or target.menu) and name not in _LOCAL_COMMANDS | {"review"}:
+            goal_inspection = name == "goal" and text.strip() == "/goal"
+            suspended_goal_command = target.interaction is not None and (goal_inspection or name == "goal-edit")
+            if (
+                (card or target.interaction or target.menu)
+                and name not in _LOCAL_COMMANDS | {"review"}
+                and not suspended_goal_command
+            ):
                 raise ValueError("Finish this interaction or /cancel first. Your input is preserved.")
             if not self.ready and name not in _LOCAL_COMMANDS:
                 raise ValueError("Still preparing. Your draft is preserved; /help is available.")
@@ -2764,9 +2770,9 @@ class CliShell:
         if goal is None:
             self.emit("No Goal. Use /goal <task description> to start one.")
         elif name == "goal":
-            pending = " · update pending" if goal.revision > 1 and goal.delivered_revision < goal.revision else ""
+            delivery = f" · Agent received rev {goal.delivered_revision}" if goal.delivered_revision > 0 else ""
             self.emit(
-                f"Goal {goal.status.replace('_', ' ')} · rev {goal.revision}{pending}\n{goal.objective}", kind="goal"
+                f"Goal {goal.status.replace('_', ' ')} · rev {goal.revision}{delivery}\n{goal.objective}", kind="goal"
             )
         elif name == "goal-cancel":
             if goal.status != "waiting" or detail.continuation_id is None:
@@ -2783,14 +2789,24 @@ class CliShell:
                 objective = await edit_prompt(goal.objective, InlineAttachments())
             if objective == goal.objective:
                 return
-            updated = await backend.app.edit_thread_goal(
-                thread_id=thread_id,
-                objective=objective,
-                expected_revision=goal.revision,
-                expected_goal_id=goal.goal_id,
-                expected_continuation_id=detail.continuation_id if operation is None else None,
-                notify=notify,
-            )
+            try:
+                updated = await backend.app.edit_thread_goal(
+                    thread_id=thread_id,
+                    objective=objective,
+                    expected_revision=goal.revision,
+                    expected_goal_id=goal.goal_id,
+                    expected_continuation_id=detail.continuation_id if operation is None else None,
+                    notify=notify,
+                )
+            except (Exception, asyncio.CancelledError):
+                if self._recoverable is None:
+                    self._recoverable = Document(objective)
+                    self.emit(
+                        "Objective save not confirmed. Use /recover to restore the edited text without sending it."
+                    )
+                else:
+                    self.emit(f"Objective save not confirmed. Copy the edited text below:\n{objective}")
+                raise
             await backend.refresh_goal()
             self.emit(
                 f"Goal objective saved (rev {updated.thread.goal.revision if updated.thread.goal else goal.revision + 1})."

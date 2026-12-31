@@ -66,7 +66,7 @@ COMMANDS = (
     Command("recover", "Restore an unsent prompt."),
     Command(
         "goal",
-        "Work toward a goal with completion audits and bounded continuations.",
+        "Inspect the current Goal, or start a new objective with bounded follow-ups.",
         "[task description]",
         maximum=1,
         raw_tail=True,
@@ -245,7 +245,7 @@ class CommandRegistry:
             raise ValueError(f"Usage: {command.usage}")
         if arguments and command.choices and arguments[0] not in command.choices:
             raise ValueError(f"Usage: {command.usage}. Choices: {', '.join(command.choices)}")
-        if busy and not command.busy:
+        if busy and (not command.busy or (command.name == "goal" and arguments)):
             raise ValueError(f"{command.usage} is unavailable while working. Use /cancel first.")
         return Invocation(command, arguments, text)
 

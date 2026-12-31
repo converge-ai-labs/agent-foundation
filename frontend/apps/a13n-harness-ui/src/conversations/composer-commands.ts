@@ -19,6 +19,7 @@ export type LocalCommand = {
 
 export function localComposerCommands(
   availability: Record<LocalCommandName, string | boolean>,
+  inspectGoal = false,
 ): LocalCommand[] {
   return (Object.keys(commands) as LocalCommandName[]).flatMap((name) => {
     const status = availability[name];
@@ -26,7 +27,9 @@ export function localComposerCommands(
       ? []
       : [
           {
-            ...commands[name],
+            ...(name === "goal" && inspectGoal
+              ? ({ kind: "Action", detail: "Inspect current Goal" } as const)
+              : commands[name]),
             name,
             unavailable: typeof status === "string" ? status : undefined,
           },

@@ -1,5 +1,5 @@
 import { useTranslation } from "../i18n";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ArrowElbowDownLeft,
   Check,
@@ -22,6 +22,72 @@ import styles from "./goal-status.module.css";
 export type GoalEdit = Schema<"ThreadGoalEdit">;
 
 type GoalStatusName = NonNullable<Schema<"GoalView">["status"]>;
+export type GoalDocumentMode = "edit" | "preview";
+
+export function goalIsActive(status: GoalStatusName = "working") {
+  return (
+    status === "working" ||
+    status === "checking" ||
+    status === "auditing" ||
+    status === "waiting" ||
+    status === "suspended"
+  );
+}
+
+export function useGoalPhase(
+  goal: Schema<"GoalView">,
+  activity?: Schema<"RootActivityView">,
+) {
+  const { t } = useTranslation();
+  const status = goal.status ?? "working";
+  const labels: Record<GoalStatusName, string> = {
+    working: t("Working"),
+    checking: t("Checking"),
+    auditing: t("Reviewing"),
+    suspended: t("Needs input"),
+    waiting: t("Waiting for workers"),
+    verified: t("Verified"),
+    blocked: t("Blocked"),
+    max_iterations: t("Not verified"),
+    cancelled: t("Cancelled"),
+    error: t("Not verified"),
+    unverified_stop: t("Not verified"),
+  };
+  const active = goalIsActive(status);
+  const executing = active && status !== "waiting" && status !== "suspended";
+  const preparing = executing && activity?.state === "preparing";
+  const moving = executing && (preparing || activity?.state === "running");
+  const incomplete = !active && status !== "verified";
+  const label = preparing ? t("Preparing") : labels[status];
+  const iteration = goal.iteration ?? 0;
+  const phaseLabel =
+    status === "checking" && !preparing && iteration > 0
+      ? `${label} ${iteration}`
+      : label;
+  const tone =
+    status === "error"
+      ? "danger"
+      : incomplete || status === "suspended"
+        ? "warning"
+        : status === "verified"
+          ? "success"
+          : "neutral";
+  return { status, active, moving, phaseLabel, tone, incomplete };
+}
+
+export function GoalPhaseBadge({
+  label,
+  tone,
+}: {
+  label: string;
+  tone: string;
+}) {
+  return (
+    <span className={styles.badge} data-tone={tone}>
+      {label}
+    </span>
+  );
+}
 
 export function currentGoal(
   thread: Pick<Schema<"ThreadSummary">, "goal" | "root_activity"> | undefined,
@@ -60,8 +126,9 @@ export function GoalStatus({
   autoFollowup,
   onCancelGoal,
   cancellingGoal = false,
-  continuationId,
-  onEdit,
+  canEdit = false,
+  onOpenDocument,
+  triggerRef,
 }: {
   goal: Schema<"GoalView">;
   activity?: Schema<"RootActivityView">;
@@ -73,87 +140,34 @@ export function GoalStatus({
   autoFollowup?: boolean | null;
   onCancelGoal?: () => void;
   cancellingGoal?: boolean;
-  continuationId?: string | null;
-  onEdit?: (change: GoalEdit) => Promise<void>;
+  canEdit?: boolean;
+  onOpenDocument?: (mode: GoalDocumentMode) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   const { t, i18n } = useTranslation();
-  const [edit, setEdit] = useState<GoalEdit | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [editError, setEditError] = useState<string>();
-  const objectiveLabel = useId();
-  const labels: Record<GoalStatusName, string> = {
-    working: t("Working"),
-    checking: t("Checking"),
-    auditing: t("Reviewing"),
-    suspended: t("Needs input"),
-    waiting: t("Waiting for workers"),
-    verified: t("Verified"),
-    blocked: t("Blocked"),
-    max_iterations: t("Not verified"),
-    cancelled: t("Cancelled"),
-    error: t("Not verified"),
-    unverified_stop: t("Not verified"),
-  };
-  const status = goal.status ?? "working";
+  const { status, active, moving, phaseLabel, tone, incomplete } = useGoalPhase(
+    goal,
+    activity,
+  );
   const iteration = goal.iteration ?? 0;
   const limit = goal.max_iterations ?? 10;
-  const executing = ["working", "checking", "auditing"].includes(status);
   const waiting = status === "waiting";
-  const active = executing || status === "suspended" || waiting;
-  const preparing = executing && activity?.state === "preparing";
-  const moving = executing && (preparing || activity?.state === "running");
-  const incomplete = !active && status !== "verified";
   const revision = goal.revision ?? 1;
-  const pendingUpdate =
-    active &&
-    goal.delivered_revision !== undefined &&
-    goal.delivered_revision < revision;
-  const beginEdit = () => {
-    setEditError(undefined);
-    setEdit({
-      objective: goal.objective,
-      expected_revision: revision,
-      expected_goal_id: goal.goal_id,
-      expected_continuation_id:
-        waiting || status === "suspended" ? continuationId : undefined,
-    });
-  };
-  const saveEdit = async (notify: boolean) => {
-    if (!edit || !onEdit || saving || !edit.objective.trim()) return;
-    setSaving(true);
-    setEditError(undefined);
-    try {
-      await onEdit({ ...edit, notify });
-      setEdit(null);
-    } catch (error) {
-      setEditError(
-        error instanceof Error
-          ? error.message
-          : t("Could not save the objective."),
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-  const label = preparing ? t("Preparing") : labels[status];
-  const phaseLabel =
-    status === "checking" && !preparing && iteration > 0
-      ? `${label} ${iteration}`
-      : label;
+  const delivered = goal.delivered_revision ?? 0;
+  const delivery =
+    delivered > 0 && revision > 1
+      ? delivered === revision
+        ? t("Received")
+        : delivered < revision
+          ? t("Agent on rev {{revision}}", { revision: delivered })
+          : undefined
+      : undefined;
   const Icon =
     status === "verified"
       ? Check
       : incomplete || status === "suspended"
         ? WarningCircle
         : Target;
-  const tone =
-    status === "error"
-      ? "danger"
-      : incomplete || status === "suspended"
-        ? "warning"
-        : status === "verified"
-          ? "success"
-          : "neutral";
 
   const callouts: Partial<
     Record<GoalStatusName, { title: string; detail: string }>
@@ -239,18 +253,9 @@ export function GoalStatus({
       : undefined;
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        if (!next && !saving) {
-          setEdit(null);
-          setEditError(undefined);
-        }
-        onOpenChange?.(next);
-      }}
-    >
+    <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
-        render={<Button variant="ghost" size="sm" />}
+        render={<Button ref={triggerRef} variant="ghost" size="sm" />}
         className={
           className ? `${styles.trigger} ${className}` : styles.trigger
         }
@@ -275,9 +280,7 @@ export function GoalStatus({
         <div className={styles.heading}>
           <div className={styles.titleGroup}>
             <PopoverTitle>{t("Goal")}</PopoverTitle>
-            <span className={styles.badge} data-tone={tone}>
-              {phaseLabel}
-            </span>
+            <GoalPhaseBadge label={phaseLabel} tone={tone} />
           </div>
           <PopoverClose
             render={<Button variant="ghost" size="icon-sm" />}
@@ -292,85 +295,36 @@ export function GoalStatus({
             className={styles.callout}
             data-tone={callout ? tone : "warning"}
           >
-            {callout && (
-              <>
-                <h3>{callout.title}</h3>
-                <p>{callout.detail}</p>
-              </>
-            )}
-            {needsRestoreAudit && (
-              <p>
-                {t(
+            {callout && <h3>{callout.title}</h3>}
+            <p>
+              {callout?.detail ??
+                t(
                   "A fresh review is required before completion can be confirmed.",
                 )}
-              </p>
-            )}
+            </p>
           </div>
         )}
-        <div className={styles.revision}>
-          <span>{t("Revision {{revision}}", { revision })}</span>
-          {pendingUpdate && <span role="status">{t("Update pending")}</span>}
-          {active && onEdit && !edit && (
-            <Button variant="ghost" size="sm" onClick={beginEdit}>
-              {t("Edit objective")}
-            </Button>
-          )}
-        </div>
-        {active && onEdit && edit ? (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveEdit(false);
-            }}
-          >
-            <label htmlFor={objectiveLabel}>{t("Goal objective")}</label>
-            <textarea
-              id={objectiveLabel}
-              className={styles.editor}
-              rows={5}
-              autoFocus
-              disabled={saving}
-              value={edit.objective}
-              onChange={(event) =>
-                setEdit({ ...edit, objective: event.target.value })
-              }
-            />
-            {editError && <p role="alert">{editError}</p>}
-            <div className={styles.editorActions}>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={saving}
-                onClick={() => setEdit(null)}
-              >
-                {t("Cancel")}
-              </Button>
-              {waiting && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={saving || !edit.objective.trim()}
-                  onClick={() => void saveEdit(true)}
-                >
-                  {t("Save & notify")}
-                </Button>
-              )}
-              <Button
-                type="submit"
-                size="sm"
-                loading={saving}
-                disabled={saving || !edit.objective.trim()}
-              >
-                {t("Save")}
-              </Button>
-            </div>
-          </form>
-        ) : (
-          <Objective key={goal.objective} text={goal.objective} />
-        )}
+        <Objective
+          text={goal.objective}
+          onEdit={
+            active && canEdit && onOpenDocument
+              ? () => onOpenDocument("edit")
+              : undefined
+          }
+          onPreview={
+            onOpenDocument ? () => onOpenDocument("preview") : undefined
+          }
+        />
         <dl className={styles.metrics}>
+          <div>
+            <dt>{t("Revision")}</dt>
+            <dd>
+              {revision}
+              {delivery && (
+                <span className={styles.delivery}> · {delivery}</span>
+              )}
+            </dd>
+          </div>
           <div>
             <dt>{t("Follow-up checks")}</dt>
             <dd data-muted={limit <= 0 ? "true" : undefined}>
@@ -415,44 +369,53 @@ export function GoalStatus({
   );
 }
 
-function Objective({ text }: { text: string }) {
+function Objective({
+  text,
+  onEdit,
+  onPreview,
+}: {
+  text: string;
+  onEdit?: () => void;
+  onPreview?: () => void;
+}) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
-  const id = useId();
 
   useLayoutEffect(() => {
     const el = textRef.current;
     if (!el) return;
-    const measure = () => {
-      if (expanded) return;
-      setOverflows(el.scrollHeight - el.clientHeight > 1);
-    };
+    const measure = () => setOverflows(el.scrollHeight - el.clientHeight > 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [text, expanded]);
+  }, [text]);
 
   return (
     <div className={styles.objective}>
-      <span className={styles.sectionLabel}>{t("Objective")}</span>
-      <div className={styles.objectiveCard}>
-        <p ref={textRef} id={id} data-expanded={expanded}>
-          {text}
-        </p>
-        {(overflows || expanded) && (
-          <button
-            type="button"
-            className={styles.expandToggle}
-            aria-expanded={expanded}
-            aria-controls={id}
-            onClick={() => setExpanded((current) => !current)}
+      <div className={styles.objectiveHeading}>
+        <span className={styles.sectionLabel}>{t("Objective")}</span>
+        {onEdit && (
+          <PopoverClose
+            render={<Button variant="ghost" size="sm" />}
+            onClick={onEdit}
           >
-            {expanded ? t("Show less") : t("Show more")}
-          </button>
+            {t("Edit objective")}
+          </PopoverClose>
+        )}
+      </div>
+      <div className={styles.objectiveCard}>
+        <p ref={textRef}>{text}</p>
+        {overflows && onPreview && (
+          <PopoverClose
+            render={<Button variant="ghost" size="sm" />}
+            className={styles.readFull}
+            onClick={onPreview}
+          >
+            {t("Read full objective")}
+          </PopoverClose>
         )}
       </div>
     </div>

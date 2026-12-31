@@ -3235,7 +3235,7 @@ class HarnessUiApp:
         reference = None
         async with self._operation():
             async with self._root_runs.configuration_fence(thread_id):
-                active = await self._root_runs.edit_active_goal(
+                accepted = await self._root_runs.edit_active_goal(
                     thread_id,
                     objective,
                     expected_revision=expected_revision,
@@ -3243,7 +3243,7 @@ class HarnessUiApp:
                     expected_continuation_id=expected_continuation_id,
                     notify=notify,
                 )
-                if not active:
+                if accepted is None:
 
                     def selected(previous: str, replacement: str, waiting: bool) -> None:
                         self._root_runs.replace_goal_checkpoint(thread_id, previous, replacement, waiting=waiting)
@@ -3290,7 +3290,10 @@ class HarnessUiApp:
                     # A worker or the owner may already have woken the edited head.
                     if self._root_runs.is_waiting_goal(thread_id, digest):
                         raise
-            return await self._projections.detail(thread_id)
+            detail = await self._projections.detail(thread_id)
+            if accepted is not None:
+                detail = detail.model_copy(update={"thread": detail.thread.model_copy(update={"goal": accepted})})
+            return detail
 
     async def cancel_thread_goal(self, *, thread_id: str, expected_continuation_id: str) -> ThreadDetail:
         """End an inactive Coordinator Goal without changing the conversation or workers."""
