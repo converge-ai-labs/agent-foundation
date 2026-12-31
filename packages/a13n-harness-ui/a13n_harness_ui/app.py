@@ -3219,6 +3219,79 @@ class HarnessUiApp:
             await self._summary_hub.publish(kind="thread_work", thread_id=thread_id, work_sections=("tasks", "notes"))
             return await self._projections.detail(thread_id)
 
+    async def edit_thread_goal(
+        self,
+        *,
+        thread_id: str,
+        objective: str,
+        expected_revision: int,
+        expected_goal_id: str | None = None,
+        expected_continuation_id: str | None = None,
+        notify: bool = False,
+    ) -> ThreadDetail:
+        """Record objective changes at the active request boundary or the selected inactive head."""
+        if not objective.strip():
+            raise RunCoordinationError("A Goal objective must not be blank.", code="run_input_invalid")
+        reference = None
+        async with self._operation():
+            async with self._root_runs.configuration_fence(thread_id):
+                active = await self._root_runs.edit_active_goal(
+                    thread_id,
+                    objective,
+                    expected_revision=expected_revision,
+                    expected_goal_id=expected_goal_id,
+                    expected_continuation_id=expected_continuation_id,
+                    notify=notify,
+                )
+                if not active:
+
+                    def selected(previous: str, replacement: str, waiting: bool) -> None:
+                        self._root_runs.replace_goal_checkpoint(thread_id, previous, replacement, waiting=waiting)
+
+                    reference, state, _ = await self._threads.edit_goal(
+                        thread_id=thread_id,
+                        objective=objective,
+                        expected_revision=expected_revision,
+                        expected_goal_id=expected_goal_id,
+                        expected_continuation_id=expected_continuation_id,
+                        notify=notify,
+                        files=self._thread_files,
+                        is_waiting=lambda digest: self._root_runs.is_waiting_goal(thread_id, digest),
+                        selected=selected,
+                    )
+                    if await self._store.publish_work(thread_id, reference, state):
+                        await self._summary_hub.publish(
+                            kind="thread_work", thread_id=thread_id, work_sections=("tasks", "notes")
+                        )
+            await self._summary_hub.publish(kind="thread", thread_id=thread_id)
+            if notify and reference is not None:
+                digest = reference.logical_digest
+
+                async def authorize() -> None:
+                    if not self._root_runs.is_waiting_goal(thread_id, digest):
+                        raise RunCoordinationError("The waiting Goal has already changed.", code="goal_edit_conflict")
+
+                try:
+                    await self._root_runs.submit_prompt(
+                        thread_id=thread_id,
+                        prompt=(
+                            ContentItem(
+                                "The owner asked you to continue the revised Goal.",
+                                ContentMetadata(
+                                    display=False,
+                                    source_id="a13n-harness-ui.goal-notify",
+                                ),
+                            ),
+                        ),
+                        authorize=authorize,
+                        reject_deferred=True,
+                    )
+                except RunCoordinationError:
+                    # A worker or the owner may already have woken the edited head.
+                    if self._root_runs.is_waiting_goal(thread_id, digest):
+                        raise
+            return await self._projections.detail(thread_id)
+
     async def cancel_thread_goal(self, *, thread_id: str, expected_continuation_id: str) -> ThreadDetail:
         """End an inactive Coordinator Goal without changing the conversation or workers."""
         async with self._operation():

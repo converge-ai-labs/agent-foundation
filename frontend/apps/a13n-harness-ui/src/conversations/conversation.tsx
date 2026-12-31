@@ -61,7 +61,7 @@ import {
   useAppContextSelection,
 } from "../mcp-apps/context-selection";
 import { ComposerStatus } from "./composer-status";
-import { currentGoal } from "./goal-status";
+import { currentGoal, type GoalEdit } from "./goal-status";
 import { RunActivity } from "./run-activity";
 import {
   AcpOptions,
@@ -359,6 +359,28 @@ function ConversationContent({
   useEffect(() => {
     if (detail.data) tracker?.observe(detail.data.thread, detail.dataUpdatedAt);
   }, [detail.data, detail.dataUpdatedAt, tracker]);
+  const [goalOpenRequest, setGoalOpenRequest] = useState(0);
+  const editGoal = useMutation({
+    mutationFn: ({
+      threadId,
+      change,
+    }: {
+      threadId: string;
+      change: GoalEdit;
+    }) =>
+      result(
+        transport.client.PATCH("/api/threads/{thread_id}/goal", {
+          params: { path: { thread_id: threadId } },
+          body: change,
+        }),
+      ),
+    retry: false,
+    onSettled: (_data, _error, { threadId }) =>
+      queries.invalidateQueries({
+        queryKey: ["thread", threadId, "detail"],
+        exact: true,
+      }),
+  });
   const cancelGoal = useMutation({
     mutationFn: ({
       threadId,
@@ -1979,6 +2001,15 @@ function ConversationContent({
             }
             connected={connection === "Live"}
             goal={showGoal ? goal : null}
+            goalOpenRequest={goalOpenRequest}
+            goalContinuationId={goalContinuationId}
+            onEditGoal={
+              !guest && !readOnly && !thread?.archived && !disconnected && goal
+                ? async (change) => {
+                    await editGoal.mutateAsync({ threadId, change });
+                  }
+                : undefined
+            }
             autoFollowup={thread?.auto_followup}
             onCancelGoal={onCancelGoal}
             cancellingGoal={cancellingGoal}
@@ -2390,6 +2421,11 @@ function ConversationContent({
             editingMessage={messageEditPending}
             restorePendingRef={restorePendingRef}
             onPreparing={setComposerPreparing}
+            onInspectGoal={
+              showGoal && goal
+                ? () => setGoalOpenRequest((value) => value + 1)
+                : undefined
+            }
             continuationId={detail.data?.continuation_id}
             predictionEnabled={
               ((sourceKind === "agent" &&

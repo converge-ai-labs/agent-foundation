@@ -23,7 +23,7 @@ import { useThreadWork, workCaption } from "./work";
 import { useDebug } from "../shell/debug";
 import { ErrorNotice } from "../shell/ui";
 import { TaskList, NoteList } from "./work-lists";
-import { GoalStatus } from "./goal-status";
+import { GoalStatus, type GoalEdit } from "./goal-status";
 import styles from "./work-inspector.module.css";
 
 const activityViews = {
@@ -50,6 +50,9 @@ export function WorkInspector({
   autoFollowup,
   onCancelGoal,
   cancellingGoal,
+  goalContinuationId,
+  onEditGoal,
+  goalOpenRequest,
   status,
   connectionStatus,
   composerIdentity,
@@ -70,6 +73,9 @@ export function WorkInspector({
   autoFollowup?: boolean | null;
   onCancelGoal?: () => void;
   cancellingGoal?: boolean;
+  goalContinuationId?: string | null;
+  onEditGoal?: (change: GoalEdit) => Promise<void>;
+  goalOpenRequest?: number;
 }) {
   const { t } = useTranslation();
   const labels: Record<ActivityView, string> = {
@@ -79,6 +85,9 @@ export function WorkInspector({
   const guest = useGuestAccess();
   const debug = useDebug();
   const [tab, setTab] = useState<"goal" | ActivityView | null>(null);
+  useEffect(() => {
+    if (goalOpenRequest) setTab("goal");
+  }, [goalOpenRequest]);
   const returnFocus = useRef<HTMLElement | null>(null);
   const moreTrigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -133,6 +142,8 @@ export function WorkInspector({
               autoFollowup={autoFollowup}
               onCancelGoal={guest ? undefined : onCancelGoal}
               cancellingGoal={cancellingGoal}
+              continuationId={goalContinuationId}
+              onEdit={guest ? undefined : onEditGoal}
             />
           )}
           {showDetails &&

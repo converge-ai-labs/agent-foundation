@@ -22,7 +22,8 @@ def project_continuation(
     *,
     messages: Sequence[ModelMessage] | None = None,
 ) -> ThreadReadModel:
-    goal = saved_goal(value.harness_state)
+    progress = saved_goal(value.harness_state)
+    goal = progress.public_view() if progress is not None else None
     activity = None
     history = messages if messages is not None else value.harness_state.message_history
     for message in reversed(history):

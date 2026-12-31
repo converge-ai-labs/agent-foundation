@@ -112,7 +112,7 @@ from a13n_harness_ui.environment_runtime import EnvironmentFinalization, Environ
 from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError, ThreadError
 from a13n_harness_ui.extensions.catalog import create_skill_manager
 from a13n_harness_ui.external_context import ExternalContext
-from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal, with_goal
+from a13n_harness_ui.goal import GoalCapability, GoalState, GoalView, project_goal, saved_goal, with_goal
 from a13n_harness_ui.input_prediction import InputPredictionPlugin, thread_supports_prediction
 from a13n_harness_ui.latency import report_dispatch
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub
@@ -1435,6 +1435,7 @@ class RootRunExecutor:
         | None = None,
         goal: GoalView | None = None,
         on_goal: Callable[[GoalView], Awaitable[None]] | None = None,
+        on_goal_ready: Callable[[GoalCapability], None] | None = None,
         should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
@@ -1458,6 +1459,7 @@ class RootRunExecutor:
                 on_stream=on_stream,
                 goal=goal,
                 on_goal=on_goal,
+                on_goal_ready=on_goal_ready,
                 should_wait_for_workers=should_wait_for_workers,
                 on_main_account=on_main_account,
                 on_skill_catalog=on_skill_catalog,
@@ -1479,6 +1481,7 @@ class RootRunExecutor:
         | None = None,
         goal: GoalView | None = None,
         on_goal: Callable[[GoalView], Awaitable[None]] | None = None,
+        on_goal_ready: Callable[[GoalCapability], None] | None = None,
         should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
@@ -1533,8 +1536,29 @@ class RootRunExecutor:
 
             # These detached snapshots can be large. Join preparation before any
             # stream or Capability hook can access the collector, even on cancellation.
+            prior_state = previous_state
             previous_state, goal, display = await to_thread.run_sync(prepare_history)
-            goal_capability = GoalCapability(goal, changed=on_goal, should_wait_for_workers=should_wait_for_workers)
+            initial_goal = False
+            goal_files = self._thread_files if admission.organization is None else None
+            if goal is not None and goal.active:
+                prior_goal = await to_thread.run_sync(saved_goal, prior_state)
+                initial_goal = admission.prompt is not None and (
+                    prior_goal is None or goal.goal_id != prior_goal.goal_id
+                )
+                if goal_files is not None:
+                    progress = goal if isinstance(goal, GoalState) else GoalState.model_validate(goal.model_dump())
+                    goal = await project_goal(progress, goal_files, thread_id)
+                    previous_state = await to_thread.run_sync(with_goal, previous_state, goal)
+            goal_capability = GoalCapability(
+                goal,
+                changed=on_goal,
+                should_wait_for_workers=should_wait_for_workers,
+                initial_input=initial_goal,
+                files=goal_files,
+                thread_id=thread_id,
+            )
+            if on_goal_ready is not None:
+                on_goal_ready(goal_capability)
             base_continuation_id = thread.continuation.logical_digest if thread.continuation is not None else None
 
             strict_inputs = admission.strict_inputs
@@ -1857,13 +1881,19 @@ class RootRunExecutor:
                 if self._thread_files is not None and admission.organization is None
                 else None
             )
+            goal_capability.view_enabled = input_files is not None and input_files.view_enabled
+            goal_capability.acp_reads_host_files = acp_turn is not None and acp_turn.thread_files is not None
             input_factory: RunInputFactory | None = None
             if prompt is not None and input_files is not None:
                 submitted = prompt
 
                 async def prepare_input(context: RunPreparationContext) -> RunInputValue:
                     assert input_files is not None
-                    return await input_files.prepare(submitted, context.environment)
+                    goal_path = None
+                    if initial_goal and goal is not None:
+                        await goal_capability.configure_file_access(context.environment)
+                        goal_path = goal_capability.readable_path(goal)
+                    return await input_files.prepare(submitted, context.environment, goal_path=goal_path)
 
                 input_factory = prepare_input
                 prompt = None

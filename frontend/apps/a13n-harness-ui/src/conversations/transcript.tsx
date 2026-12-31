@@ -529,17 +529,12 @@ function replyCopy(rows: readonly AssistantRow[], unavailable: string) {
 
 function GoalMarkerBadge({ marker }: { marker: GoalMarkerKind }) {
   const { t } = useTranslation();
-  const verified = marker === "complete";
-  const Icon = verified ? Check : WarningCircle;
   return (
     <div className={styles.goalMarkerRow}>
-      <span
-        className={styles.goalMarker}
-        data-tone={verified ? "success" : "warning"}
-        role="status"
-      >
-        <Icon aria-hidden="true" size={14} weight="bold" />
-        {verified ? t("Goal verified") : t("Goal blocked")}
+      <span className={styles.goalMarker} role="status">
+        {marker === "complete"
+          ? t("Agent reported complete")
+          : t("Agent reported blocked")}
       </span>
     </div>
   );

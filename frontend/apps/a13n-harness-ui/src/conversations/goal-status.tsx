@@ -19,6 +19,8 @@ import {
 import type { Schema } from "../transport/client";
 import styles from "./goal-status.module.css";
 
+export type GoalEdit = Schema<"ThreadGoalEdit">;
+
 type GoalStatusName = NonNullable<Schema<"GoalView">["status"]>;
 
 export function currentGoal(
@@ -58,6 +60,8 @@ export function GoalStatus({
   autoFollowup,
   onCancelGoal,
   cancellingGoal = false,
+  continuationId,
+  onEdit,
 }: {
   goal: Schema<"GoalView">;
   activity?: Schema<"RootActivityView">;
@@ -69,8 +73,14 @@ export function GoalStatus({
   autoFollowup?: boolean | null;
   onCancelGoal?: () => void;
   cancellingGoal?: boolean;
+  continuationId?: string | null;
+  onEdit?: (change: GoalEdit) => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
+  const [edit, setEdit] = useState<GoalEdit | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string>();
+  const objectiveLabel = useId();
   const labels: Record<GoalStatusName, string> = {
     working: t("Working"),
     checking: t("Checking"),
@@ -93,6 +103,38 @@ export function GoalStatus({
   const preparing = executing && activity?.state === "preparing";
   const moving = executing && (preparing || activity?.state === "running");
   const incomplete = !active && status !== "verified";
+  const revision = goal.revision ?? 1;
+  const pendingUpdate =
+    active &&
+    goal.delivered_revision !== undefined &&
+    goal.delivered_revision < revision;
+  const beginEdit = () => {
+    setEditError(undefined);
+    setEdit({
+      objective: goal.objective,
+      expected_revision: revision,
+      expected_goal_id: goal.goal_id,
+      expected_continuation_id:
+        waiting || status === "suspended" ? continuationId : undefined,
+    });
+  };
+  const saveEdit = async (notify: boolean) => {
+    if (!edit || !onEdit || saving || !edit.objective.trim()) return;
+    setSaving(true);
+    setEditError(undefined);
+    try {
+      await onEdit({ ...edit, notify });
+      setEdit(null);
+    } catch (error) {
+      setEditError(
+        error instanceof Error
+          ? error.message
+          : t("Could not save the objective."),
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
   const label = preparing ? t("Preparing") : labels[status];
   const phaseLabel =
     status === "checking" && !preparing && iteration > 0
@@ -169,7 +211,7 @@ export function GoalStatus({
   };
   const callout = callouts[status];
   const needsRestoreAudit = Boolean(
-    goal.needs_restore_audit && status !== "auditing",
+    active && goal.needs_restore_audit && status !== "auditing",
   );
 
   const inputTokens = goal.input_tokens ?? 0;
@@ -197,7 +239,16 @@ export function GoalStatus({
       : undefined;
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && !saving) {
+          setEdit(null);
+          setEditError(undefined);
+        }
+        onOpenChange?.(next);
+      }}
+    >
       <PopoverTrigger
         render={<Button variant="ghost" size="sm" />}
         className={
@@ -256,7 +307,69 @@ export function GoalStatus({
             )}
           </div>
         )}
-        <Objective key={goal.objective} text={goal.objective} />
+        <div className={styles.revision}>
+          <span>{t("Revision {{revision}}", { revision })}</span>
+          {pendingUpdate && <span role="status">{t("Update pending")}</span>}
+          {active && onEdit && !edit && (
+            <Button variant="ghost" size="sm" onClick={beginEdit}>
+              {t("Edit objective")}
+            </Button>
+          )}
+        </div>
+        {active && onEdit && edit ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveEdit(false);
+            }}
+          >
+            <label htmlFor={objectiveLabel}>{t("Goal objective")}</label>
+            <textarea
+              id={objectiveLabel}
+              className={styles.editor}
+              rows={5}
+              autoFocus
+              disabled={saving}
+              value={edit.objective}
+              onChange={(event) =>
+                setEdit({ ...edit, objective: event.target.value })
+              }
+            />
+            {editError && <p role="alert">{editError}</p>}
+            <div className={styles.editorActions}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={saving}
+                onClick={() => setEdit(null)}
+              >
+                {t("Cancel")}
+              </Button>
+              {waiting && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={saving || !edit.objective.trim()}
+                  onClick={() => void saveEdit(true)}
+                >
+                  {t("Save & notify")}
+                </Button>
+              )}
+              <Button
+                type="submit"
+                size="sm"
+                loading={saving}
+                disabled={saving || !edit.objective.trim()}
+              >
+                {t("Save")}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Objective key={goal.objective} text={goal.objective} />
+        )}
         <dl className={styles.metrics}>
           <div>
             <dt>{t("Follow-up checks")}</dt>
@@ -285,7 +398,7 @@ export function GoalStatus({
             </Button>
           </div>
         )}
-        {incomplete && onUseObjective && (
+        {!active && onUseObjective && (
           <div className={styles.footer}>
             <PopoverClose
               render={<Button variant="outline" size="sm" />}

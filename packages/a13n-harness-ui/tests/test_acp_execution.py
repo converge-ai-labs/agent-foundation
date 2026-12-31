@@ -1006,7 +1006,8 @@ async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path) -
                 assert not any("[FINISH_SILENTLY]" in (part.text or "") for part in parts if part.kind == "assistant")
 
 
-async def test_acp_steering_during_goal_decision_supersedes_the_generated_prompt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("restore", [False, True])
+async def test_acp_steering_during_goal_decision_supersedes_the_generated_prompt(tmp_path, monkeypatch, restore):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.goal import GoalCapability
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
@@ -1028,7 +1029,9 @@ async def test_acp_steering_during_goal_decision_supersedes_the_generated_prompt
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with asyncio.timeout(20), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
         thread = await app.create_thread()
-        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello", mode="goal")
+        receipt = await app.submit_thread(
+            thread_id=thread.thread_id, prompt="goal" if restore else "hello", mode="goal"
+        )
         await entered.wait()
         offer = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="finish-steering-goal")
         assert offer.accepted
@@ -1036,15 +1039,62 @@ async def test_acp_steering_during_goal_decision_supersedes_the_generated_prompt
         outcome = await app.wait_root_operation(receipt.receipt_id)
         assert outcome.status is RootOperationStatus.completed, outcome.failure
         assert outcome.goal is not None and outcome.goal.status == "verified"
+        assert outcome.goal.iteration == int(restore)
+        assert not outcome.goal.needs_restore_audit
     frames = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     prompts = [frame for frame in frames if frame["kind"] == "session/prompt"]
-    first, continuation = [frame["prompt"] for frame in prompts]
+    assert len(prompts) == 2 + int(restore)
+    first, continuation = [frame["prompt"] for frame in prompts[:2]]
+    if restore:
+        audit = prompts[2]["prompt"]
+        assert any("<goal-post-restore-audit>" in part.get("text", "") for part in audit)
+        assert not any("<goal-post-restore-audit>" in part.get("text", "") for part in continuation)
     assert first[-1]["text"].startswith("<inbox-reminder>Before ending a turn")
     assert continuation[-2] == {"type": "text", "text": "finish-steering-goal\n\n"}
     assert continuation[-1]["text"].startswith(
         "<inbox-reminder>This Run has worked for at least 10 minutes without an Inbox item."
     )
     assert not any(frame["kind"] == "session/cancel" for frame in frames)
+
+
+async def test_acp_goal_edit_during_old_marker_requires_delivery_before_verification(tmp_path, monkeypatch):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.goal import GoalCapability
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    offered, release = asyncio.Event(), asyncio.Event()
+    after_reply = GoalCapability.after_reply
+
+    async def gate_old_marker(self, ctx, output, continue_with):
+        if not offered.is_set():
+            assert "[GOAL_COMPLETE]" in output
+            offered.set()
+            await release.wait()
+        await after_reply(self, ctx, output, continue_with)
+
+    monkeypatch.setattr(GoalCapability, "after_reply", gate_old_marker)
+    journal = tmp_path / "wire.jsonl"
+    config = _ui_peer_config(tmp_path, "no-steering", f"steer-journal={journal}")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with asyncio.timeout(15), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="finish-steering-goal", mode="goal")
+        await offered.wait()
+        await app.edit_thread_goal(
+            thread_id=thread.thread_id, objective="Inspect the revised output.", expected_revision=1
+        )
+        release.set()
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.goal is not None and result.goal.status == "verified"
+        assert result.goal.revision == result.goal.delivered_revision == 2
+        assert result.goal.iteration == 0
+    prompts = [
+        frame["prompt"]
+        for line in journal.read_text().splitlines()
+        if (frame := json.loads(line))["kind"] == "session/prompt"
+    ]
+    assert len(prompts) == 2
+    assert any('<goal-updated from="1" to="2">' in part.get("text", "") for part in prompts[1])
 
 
 async def test_peer_child_and_notice_in_live_reconnect_saved_and_guest_projections(tmp_path, monkeypatch):

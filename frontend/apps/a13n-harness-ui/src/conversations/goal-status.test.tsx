@@ -32,7 +32,9 @@ it.each([
     expect(await screen.findByText("Check all requirements")).toBeTruthy();
     expect(screen.getByText("120 in · 30 out")).toBeTruthy();
     expect(screen.getByText("2 / 10")).toBeTruthy();
-    expect(screen.getByText(/A fresh review is required/)).toBeTruthy();
+    expect(Boolean(screen.queryByText(/A fresh review is required/))).toBe(
+      status === "checking",
+    );
     if (status === "blocked") {
       expect(screen.getByRole("heading", { level: 3 }).textContent).toMatch(
         /not verified|before verification|without verification/,
@@ -277,3 +279,45 @@ it("keeps a waiting Goal active and distinguishes closing the popover from endin
       .disabled,
   ).toBe(true);
 });
+
+it.each([false, true])(
+  "saves a waiting objective with explicit notify=%s",
+  async (notify) => {
+    const edit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <GoalStatus
+        goal={{
+          objective: "Previous objective",
+          goal_id: "goal-one",
+          revision: 3,
+          delivered_revision: 1,
+          status: "waiting",
+          needs_restore_audit: true,
+        }}
+        continuationId="selected-head"
+        onEdit={edit}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Inspect Goal: Waiting for workers" }),
+    );
+    expect(await screen.findByText("Revision 3")).toBeTruthy();
+    expect(screen.getByText("Update pending")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit objective" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Goal objective" }), {
+      target: { value: "Verify retry behavior" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: notify ? "Save & notify" : "Save" }),
+    );
+    expect(edit).toHaveBeenCalledOnce();
+    expect(edit).toHaveBeenCalledWith({
+      objective: "Verify retry behavior",
+      expected_revision: 3,
+      expected_goal_id: "goal-one",
+      expected_continuation_id: "selected-head",
+      notify,
+    });
+    await screen.findByRole("button", { name: "Edit objective" });
+  },
+);

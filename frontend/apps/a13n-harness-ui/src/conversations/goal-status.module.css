@@ -242,3 +242,36 @@
     margin-top: 2px;
   }
 }
+
+.revision {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.revision button {
+  margin-inline-start: auto;
+}
+
+.editor {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+
+.editorActions {
+  display: flex;
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}

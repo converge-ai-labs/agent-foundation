@@ -109,7 +109,7 @@ from a13n_harness_ui.control_markers import (
 from a13n_harness_ui.conversation import assistant_excerpt_text, input_excerpt
 from a13n_harness_ui.environment_paths import BUILTIN_SKILLS_SOURCE_ID, acp_skill_host_path
 from a13n_harness_ui.errors import HarnessUiError
-from a13n_harness_ui.goal import GoalCapability
+from a13n_harness_ui.goal import GoalCapability, GoalContinuation, GoalState
 from a13n_harness_ui.latency import report_dispatch
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
 from a13n_harness_ui.restart import GracefulRestart
@@ -127,7 +127,6 @@ _RETAINED_AUDIO_PROMPT_BYTES = AudioInputPolicy().max_audio_bytes
 _STEER_CANCEL_GRACE_SECONDS = 5.0
 _NATIVE_STEER_SETTLEMENT_SECONDS = 5.0
 _EXCLUDED_ACP_CONTEXT_SOURCES = frozenset({"a13n.environment", "a13n.environment-mounts"})
-_GOAL_GUIDANCE_SOURCE = "a13n-harness-ui.goal-guidance"
 _HOST_TOOLS_SOURCE = "a13n.acp.host_tools"
 _CODEACT_RUNNERS = ("run_code", "run_program")
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
@@ -144,6 +143,7 @@ class _AcpRestartState(AcpSessionState):
     # Retain exact wire content only if the Host paused before dispatch. A
     # cancelled prompt already belongs to the peer's resumed conversation.
     pending_prompt: tuple[PromptBlock, ...] | None = None
+    pending_goal_plan: GoalContinuation | None = None
     pending_user_input: bool = False
     first_prompt_pending: bool = False
 
@@ -718,6 +718,9 @@ class _AcpPromptAttempt:
     started_at: datetime | None = None
     model: str | None = None
     may_have_run: bool = False
+    goal: GoalState | None = None
+    goal_audit_epoch: int = 0
+    goal_blocks: tuple[ModelContextBlock, ...] = ()
 
     @property
     def dispatched(self) -> bool:
@@ -745,10 +748,12 @@ class _AcpPromptTurn:
     native_accepted: bool = False
     restart_paused: bool = False
     pending_prompt: tuple[PromptBlock, ...] | None = None
+    pending_goal_plan: GoalContinuation | None = None
 
-    def pause_before_dispatch(self, prompt: Sequence[PromptBlock] | None) -> None:
+    def pause_before_dispatch(self, prompt: Sequence[PromptBlock] | None, goal_plan: GoalContinuation | None) -> None:
         self.restart_paused = True
         self.pending_prompt = tuple(prompt) if prompt is not None else None
+        self.pending_goal_plan = goal_plan if prompt is not None else None
 
     def runtime_state_changed(self) -> bool:
         def runtime_state(session: AcpSessionState) -> tuple:
@@ -900,7 +905,7 @@ class AcpTurn(AbstractHarnessPlugin):
         namespace = (item.metadata.model_extra or {}).get("harness_ui")
         if not isinstance(namespace, dict) or namespace.get("mount") != "thread-files":
             return [schema.TextContentBlock(text=value.content)]
-        if namespace.get("captured_source_text"):
+        if namespace.get("captured_source_text") or namespace.get("goal_reference"):
             return [schema.TextContentBlock(text=value.content)]
         path = namespace.get("path")
         if not isinstance(path, str):
@@ -1904,7 +1909,9 @@ class AcpTurn(AbstractHarnessPlugin):
                             ModelResponse(parts=[TextPart(content=transcript.last_text)], run_id=context.run_id)
                         )
 
-                def pause_before_prompt(prompt: Sequence[PromptBlock] | None) -> bool:
+                def pause_before_prompt(
+                    prompt: Sequence[PromptBlock] | None, goal_plan: GoalContinuation | None = None
+                ) -> bool:
                     if self._stop_requested or restart is None or not restart.requested:
                         return False
                     if self.pending_prompt_dispatch is not None and not self.pending_prompt_incorporated:
@@ -1912,7 +1919,10 @@ class AcpTurn(AbstractHarnessPlugin):
                         return False
                     if not restart.can_pause(context.thread_id):
                         return False
-                    turn.pause_before_dispatch(prompt)
+                    if goal_plan is not None and goal_plan.audit_epoch is not None and self.goal is not None:
+                        # The new Run starts its in-memory epoch at zero; keep superseded audits superseded.
+                        goal_plan = replace(goal_plan, audit_epoch=goal_plan.audit_epoch - self.goal.audit_epoch)
+                    turn.pause_before_dispatch(prompt, goal_plan)
                     return True
 
                 marked_pending_dispatch = False
@@ -1934,12 +1944,16 @@ class AcpTurn(AbstractHarnessPlugin):
                     hidden: tuple[str, ...],
                     epilogue: tuple[str, ...],
                     continuing: bool,
+                    goal_plan: GoalContinuation | None,
+                    history: ModelContextHistory,
                 ) -> schema.PromptResponse:
                     nonlocal goal_candidate_valid, marked_pending_dispatch
                     steers = self._pending_steers if continuing else []
                     # Undispatched completion offers remain in the durable tool store for recovery.
                     automatic_input = completion_input and not continuing
-                    if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
+                    if self._stop_requested or pause_before_prompt(
+                        None if steers or automatic_input else prompt, goal_plan
+                    ):
                         return schema.PromptResponse(stop_reason="cancelled")
                     wake = None
                     if self.scheduled and not continuing:
@@ -2014,6 +2028,20 @@ class AcpTurn(AbstractHarnessPlugin):
                                 group.start_soon(self.on_ready)
                         attempt.model = acp_current_model_id(runtime)
                         attempt.started_at = datetime.now(UTC)
+                        if self.goal is not None:
+                            attempt.goal = self.goal.offered_goal()
+                            attempt.goal_audit_epoch = self.goal.audit_epoch
+                            attempt.goal_blocks = self.goal.request_blocks(
+                                history, attempt.goal, fresh_session=turn.first_prompt_pending
+                            )
+                            hidden = (*hidden, *(block.content for block in attempt.goal_blocks))
+                            if (
+                                goal_plan is not None
+                                and not steers
+                                and (attempt.goal is None or goal_plan.revision != attempt.goal.revision)
+                            ):
+                                blocks = [schema.TextContentBlock(text="Continue with the revised Goal.")]
+                                goal_plan = None
                         report_dispatch(context.thread_id, "acp")
                         return await runtime.prompt(blocks, binding=binding, context=hidden, epilogue=epilogue)
                     finally:
@@ -2024,6 +2052,8 @@ class AcpTurn(AbstractHarnessPlugin):
                         )
                         incorporated = offered and runtime.prompt_showed_progress
                         attempt.may_have_run = offered
+                        if self.goal is not None and offered and not steers and goal_plan is not None:
+                            self.goal.commit_continuation(goal_plan)
                         if self.pending_prompt_dispatch is not None and not continuing:
                             self.pending_prompt_incorporated |= offered and runtime.prompt_context_observed
                             if marked_pending_dispatch and not offered:
@@ -2054,12 +2084,13 @@ class AcpTurn(AbstractHarnessPlugin):
                     self.runtime = runtime
                     self._record_steer = record_steer
                     steering_next = False
+                    goal_plan = restart_state.pending_goal_plan if restart_state is not None else None
 
                     while True:
                         recovery_prompt = (
                             None if steering_next or (completion_input and not turn.prompt_settled) else turn.prompt
                         )
-                        if self._stop_requested or pause_before_prompt(recovery_prompt):
+                        if self._stop_requested or pause_before_prompt(recovery_prompt, goal_plan):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
                         if steering_next and self.goal is not None:
@@ -2080,15 +2111,6 @@ class AcpTurn(AbstractHarnessPlugin):
                         epilogue = tuple(
                             block.content for block in raw_blocks if block.source_id == _INBOX_REMINDER_SOURCE
                         )
-                        goal_guidance = self.goal.get_instructions() if self.goal is not None else None
-                        if goal_guidance is not None or history.has_identity(_GOAL_GUIDANCE_SOURCE, None):
-                            goal_block = ModelContextBlock(
-                                source_id=_GOAL_GUIDANCE_SOURCE,
-                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                                content=goal_guidance or "Goal mode is inactive.",
-                            )
-                            if not history.matches_latest(goal_block):
-                                context_blocks = (*context_blocks, goal_block)
                         if not tool_names.intersection(_CODEACT_RUNNERS) and history.has_identity(
                             CODEACT_CATALOG_SOURCE, None
                         ):
@@ -2117,7 +2139,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         hidden = (*(block.content for block in context_blocks), *turn.prior_conversation)
                         if resuming and (not turn.prompt_settled or turn.first_prompt_pending):
                             hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)
-                        if self._stop_requested or pause_before_prompt(recovery_prompt):
+                        if self._stop_requested or pause_before_prompt(recovery_prompt, goal_plan):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
                         # A catalog update during a turn can also unbind the model.
@@ -2147,6 +2169,8 @@ class AcpTurn(AbstractHarnessPlugin):
                                     hidden=hidden,
                                     epilogue=epilogue,
                                     continuing=turn.prompt_settled,
+                                    goal_plan=goal_plan,
+                                    history=history,
                                 ),
                                 restart=restart,
                                 thread_id=context.thread_id,
@@ -2173,13 +2197,16 @@ class AcpTurn(AbstractHarnessPlugin):
                         turn.prompt_settled = True
                         turn.pending_user_input = False
                         if runtime.prompt_context_observed:
+                            if self.goal is not None:
+                                self.goal.confirm_reply(attempt.goal, attempt.goal_audit_epoch)
+                                await self.goal.save_progress(run_context)
                             turn.first_prompt_pending = False
                             turn.prior_conversation = ()
                             if not compacted:
                                 turn.session = turn.session.model_copy(
                                     update={
                                         "delivered_context": _merge_delivered_context(
-                                            turn.session.delivered_context, context_blocks
+                                            turn.session.delivered_context, (*context_blocks, *attempt.goal_blocks)
                                         )
                                     }
                                 )
@@ -2210,7 +2237,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         if flushed:
                             await publish()
                         self.silent_exit = consumed_quiet and allow_silent
-                        continuation: list[str] = []
+                        continuation: list[GoalContinuation] = []
                         if (
                             not self._stop_requested
                             and not turn.restart_paused
@@ -2224,12 +2251,16 @@ class AcpTurn(AbstractHarnessPlugin):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
                         steering_next = bool(self._pending_steers)
+                        goal_plan = None
                         if steering_next:
                             continue
-                        if not continuation:
+                        goal_plan = (
+                            continuation[0] if continuation else self.goal.revision_retry() if self.goal else None
+                        )
+                        if goal_plan is None or response.stop_reason == "cancelled":
                             self._accepting_steer = False
                             return response
-                        turn.prompt = [schema.TextContentBlock(text=continuation[0])]
+                        turn.prompt = [schema.TextContentBlock(text=goal_plan.prompt)]
 
                 persisted_final = False
                 try:
@@ -2294,6 +2325,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         _AcpRestartState(
                             **turn.session.model_dump(),
                             pending_prompt=turn.pending_prompt,
+                            pending_goal_plan=turn.pending_goal_plan,
                             pending_user_input=turn.pending_user_input,
                             first_prompt_pending=turn.first_prompt_pending,
                         )

@@ -13,6 +13,14 @@ FINISH_SILENTLY_MARKER = "[FINISH_SILENTLY]"
 GOAL_COMPLETE_MARKER = "[GOAL_COMPLETE]"
 GOAL_BLOCKED_MARKER = "[GOAL_BLOCKED]"
 
+
+def _lines(text: str, *, keepends: bool = False) -> list[str]:
+    # Match the WebUI Markdown parser: CRLF, CR and LF are line endings.
+    if not keepends:
+        return re.split(r"\r\n|\r|\n", text)
+    return re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", text)
+
+
 GoalMarkerKind = Literal["complete", "blocked"]
 
 _CONTROL_MARKERS = (GOAL_COMPLETE_MARKER, GOAL_BLOCKED_MARKER, FINISH_SILENTLY_MARKER)
@@ -71,7 +79,7 @@ def _match_single_marker_fence(
 
 def is_quiet_completion_marker(text: str) -> bool:
     """Return True when text is solely a standalone [FINISH_SILENTLY] marker."""
-    lines = text.splitlines()
+    lines = _lines(text)
     start = 0
     while start < len(lines) and not lines[start].strip():
         start += 1
@@ -97,7 +105,7 @@ def is_quiet_completion_prefix(text: str) -> bool:
     """Return True while streamed text could still resolve to [FINISH_SILENTLY]."""
     if len(text) > _MAX_QUIET_PREFIX_CHARS:
         return False
-    lines = text.splitlines(keepends=True)
+    lines = _lines(text, keepends=True)
     start = 0
     while start < len(lines) and not lines[start].strip():
         start += 1
@@ -191,14 +199,14 @@ def _standalone_marker_spans(lines: list[str], *, streaming: bool = False) -> It
 
 def has_standalone_marker(text: str, marker: str) -> bool:
     """Check for one specific control marker independently of other markers."""
-    return any(found == marker for _, _, found in _standalone_marker_spans(text.splitlines(keepends=True)))
+    return any(found == marker for _, _, found in _standalone_marker_spans(_lines(text, keepends=True)))
 
 
 def strip_control_markers_with_ranges(
     text: str, *, streaming: bool = False
 ) -> tuple[str, GoalMarkerKind | None, tuple[tuple[int, int], ...]]:
     """Strip standalone control markers and return removed character ranges for citation remapping."""
-    lines = text.splitlines(keepends=True)
+    lines = _lines(text, keepends=True)
     kept_indices: list[int] = []
     goal_marker: GoalMarkerKind | None = None
     previous_end = 0
@@ -381,4 +389,4 @@ def quiet_completion_part_ids(entries: Iterable[Any]) -> set[int]:
 
 def format_tui_goal_marker(marker: GoalMarkerKind) -> str:
     """Return a concise terminal status line for a stripped Goal marker."""
-    return "✓ Goal verified" if marker == "complete" else "! Goal blocked"
+    return "Agent reported complete" if marker == "complete" else "Agent reported blocked"

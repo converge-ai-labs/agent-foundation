@@ -67,11 +67,20 @@ COMMANDS = (
     Command(
         "goal",
         "Work toward a goal with completion audits and bounded continuations.",
-        "task description",
-        minimum=1,
+        "[task description]",
         maximum=1,
         raw_tail=True,
+        busy=True,
     ),
+    Command(
+        "goal-edit",
+        "Edit the current objective in your editor.",
+        "[--notify]",
+        maximum=1,
+        choices=("--notify",),
+        busy=True,
+    ),
+    Command("goal-cancel", "End a waiting Goal.", busy=True),
     Command("status", "Show Model, context, Environment, and subscription usage.", busy=True),
     Command("ps", "Inspect observed background processes and their last reported status.", busy=True),
     Command(

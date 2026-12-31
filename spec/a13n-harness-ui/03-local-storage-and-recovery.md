@@ -450,7 +450,11 @@ The App accepts this command only for a non-archived, inactive root with a selec
 
 ### Goal Continuation State
 
-The optional root [Goal policy](05-runtime-subagents-and-surfaces.md#goal-execution) is saved in the `a13n.harness-ui.goal` Capability namespace at version `1`. It retains the original objective, additional-check counter, captured limit, status, pending restore audit and source, and observed input/output tokens. Missing state means no Goal; unsupported state versions fail explicitly. The namespace uses the existing complete checkpoint envelope and compare-and-select publication, without a new table or work queue.
+The optional root [Goal policy](05-runtime-subagents-and-surfaces.md#goal-execution) is saved in the `a13n.harness-ui.goal` Capability namespace at version `1`. It retains the Goal identity, current objective revision, last delivered revision and optional diff baseline, additional-check counter, captured limit, status, pending restore audit and source, and observed input/output tokens. Legacy version `1` checkpoints load with revision `1`, no Goal ID, and no confirmed delivered revision. Missing state means no Goal; unsupported state versions fail explicitly. The namespace uses the existing complete checkpoint envelope and compare-and-select publication, without a new table or work queue.
+
+The checkpoint is the authority for the objective. The Host atomically projects it to a `goal.md` in durable Thread files, addressed by Goal identity, revision, and content. A losing checkpoint edit cannot replace the selected revision's file. The model treats the projection as owner-managed and read-only, keeping progress in tasks and notes.
+
+Native file references require the `view` tool and a readable `thread-files` mount; ACP uses a Host path when available. A reference accompanies short initial text and substitutes for long initial objectives in the model request. Checks point to the current revision, and restore audits explicitly ask the model to re-read it. Without a readable path, the Host provides the text inline.
 
 Request-boundary checkpoints include current Goal progress after context-restoration notification. Terminal publication includes the final Goal outcome. Deferred response, eligible graceful-restart reconstruction, and admission inheriting a live Coordinator wait preserve this state. Other ordinary prompt submissions remove it; new Goal input starts a fresh policy. A new configured limit never retroactively changes a resumed Goal's captured limit.
 

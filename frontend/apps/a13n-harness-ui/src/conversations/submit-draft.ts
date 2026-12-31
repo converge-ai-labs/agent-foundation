@@ -174,6 +174,15 @@ export async function submitDraft(
     destroyCapture();
     captured = scope === "local" ? draft.captureLocal() : draft.capture();
     capturing = false;
+    if (
+      action === "send" &&
+      !transport.shareId &&
+      captured.options.mode === "goal" &&
+      !preset?.trim() &&
+      !captured.parts.some((part) => typeof part === "string" && part.trim())
+    ) {
+      throw new ApiError("Enter a Goal objective before sending.", 422);
+    }
   };
 
   const send = async (

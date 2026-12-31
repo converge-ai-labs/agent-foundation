@@ -73,6 +73,7 @@ from a13n_harness_ui.environment_paths import EnvironmentPathLayout
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE
 from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
+from a13n_harness_ui.goal import GOAL_CAPABILITY_ID, GoalCapability
 from a13n_harness_ui.guardian_credits import GuardianParentCapability, GuardianReviewCapability
 from a13n_harness_ui.mcp_adapters import HarnessUiMCP
 from a13n_harness_ui.mcp_apps.connections import Connections
@@ -170,6 +171,9 @@ def _finish_silently(ctx: RunContext[AgentContext]) -> None:
     as a placeholder while waiting on background work. Give a brief status
     reply if the turn needs to end while work is pending.
     """
+    goal = ctx.capabilities.get(GOAL_CAPABILITY_ID)
+    if isinstance(goal, GoalCapability) and goal.offered_goal() is not None:
+        raise ModelRetry("Follow the active Goal protocol and give a user-facing reply.")
     if ctx.pending_messages:
         raise ModelRetry("Handle the pending input before finishing this turn.")
 

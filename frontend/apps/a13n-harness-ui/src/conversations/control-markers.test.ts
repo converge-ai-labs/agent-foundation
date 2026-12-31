@@ -249,3 +249,15 @@ it("identifies native, ACP host, and legacy wrapped Antigravity finish_silently 
   expect(hidden.has(reusedViewCall)).toBe(false);
   expect(hidden.has(reusedViewResult)).toBe(false);
 });
+
+it("recognizes a CRLF boundary but not a Unicode line separator", () => {
+  expect(stripControlMarkers(`Done.\r\n${GOAL_COMPLETE_MARKER}\r\n`)).toEqual({
+    text: "Done.",
+    goalMarker: "complete",
+  });
+  const joined = `Done.\u2028${GOAL_COMPLETE_MARKER}`;
+  expect(stripControlMarkers(joined)).toEqual({
+    text: joined,
+    goalMarker: undefined,
+  });
+});

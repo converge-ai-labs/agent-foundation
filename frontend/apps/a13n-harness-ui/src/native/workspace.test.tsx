@@ -2511,6 +2511,7 @@ it.each(["coordinator", "worker"] as const)(
         <Composer
           threadId="current"
           local
+          preThread={false}
           activity={{ state: "inactive", available_actions: [] }}
           profile={{ display_name: "Alice", color: "#2563eb" }}
           unauthorized={() => {}}

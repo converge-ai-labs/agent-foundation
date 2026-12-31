@@ -1079,7 +1079,7 @@ it("releases active composition when the editor is replaced", () => {
   );
 });
 
-it("merges peer ACP commands and Harness UI skills on slash and shows skills on dollar", async () => {
+it("distinguishes colliding local modes, peer ACP commands, and Harness UI skills on slash and shows skills on dollar", async () => {
   const draft = new ThreadDraft();
   const submit = vi.fn();
   const editor = { current: null as EditorView | null };
@@ -1089,11 +1089,11 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
     items: [
       {
         item_id: "b".repeat(64),
-        name: "plan",
+        name: "goal",
         description: "Project planning workflow",
         source_id: "a13n-harness-ui:project:workspace",
         alias: "workspace",
-        logical_path: "/repo/.agents/skills/plan",
+        logical_path: "/repo/.agents/skills/goal",
       },
       {
         item_id: "c".repeat(64),
@@ -1114,9 +1114,16 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
       editor={editor}
       autoFocus
       loadSkills={loadSkills}
+      localCommands={[
+        {
+          name: "goal",
+          kind: "Mode",
+          detail: "Work toward a verifiable objective",
+        },
+      ]}
       acpCommands={[
         { name: "compact", description: "Compact conversation" },
-        { name: "plan", description: "Peer plan mode" },
+        { name: "goal", description: "Peer Goal command" },
       ]}
     />,
   );
@@ -1128,11 +1135,21 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
     }),
   );
   await screen.findByRole("option", { name: /\/compact/ });
-  await screen.findByRole("option", { name: /\/plan/ });
-  await screen.findByRole("option", { name: /Plan \(\$plan\)/ });
+  const local = (
+    await screen.findByText("Work toward a verifiable objective")
+  ).closest<HTMLElement>('[role="option"]')!;
+  const peer = (
+    await screen.findByText("Peer Goal command")
+  ).closest<HTMLElement>('[role="option"]')!;
+  expect(within(local).getByText("Mode")).toBeTruthy();
+  expect(within(peer).getByText("Agent")).toBeTruthy();
+  expect(
+    local.compareDocumentPosition(peer) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await screen.findByRole("option", { name: /Goal \(\$goal\)/ });
   await screen.findByRole("option", { name: /Worktree Pr/ });
-  expect(screen.getAllByText("Command")).toHaveLength(2);
-  expect(screen.getByText("Project")).toBeTruthy();
+  expect(screen.getAllByText("Agent")).toHaveLength(2);
+  expect(screen.getByText("Skill")).toBeTruthy();
   expect(screen.getByText("Built-in")).toBeTruthy();
 
   act(() => {
@@ -1155,7 +1172,7 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
     const list = within(screen.getByRole("listbox"));
     const options = list.getAllByRole("option");
     expect(options).toHaveLength(2);
-    for (const label of ["Plan", "Worktree Pr"]) {
+    for (const label of ["Goal", "Worktree Pr"]) {
       expect(options).toContain(
         list.getByText(label).closest('[role="option"]'),
       );

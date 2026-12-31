@@ -726,6 +726,14 @@ class ThreadContextClear(SurfaceModel):
     expected_continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ThreadGoalEdit(SurfaceModel):
+    objective: str = Field(min_length=1)
+    expected_revision: int = Field(ge=1)
+    expected_goal_id: str | None = None
+    expected_continuation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    notify: bool = False
+
+
 class ThreadGoalCancel(SurfaceModel):
     expected_continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
 

@@ -674,7 +674,9 @@ it("renders standalone Goal markers as styled pills, suppresses streaming prefix
     />,
   );
   expect(screen.getByText("Verified every requirement.")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toContain("Goal verified");
+  expect(screen.getByRole("status").textContent).toContain(
+    "Agent reported complete",
+  );
   expect(view.container.textContent).not.toContain("[GOAL_COMPLETE]");
   await user.click(
     screen.getAllByRole("button", { name: "Copy message" }).at(-1)!,
@@ -694,7 +696,9 @@ it("renders standalone Goal markers as styled pills, suppresses streaming prefix
       threadId="goal-thread"
     />,
   );
-  expect(screen.getByRole("status").textContent).toContain("Goal blocked");
+  expect(screen.getByRole("status").textContent).toContain(
+    "Agent reported blocked",
+  );
   expect(view.container.textContent).not.toContain("[GOAL_BLOCKED]");
   expect(view.container.querySelector("[data-markdown-root]")).toBeNull();
 
@@ -910,5 +914,7 @@ it("remaps citations after stripping leading Goal markers and keeps reused call 
   // Citation anchor shifts cleanly onto "Claim." rather than drifting past the stripped marker.
   const paragraph = view.container.querySelector("[data-markdown-root] p");
   expect(paragraph?.textContent).toBe("Claim.example.com[1] More text");
-  expect(screen.getByRole("status").textContent).toContain("Goal verified");
+  expect(screen.getByRole("status").textContent).toContain(
+    "Agent reported complete",
+  );
 });

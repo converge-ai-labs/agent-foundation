@@ -8,9 +8,10 @@ import pytest
 from a13n_harness import HarnessBuilder, HarnessState, RunBindings
 from a13n_harness.capabilities import CompactionCapability, CompactionPolicy, HandoffCapability
 from a13n_harness.capabilities.context import _COMPACTION_PROMPT
-from a13n_harness.model_context import user_prompt_content
-from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal
+from a13n_harness.model_context import ModelContextHistory, user_prompt_content
+from a13n_harness_ui.goal import GoalCapability, GoalState, GoalView, saved_goal
 from a13n_harness_ui.goal_prompts import (
+    activation_guidance,
     goal_check_prompt,
     has_blocked_marker,
     has_completion_marker,
@@ -64,15 +65,32 @@ def test_goal_markers_are_detected_independently():
 def test_audit_prompts_escape_objective_and_preserve_verification_scope():
     prompt = goal_check_prompt("A & <B>")
     assert "A &amp; &lt;B&gt;" in prompt
-    assert "every explicit requirement" in prompt.lower()
-    assert "task management tools" in prompt
-    assert "uncertain, indirect, partial, or missing evidence" in prompt
+    assert "current evidence" in prompt
+    assert len(goal_check_prompt("Long " * 5_000, 4, "goal/4/goal.md")) < 200
     audit = post_restore_audit_prompt("<task>", "<source>")
     assert "&lt;task&gt;" in audit
     assert "&lt;source&gt;" in audit
     assert "not proof" in audit
-    assert "[GOAL_BLOCKED]" in prompt
-    assert "[GOAL_BLOCKED]" in audit
+    assert "Re-read goal.md (rev 4)" in post_restore_audit_prompt("task", "compact", 4, "goal/4/goal.md")
+    guidance = activation_guidance(coordinator=True)
+    assert all(word in guidance for word in ("[GOAL_COMPLETE]", "[GOAL_BLOCKED]", "callback", "end normally"))
+
+
+@pytest.mark.parametrize("delivered_revision", [2, 3])
+def test_acp_fresh_session_receives_full_objective_even_with_a_previous_watermark(delivered_revision):
+    baseline = "Check everything\n" * 12
+    objective = baseline + "Verify recovery"
+    goal = GoalState(
+        goal_id="goal_example",
+        objective=objective,
+        revision=3,
+        delivered_revision=delivered_revision,
+        delivered_objective=baseline,
+    )
+    capability = GoalCapability(goal)
+    blocks = capability.request_blocks(ModelContextHistory(()), goal, fresh_session=True)
+    text = "\n".join(block.content for block in blocks)
+    assert objective in text and "<diff>" not in text
 
 
 @pytest.mark.parametrize(
@@ -133,6 +151,7 @@ async def test_context_replacement_requires_fresh_audit_before_marker_and_checkp
     saved = []
     calls = []
     helper_calls = []
+    first_root_checkpoint = []
 
     async def save(state):
         saved.append(state)
@@ -158,9 +177,7 @@ async def test_context_replacement_requires_fresh_audit_before_marker_and_checkp
             }
             return
         if len(calls) == (2 if kind in {"summarize", "recovery"} else 1):
-            goal = saved_goal(saved[-1])
-            assert goal.needs_restore_audit
-            assert goal.iteration == 0
+            first_root_checkpoint.append(saved_goal(saved[-1]))
         yield "[GOAL_COMPLETE]"
 
     goal = GoalCapability(GoalView(objective="Verify every requirement", max_iterations=limit))
@@ -188,6 +205,9 @@ async def test_context_replacement_requires_fresh_audit_before_marker_and_checkp
     )
     result = await executable.run("Verify every requirement", bindings=RunBindings.embedded(), previous_state=previous)
     assert result.status == "completed"
+    assert first_root_checkpoint
+    assert first_root_checkpoint[0].needs_restore_audit
+    assert first_root_checkpoint[0].iteration == 0
     assert saved_goal(result.state).status == ("verified" if limit else "max_iterations")
     assert saved_goal(result.state).iteration == limit
     assert saved_goal(result.state).needs_restore_audit is (not limit)
@@ -297,14 +317,14 @@ async def test_native_root_output_validation_preserves_empty_retry_budget_and_go
             assert "finish_silently" in output_tools
             yield {}  # No assistant text or tool call.
         else:
-            assert "finish_silently" not in output_tools
+            assert "finish_silently" in output_tools
             if calls == 1:
-                # The model cannot bypass the active Goal even by naming the hidden tool.
+                # The model sees the same output tool list but cannot quietly finish an active Goal.
                 yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="stale-tool")}
             elif calls == 2:
                 yield "Work is done, but I still need to check the evidence."
             else:
-                assert "every explicit requirement" in _text(messages).lower()
+                assert "<goal-check>" in _text(messages)
                 yield "I checked the evidence.\n[GOAL_COMPLETE]"
 
     async def resolve(self, context, model_id):
@@ -566,4 +586,62 @@ async def test_steering_invalidates_waiting_without_clearing_pending_restore_aud
 async def test_only_a_completed_run_retains_parked_goal(status, expected):
     original = GoalView(objective="Wait for a report", status="waiting", iteration=2, needs_restore_audit=True)
     saved = saved_goal(await GoalCapability(original).finish(HarnessState.new(thread_id="thread_goal"), status=status))
-    assert saved == original.model_copy(update={"status": expected})
+    assert (
+        saved.model_dump(exclude={"delivered_objective"})
+        == original.model_copy(update={"status": expected}).model_dump()
+    )
+
+
+async def test_native_goal_edit_merges_from_last_delivered_revision_and_rejects_old_completion(tmp_path):
+    from a13n_harness_ui.thread_files import ThreadFiles
+
+    first_request, allow_old_marker, updated_request, allow_new_marker = (Event() for _ in range(4))
+    original = "Inspect all results.\n" + "Keep the existing criteria.\n" * 100 + "Use first review.\n"
+    second = original.replace("Inspect all results.", "Inspect current results.")
+    third = second.replace("Use first review.", "Use final review.")
+    files = ThreadFiles(tmp_path)
+    goal = GoalCapability(GoalView(objective=original), files=files, thread_id="thread_goal")
+    calls = []
+
+    async def model(messages, info):
+        calls.append(_text(messages))
+        assert all("Goal mode is active" not in (getattr(message, "instructions", None) or "") for message in messages)
+        if len(calls) == 1:
+            first_request.set()
+            await allow_old_marker.wait()
+        else:
+            assert '<goal-updated from="1" to="3">' in calls[-1]
+            assert "+Inspect current results." in calls[-1] and "+Use final review." in calls[-1]
+            assert goal.goal.status != "verified"
+            updated_request.set()
+            await allow_new_marker.wait()
+        yield "Checked.\n[GOAL_COMPLETE]"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=model),
+        capabilities=(goal,),
+    )
+
+    async def edit():
+        await first_request.wait()
+        v2 = await goal.edit(second, expected_revision=1, expected_goal_id=None)
+        v3 = await goal.edit(third, expected_revision=2, expected_goal_id=v2.goal_id)
+        assert v3.revision == 3 and v3.delivered_revision == 0
+        assert (files.directory("thread_goal") / v3.goal_file_path).read_text() == third
+        allow_old_marker.set()
+        await updated_request.wait()
+        assert goal.goal.delivered_revision == 1
+        allow_new_marker.set()
+
+    from anyio import create_task_group
+
+    with fail_after(5):
+        async with create_task_group() as group:
+            group.start_soon(edit)
+            result = await executable.run(original, bindings=RunBindings.embedded())
+    final = saved_goal(result.state)
+    assert result.status == "completed" and final.status == "verified"
+    assert final.revision == final.delivered_revision == 3
+    assert final.iteration == 0

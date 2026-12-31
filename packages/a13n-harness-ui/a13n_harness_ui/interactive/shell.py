@@ -2752,14 +2752,60 @@ class CliShell:
             self._restore_draft()
             self.launch(self.backend.execute(self.renderer, response=response, flush=self.flush), kind="run")
 
+    async def _goal_command(self, name: str, *, notify: bool) -> None:
+        backend = self.backend
+        thread_id = backend.thread_id if backend is not None else None
+        if backend is None or thread_id is None:
+            self.emit("No Goal. Use /goal <task description> to start one.")
+            return
+        detail = await backend.app.get_thread(thread_id)
+        operation = await backend.app.active_root_operation(thread_id)
+        goal = operation.goal if operation is not None else detail.thread.goal
+        if goal is None:
+            self.emit("No Goal. Use /goal <task description> to start one.")
+        elif name == "goal":
+            pending = " · update pending" if goal.revision > 1 and goal.delivered_revision < goal.revision else ""
+            self.emit(
+                f"Goal {goal.status.replace('_', ' ')} · rev {goal.revision}{pending}\n{goal.objective}", kind="goal"
+            )
+        elif name == "goal-cancel":
+            if goal.status != "waiting" or detail.continuation_id is None:
+                raise ValueError("Only a waiting Goal can be ended with /goal-cancel.")
+            await backend.app.cancel_thread_goal(thread_id=thread_id, expected_continuation_id=detail.continuation_id)
+            await backend.refresh_goal()
+            self.emit("Goal ended.")
+        elif not goal.active:
+            raise ValueError("This Goal has ended. Use /goal <task description> to start a new one.")
+        else:
+            if notify and goal.status != "waiting":
+                raise ValueError("Use --notify only for a waiting Goal.")
+            async with in_terminal():
+                objective = await edit_prompt(goal.objective, InlineAttachments())
+            if objective == goal.objective:
+                return
+            updated = await backend.app.edit_thread_goal(
+                thread_id=thread_id,
+                objective=objective,
+                expected_revision=goal.revision,
+                expected_goal_id=goal.goal_id,
+                expected_continuation_id=detail.continuation_id if operation is None else None,
+                notify=notify,
+            )
+            await backend.refresh_goal()
+            self.emit(
+                f"Goal objective saved (rev {updated.thread.goal.revision if updated.thread.goal else goal.revision + 1})."
+            )
+
     async def command(self, invocation: Invocation) -> None:
         name = invocation.command.name
         argument = invocation.arguments[0] if invocation.arguments else None
-        if name == "goal":
+        if name == "goal" and argument is not None:
             if self.backend is None:
                 self.emit("Goal is unavailable while preparing.")
-            elif argument is not None:
-                self.send_prompt(argument.strip(), goal=True)
+            else:
+                self.send_prompt(argument, goal=True)
+        elif name in {"goal", "goal-edit", "goal-cancel"}:
+            await self._goal_command(name, notify=argument == "--notify")
         elif name == "questions":
             if self.backend is None:
                 self.emit("Questions are unavailable while preparing.")

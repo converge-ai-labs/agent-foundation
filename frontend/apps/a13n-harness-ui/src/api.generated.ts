@@ -3005,6 +3005,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/goal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit Goal */
+        patch: operations["edit_goal_api_threads__thread_id__goal_patch"];
+        trace?: never;
+    };
     "/api/threads/{thread_id}/cancel-goal": {
         parameters: {
             query?: never;
@@ -8365,6 +8382,26 @@ export interface components {
         GoalView: {
             /** Objective */
             objective: string;
+            /**
+             * Goal Id
+             * @default null
+             */
+            goal_id?: string | null;
+            /**
+             * Revision
+             * @default 1
+             */
+            revision?: number;
+            /**
+             * Delivered Revision
+             * @default 0
+             */
+            delivered_revision?: number;
+            /**
+             * Goal File Path
+             * @default null
+             */
+            goal_file_path?: string | null;
             /**
              * Iteration
              * @default 0
@@ -15379,6 +15416,22 @@ export interface components {
             /** Expected Continuation Id */
             expected_continuation_id: string;
         };
+        /** ThreadGoalEdit */
+        ThreadGoalEdit: {
+            /** Objective */
+            objective: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Expected Goal Id */
+            expected_goal_id?: string | null;
+            /** Expected Continuation Id */
+            expected_continuation_id?: string | null;
+            /**
+             * Notify
+             * @default false
+             */
+            notify?: boolean;
+        };
         /** ThreadGoalCancel */
         ThreadGoalCancel: {
             /** Expected Continuation Id */
@@ -21643,6 +21696,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ThreadContextClear"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreadDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_goal_api_threads__thread_id__goal_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThreadGoalEdit"];
             };
         };
         responses: {

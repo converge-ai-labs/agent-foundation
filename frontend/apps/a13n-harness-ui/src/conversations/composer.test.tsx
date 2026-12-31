@@ -15,6 +15,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { EditorView } from "@codemirror/view";
 import { completionStatus } from "@codemirror/autocomplete";
+import type { ComponentProps } from "react";
 import { recordAudio } from "./dictation-audio";
 import {
   Composer,
@@ -701,6 +702,7 @@ function renderSkillComposer(
   initialActivity: Schema<"RootActivityView">,
   POST = vi.fn(),
   prompt = "",
+  props: Partial<ComponentProps<typeof Composer>> = {},
 ) {
   const makeDraft = (text: string) => {
     const draft = new ThreadDraft();
@@ -734,6 +736,7 @@ function renderSkillComposer(
             profile={{ display_name: "Alice", color: "#2563eb" }}
             unauthorized={() => {}}
             reconcile={() => {}}
+            {...props}
           />
         </ComposerDrafts>
       </TransportContext>
@@ -761,6 +764,138 @@ function renderSkillComposer(
       }),
   };
 }
+
+function editComposer(
+  view: EditorView,
+  text: string,
+  position: number,
+  userEvent = "input.type",
+) {
+  act(() =>
+    view.dispatch({
+      changes: { from: position, insert: text },
+      selection: { anchor: position + text.length },
+      userEvent,
+    }),
+  );
+}
+
+it("stages Goal when the owner types a space after /goal, preserving the text and caret", async () => {
+  const post = vi.fn();
+  const { draft, editor } = renderSkillComposer(
+    vi.fn(),
+    { state: "inactive" },
+    post,
+  );
+  editComposer(editor(), "/goalVerify the report", 0);
+  editComposer(editor(), " ", 5);
+  await waitFor(() => expect(draft.mode).toBe("goal"));
+  expect(values(draft.doc).prompt).toBe("Verify the report");
+  expect(editor().state.selection.main.head).toBe(0);
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("normalizes a locally authored /goal prefix on direct submit", async () => {
+  const post = vi.fn().mockResolvedValue({
+    data: { thread_id: "thread-one", receipt_id: "receipt-one" },
+  });
+  const { draft, editor } = renderSkillComposer(
+    vi.fn(),
+    { state: "inactive" },
+    post,
+  );
+  editComposer(editor(), "/goal Verify the report\nPreserve the evidence.", 0);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  act(() =>
+    draft.receive({
+      draft_id: "draft-one",
+      participant_id: "participant-one",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    }),
+  );
+  await waitFor(() => expect(post).toHaveBeenCalledOnce());
+  expect(post).toHaveBeenCalledWith(
+    "/api/threads/{thread_id}/submit",
+    expect.objectContaining({
+      body: expect.objectContaining({
+        mode: "goal",
+        parts: ["Verify the report\nPreserve the evidence."],
+      }),
+    }),
+  );
+});
+
+it.each(["input.paste", "undo", "remote"])(
+  "does not stage Goal on %s",
+  async (event) => {
+    const { draft, editor } = renderSkillComposer(vi.fn(), {
+      state: "inactive",
+    });
+    editComposer(editor(), "/goal", 0);
+    if (event === "remote") act(() => draft.doc.getText("text").insert(5, " "));
+    else editComposer(editor(), " ", 5, event);
+    await act(async () => {});
+    expect(values(draft.doc).prompt).toBe("/goal ");
+    expect(draft.mode).toBe("normal");
+  },
+);
+
+it.each(["working", "waiting"] as const)(
+  "opens the %s Goal without ending or sending it",
+  async (phase) => {
+    const inspect = vi.fn();
+    const end = vi.fn();
+    const post = vi.fn();
+    const { draft, editor } = renderSkillComposer(
+      vi.fn(),
+      { state: "inactive" },
+      post,
+      "",
+      {
+        activeGoal: phase === "working",
+        waitingGoal: phase === "waiting",
+        onInspectGoal: inspect,
+        onCancelGoal: end,
+      },
+    );
+    editComposer(editor(), "/goal", 0);
+    editComposer(editor(), " ", 5);
+    await waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+    expect(end).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(draft.mode).toBe("normal");
+  },
+);
+
+it("rejects attachment-only Goal before promoting the Coordinator", async () => {
+  const post = vi.fn();
+  const get = vi.fn().mockResolvedValue({
+    data: {
+      attachment_id: "attachment-one",
+      name: "Evidence.txt",
+      size: 1,
+      media_type: "text/plain",
+    },
+  });
+  const { draft } = renderSkillComposer(get, { state: "inactive" }, post, "", {
+    coordinator: { active: false, available: true },
+  });
+  act(() => {
+    draft.addAttachment("attachment-one");
+    draft.coordinator = true;
+    draft.mode = "goal";
+    draft.notify();
+  });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  expect(
+    await screen.findByText("Enter a Goal objective before sending."),
+  ).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+  expect(values(draft.doc).attachment_ids).toEqual(["attachment-one"]);
+});
 
 it("automatically retries Skill completion while the Run prepares its catalog, without a preparation error banner", async () => {
   vi.useFakeTimers();
@@ -2688,6 +2823,7 @@ it("intercepts /btw before Steer and keeps the draft if side admission fails", a
             <Composer
               threadId="thread-one"
               local
+              preThread={false}
               activity={{ state: "running", available_actions: ["cancel"] }}
               profile={{ display_name: "Alice", color: "#2563eb" }}
               unauthorized={() => {}}

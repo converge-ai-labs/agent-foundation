@@ -37,8 +37,8 @@ from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.browser_handback import BrowserHandback
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
-from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError
-from a13n_harness_ui.goal import GoalView, saved_goal
+from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError, StoreConflictError
+from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal
 from a13n_harness_ui.interaction_deadline import InteractionDeadline
 from a13n_harness_ui.interaction_timeout import timeout_response
 from a13n_harness_ui.latency import dispatch_timing, submit_phase
@@ -144,6 +144,7 @@ class _RootOperation:
     settling: bool = False
     restart: RestartItem | None = None
     goal: GoalView | None = None
+    goal_capability: GoalCapability | None = None
     observation_only: bool = False
     preparing_saved: bool = False
     main_account: MainAccountSelection | None = None
@@ -297,6 +298,42 @@ class RootRunCoordinator:
 
     def is_waiting_goal(self, thread_id: str, continuation_id: str) -> bool:
         return self._waiting_goals.get(thread_id) == continuation_id
+
+    def replace_waiting_goal(self, thread_id: str, continuation_id: str) -> None:
+        self._waiting_goals[thread_id] = continuation_id
+
+    async def edit_active_goal(
+        self,
+        thread_id: str,
+        objective: str,
+        *,
+        expected_revision: int,
+        expected_goal_id: str | None,
+        expected_continuation_id: str | None,
+        notify: bool,
+    ) -> bool:
+        """Run under the Thread fence shared with admission and inactive mutations."""
+        operation = self._active_operation(thread_id)
+        if operation is None:
+            return False
+        if expected_continuation_id is not None:
+            raise StoreConflictError("The selected Goal changed. Reload it before saving.", code="goal_edit_conflict")
+        if notify:
+            raise StoreConflictError("Only a waiting Goal can be notified.", code="goal_edit_conflict")
+        if operation.goal_capability is None or operation.settling or operation.cancel_requested:
+            raise StoreConflictError("The Goal is changing phase. Reload it before saving.", code="goal_edit_conflict")
+        await operation.goal_capability.edit(
+            objective, expected_revision=expected_revision, expected_goal_id=expected_goal_id
+        )
+        return True
+
+    def replace_goal_checkpoint(self, thread_id: str, previous: str, replacement: str, *, waiting: bool) -> None:
+        if waiting:
+            self.replace_waiting_goal(thread_id, replacement)
+        pending = self._interaction_waits.get(thread_id)
+        if pending is not None and pending.response.expected_continuation_id == previous:
+            pending.response = pending.response.model_copy(update={"expected_continuation_id": replacement})
+            pending.wake()
 
     def discard_waiting_goal(self, thread_id: str) -> None:
         self._waiting_goals.pop(thread_id, None)
@@ -1675,6 +1712,7 @@ class RootRunCoordinator:
                         admission,
                         goal=operation.goal,
                         on_goal=lambda value: self._goal_changed(operation, value),
+                        on_goal_ready=lambda capability: setattr(operation, "goal_capability", capability),
                         should_wait_for_workers=(lambda: self._has_worker_work(operation.receipt.thread_id))
                         if admission.published.value.role == "coordinator"
                         else None,

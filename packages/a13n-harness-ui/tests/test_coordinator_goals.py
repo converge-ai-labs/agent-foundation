@@ -139,7 +139,9 @@ async def test_coordinator_waits_during_last_worker_settlement_and_does_not_wait
             deliver.set()
 
 
-@pytest.mark.parametrize("action", ["cancel-first", "wake-first", "explicit-report", "human", "clear", "archive"])
+@pytest.mark.parametrize(
+    "action", ["cancel-first", "wake-first", "explicit-report", "human", "clear", "archive", "edit", "notify"]
+)
 async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str):
     root = coordinator_configuration(tmp_path)
     document = yaml.safe_load(root.read_text())
@@ -209,6 +211,23 @@ async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkey
             stale = await api.post(url + "/cancel-goal", json={"expected_continuation_id": "0" * 64})
             assert stale.status_code == 409
 
+            if action in {"edit", "notify"}:
+                obj = "Review only the relevant tests"
+                edit = {"objective": obj, "expected_revision": 1, "expected_continuation_id": digest}
+                assert (await api.patch(url + "/goal", json={**edit, "objective": " "})).status_code in {400, 422}
+                assert (await api.patch(url + "/goal", json={**edit, "expected_revision": 5})).status_code == 409
+                updated = await api.patch(url + "/goal", json={**edit, "notify": action == "notify"})
+                assert updated.status_code == 200, updated.text
+                detail = updated.json()
+                goal = detail["thread"]["goal"]
+                assert goal["objective"] == obj and goal["revision"] == 2 and goal["delivered_revision"] == 1
+                if action == "edit":
+                    assert goal["status"] == "waiting"
+                    assert len(calls) == 1
+                    assert root_runs.is_waiting_goal(lead.thread_id, detail["continuation_id"])
+                assert not root_runs.is_waiting_goal(lead.thread_id, digest)
+                assert (files / goal["goal_file_path"]).read_text() == obj
+                assert (await api.patch(url + "/goal", json=edit)).status_code == 409
             if action == "clear":
                 assert (await api.post(url + "/clear-context", json=cancel_body)).status_code == 200
                 assert not root_runs.is_waiting_goal(lead.thread_id, digest)
@@ -265,9 +284,17 @@ async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkey
                 assert active.goal is None
             else:
                 assert active.goal.status == "working" and active.goal.iteration == 0
+            if action in {"edit", "notify"}:
+                assert '<goal-updated from="1" to="2">' in calls[1]
             if action == "wake-first":
                 rejected = await api.post(url + "/cancel-goal", json=cancel_body)
                 assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "thread_run_active"
+                stale_edit = await api.patch(
+                    url + "/goal",
+                    json={**cancel_body, "expected_revision": 1, "objective": "Outdated waiting editor"},
+                )
+                assert stale_edit.status_code == 409
+                assert stale_edit.json()["error"]["code"] == "goal_edit_conflict"
             wake_released.set()
             finished = await app.wait_root_operation(active.receipt.receipt_id, timeout_seconds=10)
             assert finished.goal is None if action == "cancel-first" else finished.goal.status == "verified"

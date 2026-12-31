@@ -8135,6 +8135,55 @@
         }
       }
     },
+    "/api/threads/{thread_id}/goal": {
+      "patch": {
+        "summary": "Edit Goal",
+        "operationId": "edit_goal_api_threads__thread_id__goal_patch",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadGoalEdit"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/cancel-goal": {
       "post": {
         "summary": "Cancel Goal",
@@ -24982,6 +25031,42 @@
             "minLength": 1,
             "title": "Objective",
             "type": "string"
+          },
+          "goal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Id"
+          },
+          "revision": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "delivered_revision": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Delivered Revision",
+            "type": "integer"
+          },
+          "goal_file_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal File Path"
           },
           "iteration": {
             "default": 0,
@@ -44461,6 +44546,55 @@
           "expected_continuation_id"
         ],
         "title": "ThreadContextClear",
+        "type": "object"
+      },
+      "ThreadGoalEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "objective": {
+            "minLength": 1,
+            "title": "Objective",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 1,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "expected_goal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Goal Id"
+          },
+          "expected_continuation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Continuation Id"
+          },
+          "notify": {
+            "default": false,
+            "title": "Notify",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "objective",
+          "expected_revision"
+        ],
+        "title": "ThreadGoalEdit",
         "type": "object"
       },
       "ThreadGoalCancel": {

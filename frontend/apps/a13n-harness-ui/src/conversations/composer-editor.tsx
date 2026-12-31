@@ -30,11 +30,17 @@ import {
   closeCompletion,
   currentCompletions,
   pickedCompletion,
+  insertCompletionText,
   startCompletion,
   type CompletionContext,
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
+import {
+  localCommandPrefix,
+  type LocalCommand,
+  type LocalCommandName,
+} from "./composer-commands";
 import {
   skillCompletion,
   skillSourceLabel,
@@ -160,6 +166,7 @@ function acpCommandPrefix(text: string) {
 
 export function acpCommandCompletion(
   commands: () => readonly Schema<"AcpCommand">[],
+  onPick?: (name: string) => void,
 ): CompletionSource {
   const complete = (context: CompletionContext): CompletionResult | null => {
     const prefix = context.state.sliceDoc(0, context.pos);
@@ -182,9 +189,48 @@ export function acpCommandCompletion(
                 (description || hint || "").replace(/\s+/g, " ").trim() ||
                 undefined,
               info: description && hint ? hint : undefined,
-              apply: `/${name} `,
+              apply: (view, _option, from, to) => {
+                view.dispatch(
+                  insertCompletionText(view.state, `/${name} `, from, to),
+                );
+                onPick?.(name.toLowerCase());
+              },
               source: "acp-command",
               boost: 1,
+            }) satisfies SkillOption,
+        ),
+      update: (_result, _from, _to, next) => complete(next),
+    };
+  };
+  return complete;
+}
+
+function localCommandCompletion(
+  commands: () => readonly LocalCommand[],
+  apply: (name: LocalCommandName, view: EditorView, end: number) => void,
+): CompletionSource {
+  const complete = (context: CompletionContext): CompletionResult | null => {
+    const prefix = context.state.sliceDoc(0, context.pos).toLowerCase();
+    if (!acpCommandPrefix(prefix) || context.view?.compositionStarted)
+      return null;
+    const end =
+      context.pos +
+      (context.state.sliceDoc(context.pos, context.pos + 1) === " " ? 1 : 0);
+    return {
+      from: 0,
+      to: end,
+      filter: false,
+      options: commands()
+        .filter(({ name }) => `/${name}`.startsWith(prefix))
+        .map(
+          (command) =>
+            ({
+              label: `/${command.name}`,
+              detail: command.unavailable ?? command.detail,
+              source: command.kind,
+              boost: `/${command.name}` === prefix ? 60 : 20,
+              apply: (view, _option, _from, to) =>
+                apply(command.name, view, to),
             }) satisfies SkillOption,
         ),
       update: (_result, _from, _to, next) => complete(next),
@@ -249,7 +295,9 @@ export function ComposerEditor({
   disconnected = false,
   onSkillLoadError,
   acpCommands,
-  sideAllowed = false,
+  localCommands = [],
+  commandIntent,
+  onLocalCommand,
   prediction,
   onComposition,
 }: {
@@ -267,7 +315,13 @@ export function ComposerEditor({
   disconnected?: boolean;
   onSkillLoadError?: (message: string | null) => void;
   acpCommands?: readonly Schema<"AcpCommand">[];
-  sideAllowed?: boolean;
+  localCommands?: readonly LocalCommand[];
+  commandIntent?: { current: { owner: string | null; peer: string | null } };
+  onLocalCommand?: (
+    name: LocalCommandName,
+    view: EditorView,
+    end: number,
+  ) => void;
   prediction?: { text: string; dismiss: () => void };
   onComposition?: (composing: boolean) => void;
 }) {
@@ -312,15 +366,17 @@ export function ComposerEditor({
   const skillLoading = useRef({ submitting, onSkillLoadError });
   skillLoading.current = { submitting, onSkillLoadError };
   const commands = useRef<readonly Schema<"AcpCommand">[]>([]);
-  commands.current = sideAllowed
-    ? [
-        { name: "btw", description: t("Ask a temporary side question") },
-        ...(acpCommands ?? []).filter(
-          ({ name }) => name.toLowerCase() !== "btw",
-        ),
-      ]
-    : (acpCommands ?? []);
-  const externalCommands = !!commands.current.length;
+  commands.current = acpCommands ?? [];
+  const localRef = useRef(localCommands);
+  localRef.current = localCommands.map((command) => ({
+    ...command,
+    detail: command.unavailable ?? t(command.detail),
+  }));
+  const actionRef = useRef(onLocalCommand);
+  actionRef.current = onLocalCommand;
+  const intent = useRef(commandIntent);
+  intent.current = commandIntent;
+  const externalCommands = !!commands.current.length || !!localCommands.length;
   load.current = loadSkills;
   const currentView = useRef<EditorView | null>(null);
   const refreshEditor = useRef(() => {});
@@ -726,6 +782,69 @@ export function ComposerEditor({
                 ) {
                   draft.undo.stopCapturing();
                 }
+                if (update.docChanged && intent.current) {
+                  const previous = update.startState.doc.toString();
+                  const next = update.state.doc.toString();
+                  const nextCommand = localCommandPrefix(next);
+                  const previousName = /^\/([a-z-]*)/i
+                    .exec(previous)?.[1]
+                    ?.toLowerCase();
+                  const prefixLength = (previousName?.length ?? 0) + 1;
+                  for (const transaction of update.transactions) {
+                    if (!transaction.docChanged) continue;
+                    let touchesPrefix = false;
+                    let typedSpace = false;
+                    transaction.changes.iterChanges(
+                      (from, to, _fromB, _toB, inserted) => {
+                        if (
+                          from < prefixLength ||
+                          (from === prefixLength &&
+                            /^[a-z-]/i.test(inserted.toString()))
+                        )
+                          touchesPrefix = true;
+                        if (
+                          from === to &&
+                          nextCommand?.end === from + 1 &&
+                          inserted.toString() === " "
+                        )
+                          typedSpace = true;
+                      },
+                    );
+                    const mark = intent.current.current;
+                    if (touchesPrefix) {
+                      mark.owner = transaction.isUserEvent("input")
+                        ? (nextCommand?.name ?? null)
+                        : null;
+                      mark.peer = null;
+                    }
+                    if (
+                      typedSpace &&
+                      nextCommand &&
+                      mark.owner === nextCommand.name &&
+                      !mark.peer &&
+                      transaction.isUserEvent("input.type") &&
+                      !view.compositionStarted &&
+                      localRef.current.some(
+                        (item) =>
+                          item.name === nextCommand.name &&
+                          item.kind === "Mode",
+                      )
+                    ) {
+                      queueMicrotask(() => {
+                        if (
+                          !disposed &&
+                          !view.compositionStarted &&
+                          view.state.doc.toString() === next
+                        )
+                          actionRef.current?.(
+                            nextCommand.name,
+                            view,
+                            nextCommand.end,
+                          );
+                      });
+                    }
+                  }
+                }
                 if (!update.docChanged) return;
                 if (!update.state.doc.length) reportSkillError(null);
                 if (
@@ -745,7 +864,20 @@ export function ComposerEditor({
               autocompletion({
                 override: [
                   ...(externalCommands
-                    ? [acpCommandCompletion(() => commands.current ?? [])]
+                    ? [
+                        localCommandCompletion(
+                          () => localRef.current,
+                          (name, view, end) =>
+                            actionRef.current?.(name, view, end),
+                        ),
+                        acpCommandCompletion(
+                          () => commands.current,
+                          (name) => {
+                            if (intent.current)
+                              intent.current.current.peer = name;
+                          },
+                        ),
+                      ]
                     : []),
                   ...(loadSkills
                     ? [
@@ -762,8 +894,8 @@ export function ComposerEditor({
                           },
                           commandNames: () =>
                             new Set(
-                              (commands.current ?? []).map((item) =>
-                                item.name.toLowerCase(),
+                              [...commands.current, ...localRef.current].map(
+                                (item) => item.name.toLowerCase(),
                               ),
                             ),
                         }),

@@ -63,4 +63,6 @@ tools:
   ```text
   /goal Refactor the database connection pool, run the test suite, and resolve any regressions.
   ```
+  Use bare `/goal` to inspect the revision, `/goal-edit` to edit with `VISUAL` or `EDITOR`, and `/goal-cancel` to end a waiting Goal. `/goal-edit --notify` wakes a waiting Coordinator as soon as you save.
+- **Goals in the WebUI:** Type `/` to choose Goal, Worktree, or Coordinate mode, or type `/goal ` to stage Goal mode. Enter the objective and send. Open **Goal** above the composer to see which revision the agent has received or to edit it. While the Coordinator waits, **Save** applies on its next wake and **Save & notify** wakes it now. A transcript badge reports what the agent claimed; use the Goal panel to see whether the Host accepted completion.
 - **Direct host shell commands:** Prefix commands with `!` (such as `!git status` or `!pytest -q`) to run them immediately in your local shell without spending model tokens.

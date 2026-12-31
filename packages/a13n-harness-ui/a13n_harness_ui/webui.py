@@ -295,6 +295,7 @@ from a13n_harness_ui.surfaces import (
     ThreadDetail,
     ThreadFocusSnapshot,
     ThreadGoalCancel,
+    ThreadGoalEdit,
     ThreadLookup,
     ThreadMetadataMutation,
     ThreadPage,
@@ -2697,6 +2698,18 @@ def create_webui(
         command = await _document(request, ThreadContextClear)
         return await app().clear_thread_context(
             thread_id=thread_id, expected_continuation_id=command.expected_continuation_id
+        )
+
+    @server.patch("/api/threads/{thread_id}/goal", response_model=ThreadDetail, openapi_extra=_body(ThreadGoalEdit))
+    async def edit_goal(thread_id: str, request: Request) -> ThreadDetail:
+        command = await _document(request, ThreadGoalEdit)
+        return await app().edit_thread_goal(
+            thread_id=thread_id,
+            objective=command.objective,
+            expected_revision=command.expected_revision,
+            expected_goal_id=command.expected_goal_id,
+            expected_continuation_id=command.expected_continuation_id,
+            notify=command.notify,
         )
 
     @server.post(

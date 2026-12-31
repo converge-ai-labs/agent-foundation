@@ -365,10 +365,12 @@ async def test_acp_chained_graceful_restarts_resume_and_notify_coordinator(tmp_p
     assert len(journal.protocol("session/resume")) == len(journal.protocol("session/cancel")) == 2
 
 
-@pytest.mark.parametrize("phase", ["session-open", "goal-boundary", "goal-interrupted", "goal-compaction"])
+@pytest.mark.parametrize(
+    "phase", ["session-open", "goal-boundary", "goal-audit-boundary", "goal-interrupted", "goal-compaction"]
+)
 async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monkeypatch, phase):
     goal = phase != "session-open"
-    behavior = phase if goal else "early"
+    behavior = "early" if not goal else "goal-boundary" if phase == "goal-audit-boundary" else phase
     settings, config, journal = configure(tmp_path, monkeypatch, behavior=behavior)
     reached, release = Event(), Event()
     if phase == "session-open":
@@ -382,11 +384,14 @@ async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monk
             return result
 
         monkeypatch.setattr(AcpSessionRuntime, "open_session", open_at_shutdown)
-    elif phase == "goal-boundary":
+    elif phase in {"goal-boundary", "goal-audit-boundary"}:
         after_reply = GoalCapability.after_reply
 
-        async def settle_goal(self, *args, **kwargs):
-            await after_reply(self, *args, **kwargs)
+        async def settle_goal(self, ctx, output, continue_with):
+            if phase == "goal-audit-boundary" and not reached.is_set():
+                await self.observe_restore(ctx, "acp_compaction")
+                output = "[GOAL_COMPLETE]"
+            await after_reply(self, ctx, output, continue_with)
             if not reached.is_set():
                 reached.set()
                 await release.wait()
@@ -412,23 +417,25 @@ async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monk
         async with open_local_store(settings.storage) as store:
             paused = saved_goal((await checkpoint(store, thread.thread_id, batch.items[0].checkpoint)).harness_state)
             assert paused is not None and paused.active and paused.objective == _PROMPT
-            assert paused.iteration == int(phase == "goal-boundary")
+            assert paused.iteration == 0
             if phase in {"goal-interrupted", "goal-compaction"}:
                 assert (paused.input_tokens, paused.output_tokens) == (11, 7)
-            assert paused.needs_restore_audit is (phase == "goal-compaction")
+            assert paused.needs_restore_audit is (phase in {"goal-compaction", "goal-audit-boundary"})
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
         completed = await wait_for_completion(app, thread.thread_id)
         if goal:
             result = saved_goal((await checkpoint(app._store, thread.thread_id, completed.continuation)).harness_state)
-            iteration = paused.iteration + int(phase == "goal-compaction")
+            iteration = int(phase in {"goal-compaction", "goal-boundary", "goal-audit-boundary"})
             assert result is not None and result.status == "verified" and result.iteration == iteration
+            assert not result.needs_restore_audit
     resumed = journal.protocol("session/prompt")[int(goal)]
     text = str(resumed["params"]["prompt"])
     assert "The host application restarted" in text
     if phase == "session-open":
         assert text.count(_PROMPT) == 1 and text.count(_GUIDANCE) == 1
-    elif phase == "goal-boundary":
-        assert "[GOAL_COMPLETE]" in text and _PROMPT in text
+    elif phase in {"goal-boundary", "goal-audit-boundary"}:
+        tag = "<goal-check>" if phase == "goal-boundary" else "<goal-post-restore-audit>"
+        assert tag in text and "[GOAL_COMPLETE]" in text
 
 
 @pytest.mark.parametrize("exit_mode", ["cli", "abnormal"])
