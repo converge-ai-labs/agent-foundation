@@ -322,8 +322,10 @@ it("bounds uploads, retries failed audio, and preserves the ordered preview unti
   fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
   await screen.findByRole("button", { name: "Stop recording" });
   expect(screen.queryByRole("log")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("Listening…");
   speak("one", "two", "three");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("status").textContent).toBe("Transcribing…");
   const preview = screen.getByRole("log", { name: "Live transcript" });
   await act(async () => second.resolve({ data: { text: "Second." } }));
   await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
@@ -351,6 +353,7 @@ it("bounds uploads, retries failed audio, and preserves the ordered preview unti
   await userEvent.setup().keyboard("{Enter}");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(5));
   expect(stop).toHaveBeenCalledOnce();
+  expect(screen.getByRole("status").textContent).toBe("Transcribing…");
   await act(async () => tail.resolve({ data: { text: "Tail." } }));
   expect(preview.textContent).toBe("First. Second.");
   await act(async () => third.resolve({ data: { text: "Third." } }));

@@ -1429,6 +1429,7 @@ summary:is(:hover, :focus-visible) > .logCaret {
   --harness-control-height: 32px;
   display: grid;
   --composer-text-inset: 8px;
+  --composer-text-block-inset: 4px;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "editor editor editor"
@@ -1575,7 +1576,6 @@ a.workerIdentity:focus-visible {
 .composerEditor {
   /* Match CodeMirror's padded line at every configured composer font size. */
   --composer-line-height: 1.5;
-  --composer-text-block-inset: 4px;
   --composer-content-height: max(
     32px,
     calc(
@@ -2750,7 +2750,8 @@ div:has(+ .execution) > .assistantMessage {
 }
 
 .composerInput[data-dictating] {
-  --dictation-preview-max-height: min(144px, 28dvh);
+  --dictation-text-inline-inset: var(--composer-text-inset);
+  --dictation-text-block-inset: var(--composer-text-block-inset);
   grid-template-areas: "actions";
   grid-template-columns: minmax(0, 1fr);
 }

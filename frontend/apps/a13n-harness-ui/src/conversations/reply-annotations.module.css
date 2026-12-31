@@ -67,6 +67,8 @@
   width: min(248px, calc(100vw - 24px));
 }
 .form {
+  --reply-text-inline-inset: 6px;
+  --reply-text-block-inset: 2px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
@@ -77,7 +79,7 @@
   display: block;
   min-width: 0;
   margin: 0;
-  padding: 2px 6px;
+  padding: var(--reply-text-block-inset) var(--reply-text-inline-inset);
   resize: none;
   background: transparent;
   color: var(--a13n-text);
@@ -268,10 +270,14 @@
   grid-column: 1/-1;
 }
 
-.form {
-  --dictation-wave-height: 24px;
+.form[data-dictating] {
   --dictation-preview-max-height: 72px;
   --dictation-preview-font-size: var(--a13n-text-sm);
+  --dictation-text-inline-inset: var(--reply-text-inline-inset);
+  --dictation-text-block-inset: var(--reply-text-block-inset);
+  --dictation-action-inset: 6px;
+  --dictation-primary-size: 24px;
+  --dictation-equalizer-gap: 2px;
 }
 .form button[data-size^="icon"] {
   width: 24px;
