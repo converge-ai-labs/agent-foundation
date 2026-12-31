@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
+import { expectWarning } from "../../tests/expected-warnings";
 import {
   act,
   cleanup,
+  createEvent,
   fireEvent,
   render,
   screen,
@@ -17,6 +19,25 @@ import {
 import { renderDiagram } from "a13n-ui/mermaid-render";
 import { OpenHostFile } from "./tool-call";
 import { OpenHostChanges } from "../native/workspace-links";
+
+function leavesNavigationToBrowser(link: HTMLElement, init: MouseEventInit) {
+  const click = createEvent.click(link, init);
+  let handledByApp: boolean | undefined;
+  function observeAfterReact(event: MouseEvent) {
+    if (event !== click) return;
+    handledByApp = event.defaultPrevented;
+    event.preventDefault();
+  }
+  // Let the React handler run before canceling the part jsdom cannot perform.
+  window.addEventListener("click", observeAfterReact);
+  try {
+    fireEvent(link, click);
+    return !(handledByApp ?? click.defaultPrevented);
+  } finally {
+    window.removeEventListener("click", observeAfterReact);
+  }
+}
+
 const parses = vi.hoisted(() => vi.fn());
 vi.mock("react-markdown", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-markdown")>();
@@ -178,6 +199,9 @@ it("recovers from incomplete streamed math and keeps malformed formulas readable
 });
 
 it("does not allow math to create links, remote images or trusted HTML", () => {
+  expectWarning(
+    /^LaTeX-incompatible input.*HTML extension is disabled on strict mode \[htmlExtension\]$/,
+  );
   const view = render(
     <MessageText
       text={String.raw`$\href{https://example.com}{link}$
@@ -226,9 +250,9 @@ it("opens same-workbench Changes and selected diffs only on unmodified clicks", 
   );
   const changes = screen.getByRole("link", { name: "Changes" });
   for (const modifier of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
-    expect(fireEvent.click(changes, { [modifier]: true })).toBe(true);
+    expect(leavesNavigationToBrowser(changes, { [modifier]: true })).toBe(true);
   }
-  expect(fireEvent.click(changes, { button: 1 })).toBe(true);
+  expect(leavesNavigationToBrowser(changes, { button: 1 })).toBe(true);
   expect(open).not.toHaveBeenCalled();
   expect(fireEvent.click(changes)).toBe(false);
   expect(open).toHaveBeenLastCalledWith({ path: "/tmp/repo" });
@@ -264,7 +288,7 @@ it("navigates owner Markdown links in the Router and keeps external links separa
   );
   const route = screen.getByLabelText("Active route");
   const thread = screen.getByRole("link", { name: "Thread" });
-  expect(fireEvent.click(thread, { ctrlKey: true })).toBe(true);
+  expect(leavesNavigationToBrowser(thread, { ctrlKey: true })).toBe(true);
   expect(route.textContent).toBe("/threads/thread-a");
   fireEvent.click(thread);
   expect(route.textContent).toBe("/threads/thread-b");
@@ -507,9 +531,9 @@ it("opens relative Markdown and inline media through Host Files, except on modif
     "/?native=files&native_path=%2Fproject%2Fdevelopment.md#code-quality",
   );
   for (const modifier of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) {
-    expect(fireEvent.click(setup, { [modifier]: true })).toBe(true);
+    expect(leavesNavigationToBrowser(setup, { [modifier]: true })).toBe(true);
   }
-  expect(fireEvent.click(setup, { button: 1 })).toBe(true);
+  expect(leavesNavigationToBrowser(setup, { button: 1 })).toBe(true);
   expect(open).not.toHaveBeenCalled();
   expect(fireEvent.click(setup)).toBe(false);
   expect(open).toHaveBeenLastCalledWith(

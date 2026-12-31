@@ -82,12 +82,12 @@ it("keeps comment dictation and its retry attached to the quote when working els
   await user.type(other, "a");
   await user.click(screen.getByRole("button", { name: "Stop recording" }));
   await user.type(other, "b");
-  await act(() => fail(new Error("Unavailable")));
+  await act(async () => fail(new Error("Unavailable")));
   expect(screen.getByRole("alert").textContent).toBe("Transcription failed.");
   await user.click(screen.getByRole("button", { name: "Retry" }));
   await user.type(other, "c");
   field.setSelectionRange(0, 0);
-  await act(() => succeed({ data: { text: "good" } }));
+  await act(async () => succeed({ data: { text: "good" } }));
   await waitFor(() =>
     expect(
       screen.getByRole("textbox", { name: "Annotation comment" }),

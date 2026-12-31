@@ -30,6 +30,7 @@ import {
 import { yaml } from "@codemirror/lang-yaml";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+import styles from "./editor-view.module.css";
 
 const sourceHighlighting = syntaxHighlighting(
   HighlightStyle.define([
@@ -77,7 +78,6 @@ function sourceTheme(fill: boolean, filename: boolean): Extension {
   if (existing) return existing;
   const theme = EditorView.theme({
     "&": {
-      fontSize: "var(--harness-code-size, 12px)",
       ...(fill
         ? { height: filename ? "auto" : "100%" }
         : {
@@ -162,9 +162,6 @@ function sourceTheme(fill: boolean, filename: boolean): Extension {
       maxHeight: filename ? "72dvh" : fill ? "none" : "min(400px, 50dvh)",
       overflow: "auto",
       overscrollBehavior: "contain",
-    },
-    "@media (max-width: 640px) and (pointer: coarse)": {
-      "&": { fontSize: "max(16px, var(--harness-code-size, 12px))" },
     },
   });
   sourceThemes.set(key, theme);
@@ -439,6 +436,7 @@ export function SourceEditor({
         )}
       <div
         ref={host}
+        className={styles.host}
         data-native-find=""
         onKeyDownCapture={(event) => {
           if (!isFindShortcut(event.nativeEvent) || !editor.current) return;

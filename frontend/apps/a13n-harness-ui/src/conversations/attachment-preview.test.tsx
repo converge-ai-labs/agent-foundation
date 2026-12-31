@@ -344,6 +344,12 @@ it("previews local staged text files directly without network requests", async (
 });
 
 it("previews audio attachments with native controls and revokes the object URL on close", async () => {
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, "pause")
+    .mockImplementation(() => {});
+  const load = vi
+    .spyOn(HTMLMediaElement.prototype, "load")
+    .mockImplementation(() => {});
   const urls = stubUrls();
   const fetch = vi
     .fn()
@@ -378,6 +384,9 @@ it("previews audio attachments with native controls and revokes the object URL o
   );
 
   view.unmount();
+  expect(pause).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledOnce();
+  expect(audio.hasAttribute("src")).toBe(false);
   expect(urls.revokeObjectURL).toHaveBeenCalledWith("blob:attachment-1");
 });
 

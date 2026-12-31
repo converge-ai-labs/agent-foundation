@@ -144,14 +144,17 @@ export function Agents() {
   );
 }
 
-/** One revision request per row on the page, batched and shared by cache key. */
+/** Fetch only existing revisions and associate each result with its agent. */
 function useRevisions(items: readonly Agent[]) {
   const client = useClient(),
     { workspace } = useWorkspace();
-  return useQueries({
-    queries: items.map((agent) => ({
-      queryKey: ["agent-revision", workspace.id, agent.default_revision_id],
-      enabled: !!agent.default_revision_id,
+  const revisedAgents = items.flatMap(
+    ({ id, default_revision_id: revisionId }) =>
+      revisionId ? [{ id, revisionId }] : [],
+  );
+  const revisions = useQueries({
+    queries: revisedAgents.map(({ id, revisionId }) => ({
+      queryKey: ["agent-revision", workspace.id, id, revisionId],
       staleTime: Infinity,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         client
@@ -159,8 +162,8 @@ function useRevisions(items: readonly Agent[]) {
           .GET("/api/v1/agents/{agent_id}/revisions/{revision_id}", {
             params: {
               path: {
-                agent_id: agent.id,
-                revision_id: agent.default_revision_id!,
+                agent_id: id,
+                revision_id: revisionId,
               },
             },
             signal,
@@ -168,6 +171,7 @@ function useRevisions(items: readonly Agent[]) {
           .then(data),
     })),
   });
+  return new Map(revisedAgents.map(({ id }, index) => [id, revisions[index]]));
 }
 
 function AgentRows({ items }: { items: readonly Agent[] }) {
@@ -191,7 +195,7 @@ function AgentRows({ items }: { items: readonly Agent[] }) {
         onRowActivate={(agent) => navigate(agent.id)}
         rowMenuLabel={t("Agent actions")}
         rowMenu={(agent) => {
-          const revision = revisions[items.indexOf(agent)]?.data;
+          const revision = revisions.get(agent.id)?.data;
           return (
             <>
               {can("run") &&
@@ -267,7 +271,7 @@ function AgentRows({ items }: { items: readonly Agent[] }) {
           {
             label: t("Model"),
             render: (agent) => {
-              const revision = revisions[items.indexOf(agent)];
+              const revision = revisions.get(agent.id);
               if (!agent.default_revision_id)
                 return <span className={styles.modelName}>—</span>;
               if (revision?.isPending || models.isPending)
