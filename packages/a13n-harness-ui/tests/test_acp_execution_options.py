@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -1272,20 +1273,37 @@ async def test_acp_recovers_when_open_leaves_less_than_the_catalog_grace(tmp_pat
 async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatch, blocked_rpc):
     from a13n_harness_ui import acp_sessions
 
+    deadline: asyncio.Timeout | None = None
+    blocked_calls = 0
+
+    def track_timeout(delay: float | None) -> asyncio.Timeout:
+        nonlocal deadline
+        deadline = asyncio.timeout(delay)
+        return deadline
+
     def open_peer():
         handle = _two_model_peer().handle
 
         def block_rpc(frame):
+            nonlocal blocked_calls
             assert frame["method"] != "session/prompt"
-            return [] if frame["method"] == blocked_rpc else handle(frame)
+            if frame["method"] != blocked_rpc:
+                return handle(frame)
+            blocked_calls += 1
+            # Expire the real setup deadline only after the peer receives the unanswered RPC.
+            assert deadline is not None
+            when = deadline.when()
+            now = asyncio.get_running_loop().time()
+            assert when is not None and math.isfinite(when) and when > now, "Expected an active ACP setup deadline"
+            deadline.reschedule(now)
+            return []
 
         return FramePeer(block_rpc)
 
-    monkeypatch.setattr(acp_sessions, "_CATALOG_ATTEMPT_SECONDS", 0.2)
-    monkeypatch.setattr(acp_sessions, "MODEL_OPTION_GRACE_SECONDS", 0.01)
+    monkeypatch.setattr(acp_sessions, "asyncio", Mock(wraps=asyncio, timeout=track_timeout))
     async with (
         _scripted_acp_webui(tmp_path, monkeypatch, peer=open_peer, defaults={"model": "b"}) as (app, client),
-        asyncio.timeout(5),
+        asyncio.timeout(10),
     ):
         thread = await app.create_thread()
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Do not dispatch")
@@ -1296,6 +1314,7 @@ async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatc
         assert put.json()["error"]["code"] == "acp_session_setup_timeout"
         preview = await client.get("/api/acp-agents/acp-fixture/options")
         assert preview.json()["error"]["code"] == "acp_session_setup_timeout"
+        assert blocked_calls == 3
 
 
 @pytest.mark.parametrize("previous_turn", [False, True])
