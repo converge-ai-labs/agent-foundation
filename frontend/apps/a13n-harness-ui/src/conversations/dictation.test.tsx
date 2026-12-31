@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,11 +11,12 @@ import {
 import { Dictation } from "./dictation";
 import { TransportContext } from "../transport/context";
 import type { Transport } from "../transport/client";
-import { recordAudio } from "./dictation-audio";
+import { recordAudio, recordChunkedAudio } from "./dictation-audio";
 import { i18n } from "../i18n";
 vi.mock("./dictation-audio", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dictation-audio")>()),
   recordAudio: vi.fn(),
+  recordChunkedAudio: vi.fn(),
 }));
 afterEach(() => {
   cleanup();
@@ -77,7 +79,11 @@ it("retries with the original audio and reading context and inserts the response
   expect(finish).toHaveBeenCalledTimes(1);
 });
 
-function setup(post: ReturnType<typeof vi.fn>, insert = vi.fn()) {
+function setup(
+  post: ReturnType<typeof vi.fn>,
+  insert = vi.fn(),
+  streaming = false,
+) {
   vi.mocked(recordAudio).mockResolvedValue(
     vi.fn(async () => new Blob(["sample"])),
   );
@@ -87,7 +93,7 @@ function setup(post: ReturnType<typeof vi.fn>, insert = vi.fn()) {
       value={{ client: { POST: post } } as unknown as Transport}
     >
       <Dictation
-        target={{ words: 4 }}
+        target={{ words: 4, streaming }}
         onActive={onActive}
         captureDraft={() => ({
           draft: { before: "Please ", selected: "old", after: "." },
@@ -235,4 +241,157 @@ it("cleans up if the mic opens after visibility changes but before its event", a
   } finally {
     visibility.mockRestore();
   }
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+type Reply = { data: { text: string } };
+
+function chunked(post: ReturnType<typeof vi.fn>, tail?: string) {
+  let emit!: (wav: Blob) => void;
+  const stop = vi.fn(async () => {
+    if (tail) emit(new Blob([tail]));
+    return undefined;
+  });
+  vi.mocked(recordChunkedAudio).mockImplementation(
+    async (_signal, _level, _error, flush) => {
+      emit = flush;
+      return stop;
+    },
+  );
+  return {
+    ...setup(post, vi.fn(), true),
+    stop,
+    speak: (...pieces: string[]) =>
+      act(() => pieces.forEach((piece) => emit(new Blob([piece])))),
+  };
+}
+
+it("uses the existing one-shot endpoint for a short Codex recording", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValue({ data: { text: "A short transcript." } });
+  const { insert } = setup(post, vi.fn(), true);
+  vi.mocked(recordChunkedAudio).mockResolvedValueOnce(
+    async () => new Blob(["short"]),
+  );
+  await record();
+  await waitFor(() =>
+    expect(insert).toHaveBeenCalledExactlyOnceWith("A short transcript.", true),
+  );
+  expect(
+    post.mock.calls.map(([route, { body }]) => [route, atob(body.audio)]),
+  ).toEqual([["/api/dictation", "short"]]);
+  expect(recordAudio).not.toHaveBeenCalled();
+});
+
+it("bounds uploads, retries failed audio, and preserves the ordered preview until Use raw", async () => {
+  const first = deferred<Reply>();
+  const second = deferred<Reply>();
+  const third = deferred<Reply>();
+  const retry = deferred<Reply>();
+  const tail = deferred<Reply>();
+  const polish = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise)
+    .mockReturnValueOnce(retry.promise)
+    .mockReturnValueOnce(tail.promise)
+    .mockReturnValueOnce(polish.promise);
+  const { insert, speak, stop } = chunked(post, "tail");
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  expect(screen.queryByRole("log")).toBeNull();
+  speak("one", "two", "three");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  const preview = screen.getByRole("log", { name: "Live transcript" });
+  await act(async () => second.resolve({ data: { text: "Second." } }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+  expect(preview.textContent).toBe("");
+  await act(async () => first.reject(new Error("Network unavailable")));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Some audio could not be transcribed.",
+  );
+  expect(screen.getByRole("button", { name: "Stop recording" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(4));
+  expect(post.mock.calls[3][1].body.audio).toEqual(
+    post.mock.calls[0][1].body.audio,
+  );
+  expect(insert).not.toHaveBeenCalled();
+  await act(async () => retry.resolve({ data: { text: "First." } }));
+  expect(preview.textContent).toBe("First. Second.");
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Enter" })).toBe(
+    false,
+  );
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(5));
+  expect(stop).toHaveBeenCalledOnce();
+  await act(async () => tail.resolve({ data: { text: "Tail." } }));
+  expect(preview.textContent).toBe("First. Second.");
+  await act(async () => third.resolve({ data: { text: "Third." } }));
+  await screen.findByText("Polishing…");
+  const expected = "First. Second. Third. Tail.";
+  expect(preview.textContent).toBe(expected);
+  expect(post.mock.calls[5][0]).toBe("/api/dictation/finalize");
+  expect(post.mock.calls[5][1].body).toMatchObject({
+    transcript: expected,
+    draft: { selected: "old" },
+  });
+  const signal = post.mock.calls[5][1].signal as AbortSignal;
+  fireEvent.click(screen.getByRole("button", { name: "Use raw" }));
+  expect(signal.aborted).toBe(true);
+  expect(insert).toHaveBeenCalledExactlyOnceWith(expected, true);
+  await act(async () => polish.resolve({ data: { text: "Late cleanup" } }));
+  expect(insert).toHaveBeenCalledTimes(1);
+});
+
+it("inserts the raw transcript with a notice when finalization fails", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "Raw segment." } })
+    .mockRejectedValueOnce(new Error("Unavailable"));
+  const { insert, speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  const stop = await screen.findByRole("button", { name: "Stop recording" });
+  speak("first");
+  await screen.findByText("Raw segment.");
+  fireEvent.click(stop);
+  expect(
+    await screen.findByText(
+      "Cleanup unavailable; using the original transcript.",
+    ),
+  ).toBeTruthy();
+  expect(insert).toHaveBeenCalledExactlyOnceWith("Raw segment.", true);
+});
+
+it("cancels live preview with Escape and ignores an outstanding chunk", async () => {
+  const late = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "A preview" } })
+    .mockReturnValueOnce(late.promise);
+  const { insert, speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak("first", "second");
+  await screen.findByText("A preview");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(
+    false,
+  );
+  expect(screen.queryByRole("log")).toBeNull();
+  expect(post.mock.calls[1][1].signal.aborted).toBe(true);
+  await act(async () => late.resolve({ data: { text: "Late audio" } }));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(insert).not.toHaveBeenCalled();
 });

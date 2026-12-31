@@ -2750,6 +2750,7 @@ div:has(+ .execution) > .assistantMessage {
 }
 
 .composerInput[data-dictating] {
+  --dictation-preview-max-height: min(144px, 28dvh);
   grid-template-areas: "actions";
   grid-template-columns: minmax(0, 1fr);
 }

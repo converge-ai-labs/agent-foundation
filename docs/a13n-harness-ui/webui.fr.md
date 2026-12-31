@@ -137,6 +137,8 @@ Ouvrez **Activity** dans l’en-tête de la conversation. Des icônes de worktre
 2. Cliquez sur le microphone dans la zone de saisie ou dans un commentaire **Add to chat**, parlez, puis sélectionnez **Stop**.
 3. La transcription finale est insérée au curseur sans être envoyée. La capture du microphone exige `localhost` ou HTTPS.
 
+Avec un **abonnement Codex**, le texte des enregistrements longs s’affiche pendant que vous parlez. Si un segment audio échoue, sélectionnez **Réessayer**. Après l’arrêt, sélectionnez **Utiliser le texte brut** pour insérer la transcription sans attendre la correction. Lorsque les commandes de dictée ont le focus, **Entrée** arrête l’enregistrement et **Échap** annule la dictée.
+
 ## Consulter la boîte de réception
 
 La boîte **Inbox** rassemble les livrables demandés, les jalons importants et les alertes de décision de vos conversations. Si un élément est marqué **Needs you**, ouvrez sa conversation d’origine pour répondre à la question structurée ou écrire une réponse.

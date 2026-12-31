@@ -139,6 +139,8 @@ Open **Activity** in the chat header (which displays compact worktree and link i
 2. Click the microphone in the composer or an **Add to chat** comment, speak, and click **Stop**.
 3. The final transcript is inserted at your cursor without auto-sending (microphone capture requires `localhost` or HTTPS).
 
+With **Codex subscription**, longer recordings show text as you speak. If an audio segment fails, choose **Retry**. After stopping, choose **Use raw** to insert the transcript without waiting for polishing. While the dictation controls have focus, **Enter** stops recording and **Esc** cancels.
+
 ## Read your Inbox
 
 **Inbox** brings together requested deliverables, major milestones, and decision alerts across chats. For a **Needs you** item, open the originating chat and answer the structured question or reply there.

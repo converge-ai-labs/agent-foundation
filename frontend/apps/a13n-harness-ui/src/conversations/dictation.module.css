@@ -1,3 +1,10 @@
+.panel {
+  width: 100%;
+  min-width: 0;
+}
+.panel:focus {
+  outline: none;
+}
 .bar {
   display: flex;
   align-items: center;
@@ -5,9 +12,6 @@
   width: 100%;
   min-width: 0;
   color: var(--a13n-text);
-}
-.bar:focus {
-  outline: none;
 }
 .wave {
   position: relative;
@@ -67,4 +71,90 @@
   min-width: 0;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-sm);
+}
+
+.preview {
+  margin-block-end: 4px;
+  padding: 6px 8px 8px;
+  border-block-end: 1px solid var(--a13n-border-soft);
+  animation: reveal 160ms ease-out;
+}
+.transcript {
+  max-block-size: var(--dictation-preview-max-height, 112px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--a13n-text);
+  font-size: var(--dictation-preview-font-size, var(--composer-font-size));
+  line-height: 1.5;
+}
+.transcript:empty {
+  display: none;
+}
+.previewStatus,
+.chunkError {
+  display: block;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
+.chunkError {
+  color: var(--destructive);
+}
+.transcript:not(:empty) ~ .chunkError {
+  margin-block-start: 4px;
+}
+.activity {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--a13n-secondary);
+  animation: activity 1.3s ease-in-out infinite alternate;
+}
+.previewStatus .activity {
+  margin-inline-start: 0;
+}
+.polishing {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-secondary);
+  overflow-wrap: anywhere;
+}
+.polishing .spin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+.bar button {
+  flex-shrink: 0;
+}
+@keyframes reveal {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes activity {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .preview,
+  .activity,
+  .spin {
+    animation: none;
+  }
+}
+@media (pointer: coarse) {
+  .bar button {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
 }

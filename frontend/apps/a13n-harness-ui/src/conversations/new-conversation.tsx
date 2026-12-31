@@ -978,6 +978,7 @@ function NewConversation({
                 selectors.data?.dictation
                   ? {
                       words: selectors.data.dictation.context_words ?? 2000,
+                      streaming: selectors.data.dictation.backend === "codex",
                       projectId: projectScope
                         ? (effective?.project_id ?? undefined)
                         : undefined,

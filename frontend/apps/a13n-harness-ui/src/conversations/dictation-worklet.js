@@ -1,4 +1,4 @@
-// Capture mono PCM in batches; flush the final partial batch before Stop resolves.
+// Capture mono PCM in 1024-sample frames (64 ms at 16 kHz). Stop flushes the partial frame.
 class DictationPCM extends AudioWorkletProcessor {
   buffer = new Int16Array(1024);
   length = 0;

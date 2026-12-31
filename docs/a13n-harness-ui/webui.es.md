@@ -137,6 +137,8 @@ Abre **Activity** en la cabecera del chat para ver **Worktrees** y **Links** jun
 2. Pulsa el micrófono del cuadro de redacción o de un comentario **Add to chat**, habla y pulsa **Stop**.
 3. La transcripción final se inserta en la posición del cursor y queda como borrador. La captura del micrófono requiere `localhost` o HTTPS.
 
+Con una **suscripción de Codex**, el texto de las grabaciones largas aparece mientras hablas. Si falla un segmento de audio, selecciona **Reintentar**. Tras detener la grabación, selecciona **Usar original** para insertar la transcripción sin esperar a que se revise. Cuando el foco esté en los controles de dictado, **Enter** detiene la grabación y **Esc** la cancela.
+
 ## Consultar la bandeja de entrada
 
 **Inbox** reúne entregas solicitadas, hitos importantes y avisos de decisiones de distintos chats. Para un elemento en **Needs you**, abre el chat de origen y responde a la pregunta estructurada o escribe tu respuesta allí.

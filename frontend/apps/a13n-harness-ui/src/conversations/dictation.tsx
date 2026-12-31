@@ -11,7 +11,12 @@ import {
   type DictationTarget,
 } from "./dictation-context";
 import type { ReplyQuote } from "./reply-quote";
-import { recordAudio, encodeAudio } from "./dictation-audio";
+import {
+  recordAudio,
+  recordChunkedAudio,
+  encodeAudio,
+} from "./dictation-audio";
+import { dictationChunks, type ChunkPreview } from "./dictation-chunks";
 import styles from "./dictation.module.css";
 
 // Six CSS pixels per 64 ms of captured audio.
@@ -40,11 +45,22 @@ export function Dictation({
   const { t } = useTranslation();
   const { client } = useTransport();
   const [phase, setPhase] = useState<
-    "idle" | "requesting" | "recording" | "transcribing" | "failed"
+    | "idle"
+    | "requesting"
+    | "recording"
+    | "transcribing"
+    | "polishing"
+    | "failed"
   >("idle");
   const [levels, setLevels] = useState<{ id: number; value: number }[]>([]);
   const bar = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLDivElement>(null);
+  const previewScroll = useRef<HTMLDivElement>(null);
+  const [preview, setPreview] = useState<ChunkPreview>();
+  useLayoutEffect(() => {
+    const reader = previewScroll.current;
+    if (reader) reader.scrollTop = reader.scrollHeight;
+  }, [preview?.text]);
   useLayoutEffect(() => {
     if (phase === "requesting") bar.current?.focus({ preventScroll: true });
   }, [phase]);
@@ -74,6 +90,9 @@ export function Dictation({
     insert: DraftCapture["insert"];
   }>(undefined);
   const sending = useRef(false);
+  const captureStopped = useRef(false);
+  const retryChunks = useRef<() => void>(undefined);
+  const useRaw = useRef<() => void>(undefined);
   useEffect(
     () => () => {
       if (controller.current) {
@@ -86,7 +105,8 @@ export function Dictation({
   useEffect(
     () =>
       pageLifecycle.subscribe(() => {
-        if (!pageVisible() && controller.current && !pending.current) reset();
+        if (!pageVisible() && controller.current && !captureStopped.current)
+          reset();
       }),
     [onActive],
   );
@@ -103,11 +123,7 @@ export function Dictation({
       );
       if (ctl.signal.aborted) return;
       if (!response.text.trim()) throw new Error(t("No speech detected."));
-      const restoreFocus = !!bar.current?.contains(document.activeElement);
-      reset();
-      insert(response.text, restoreFocus);
-      if (response.warning)
-        setNotice(t("Cleanup unavailable; using the original transcript."));
+      deliver(insert, response.text, response.warning);
     } catch (e) {
       if (!ctl.signal.aborted) {
         setError(e instanceof Error ? e.message : t("Voice input failed."));
@@ -117,12 +133,27 @@ export function Dictation({
       if (controller.current === ctl) sending.current = false;
     }
   }
+  function deliver(
+    insert: DraftCapture["insert"],
+    text: string,
+    warning?: "cleanup_failed" | null,
+  ) {
+    const restoreFocus = !!bar.current?.contains(document.activeElement);
+    reset();
+    insert(text, restoreFocus);
+    if (warning)
+      setNotice(t("Cleanup unavailable; using the original transcript."));
+  }
   function reset() {
     cancelAnimationFrame(drawing.current);
     controller.current?.abort();
     controller.current = null;
     pending.current = undefined;
     sending.current = false;
+    captureStopped.current = false;
+    retryChunks.current = undefined;
+    useRaw.current = undefined;
+    setPreview(undefined);
     setError("");
     setNotice("");
     finish.current = undefined;
@@ -133,6 +164,7 @@ export function Dictation({
     if (controller.current || !pageVisible()) return;
     const capture = captureDraft();
     if (!capture) return;
+    const { draft, insert } = capture;
     const ctl = new AbortController();
     controller.current = ctl;
     const fail = (e: unknown) => {
@@ -156,21 +188,79 @@ export function Dictation({
       const context = dictationSnapshot(
         target,
         quote,
-        capture.draft,
+        draft,
         target.words ? readFocusNames?.() : undefined,
       );
+      const reference = {
+        title: target.title ?? "",
+        thread_id: target.threadId,
+        project_id: target.words ? target.projectId : undefined,
+        ...context,
+      };
       let sequence = 0;
       let smoothedLevel = 0;
-      const stop = await recordAudio(
-        ctl.signal,
-        (value) => {
-          firstSampleAt.current ??= performance.now();
-          smoothedLevel += (value - smoothedLevel) * 0.6;
-          const sample = { id: sequence++, value: smoothedLevel };
-          setLevels((history) => [...history.slice(-511), sample]);
-        },
-        fail,
-      );
+      const level = (value: number) => {
+        firstSampleAt.current ??= performance.now();
+        smoothedLevel += (value - smoothedLevel) * 0.6;
+        const sample = { id: sequence++, value: smoothedLevel };
+        setLevels((history) => [...history.slice(-511), sample]);
+      };
+      let finalizing = false;
+      async function finalize({ text, busy, failed }: ChunkPreview) {
+        if (
+          ctl.signal.aborted ||
+          !captureStopped.current ||
+          busy ||
+          failed ||
+          finalizing
+        )
+          return;
+        finalizing = true;
+        if (!text) {
+          fail(new Error("No speech detected."));
+          return;
+        }
+        useRaw.current = () => deliver(insert, text);
+        setPhase("polishing");
+        try {
+          const response = await result(
+            client.POST("/api/dictation/finalize", {
+              body: { ...reference, transcript: text },
+              signal: ctl.signal,
+            }),
+          );
+          if (ctl.signal.aborted) return;
+          if (response.warning || !response.text.trim())
+            deliver(insert, text, "cleanup_failed");
+          else deliver(insert, response.text);
+        } catch {
+          if (!ctl.signal.aborted) deliver(insert, text, "cleanup_failed");
+        }
+      }
+      const chunks = target.streaming
+        ? dictationChunks(
+            ctl.signal,
+            async (wav) => {
+              const audio = await encodeAudio(wav);
+              ctl.signal.throwIfAborted();
+              const response = await result(
+                client.POST("/api/dictation/chunk", {
+                  body: { audio },
+                  signal: ctl.signal,
+                }),
+              );
+              return response.text;
+            },
+            (next) => {
+              setPreview(next);
+              void finalize(next);
+            },
+          )
+        : undefined;
+      if (chunks) retryChunks.current = chunks.retry;
+      const stop = chunks
+        ? await recordChunkedAudio(ctl.signal, level, fail, chunks.add)
+        : await recordAudio(ctl.signal, level, fail);
       if (ctl.signal.aborted) return;
       if (!pageVisible()) {
         reset();
@@ -181,18 +271,17 @@ export function Dictation({
         finish.current = undefined;
         setPhase("transcribing");
         try {
-          const audio = await encodeAudio(await stop());
+          const wav = await stop();
           ctl.signal.throwIfAborted();
-          pending.current = {
-            body: {
-              audio,
-              title: target.title ?? "",
-              thread_id: target.threadId,
-              project_id: target.words ? target.projectId : undefined,
-              ...context,
-            },
-            insert: capture.insert,
-          };
+          if (!wav) {
+            captureStopped.current = true;
+            if (chunks) await finalize(chunks.snapshot());
+            return;
+          }
+          const audio = await encodeAudio(wav);
+          ctl.signal.throwIfAborted();
+          captureStopped.current = true;
+          pending.current = { body: { audio, ...reference }, insert };
           await transcribe();
         } catch (e) {
           fail(e);
@@ -230,68 +319,150 @@ export function Dictation({
         )}
       </>
     );
+  const stopRecording = () => {
+    // Keep a focus target after Stop disappears.
+    bar.current?.focus({ preventScroll: true });
+    void finish.current?.();
+  };
   return (
-    <div ref={bar} tabIndex={-1} className={styles.bar} data-dictation-active>
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        aria-label={t("Cancel voice input")}
-        onClick={reset}
-      >
-        <X />
-      </Button>
-      {phase === "failed" ? (
-        <span role="alert" className={styles.failed} title={error}>
-          {t("Transcription failed.")}
-        </span>
-      ) : (
-        <div className={styles.wave} aria-hidden="true">
-          <div ref={rail} className={styles.samples}>
-            {levels.map(({ id, value }) => (
-              <i key={id} style={{ left: id * 6, height: 3 + 15 * value }} />
-            ))}
+    <div
+      ref={bar}
+      tabIndex={-1}
+      className={styles.panel}
+      data-dictation-active
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          reset();
+        } else if (e.key === "Enter" && phase === "recording") {
+          e.preventDefault();
+          e.stopPropagation();
+          stopRecording();
+        }
+      }}
+    >
+      {preview && (preview.text || preview.busy || preview.failed) && (
+        <div className={styles.preview}>
+          <div
+            ref={previewScroll}
+            className={styles.transcript}
+            role="log"
+            aria-label={t("Live transcript")}
+            tabIndex={preview.text ? 0 : undefined}
+            dir="auto"
+          >
+            {preview.text}
+            {preview.busy && preview.text && (
+              <span
+                className={styles.activity}
+                role="status"
+                aria-label={t("Transcribing…")}
+              />
+            )}
           </div>
+          {preview.busy && !preview.text && (
+            <span className={styles.previewStatus} role="status">
+              <span className={styles.activity} aria-hidden="true" />
+              {t("Transcribing…")}
+            </span>
+          )}
+          {preview.failed && (
+            <span className={styles.chunkError} role="alert">
+              {t("Some audio could not be transcribed.")}
+            </span>
+          )}
         </div>
       )}
-      <span role="status" className="sr-only">
-        {phase === "failed"
-          ? ""
-          : phase === "recording"
-            ? t("Recording")
-            : phase === "requesting"
-              ? t("Opening microphone…")
-              : t("Transcribing…")}
-      </span>
-      {phase === "failed" ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => {
-            bar.current?.focus({ preventScroll: true });
-            void transcribe();
-          }}
-        >
-          {t("Retry")}
-        </Button>
-      ) : phase === "recording" ? (
+      <div className={styles.bar}>
         <Button
           type="button"
           size="icon-sm"
           variant="ghost"
-          aria-label={t("Stop recording")}
-          onClick={() => {
-            // Stop disappears while waiting. Keep a focus target until the user moves on.
-            bar.current?.focus({ preventScroll: true });
-            void finish.current?.();
-          }}
+          aria-label={t("Cancel voice input")}
+          onClick={reset}
         >
-          <Stop weight="fill" />
+          <X />
         </Button>
-      ) : (
-        <CircleNotch aria-hidden className={styles.spin} />
-      )}
+        {phase === "polishing" ? (
+          <span role="status" className={styles.polishing}>
+            <CircleNotch aria-hidden className={styles.spin} />
+            {t("Polishing…")}
+          </span>
+        ) : phase === "failed" ? (
+          <span role="alert" className={styles.failed} title={error}>
+            {t("Transcription failed.")}
+          </span>
+        ) : (
+          <div className={styles.wave} aria-hidden="true">
+            <div ref={rail} className={styles.samples}>
+              {levels.map(({ id, value }) => (
+                <i key={id} style={{ left: id * 6, height: 3 + 15 * value }} />
+              ))}
+            </div>
+          </div>
+        )}
+        {phase !== "failed" && phase !== "polishing" && (
+          <span role="status" className="sr-only">
+            {phase === "recording"
+              ? t("Recording")
+              : phase === "requesting"
+                ? t("Opening microphone…")
+                : preview?.failed
+                  ? ""
+                  : t("Transcribing…")}
+          </span>
+        )}
+        {preview?.failed && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              bar.current?.focus({ preventScroll: true });
+              retryChunks.current?.();
+            }}
+          >
+            {t("Retry")}
+          </Button>
+        )}
+        {phase === "polishing" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => useRaw.current?.()}
+          >
+            {t("Use raw")}
+          </Button>
+        ) : phase === "failed" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              bar.current?.focus({ preventScroll: true });
+              void transcribe();
+            }}
+          >
+            {t("Retry")}
+          </Button>
+        ) : phase === "recording" ? (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label={t("Stop recording")}
+            onClick={stopRecording}
+          >
+            <Stop weight="fill" />
+          </Button>
+        ) : (
+          (!preview?.failed || preview.busy) && (
+            <CircleNotch aria-hidden className={styles.spin} />
+          )
+        )}
+      </div>
     </div>
   );
 }

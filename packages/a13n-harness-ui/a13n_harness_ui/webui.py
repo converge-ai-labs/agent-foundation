@@ -111,7 +111,13 @@ from a13n_harness_ui.device_browser import (
 )
 from a13n_harness_ui.device_transport import DeviceWebSocket
 from a13n_harness_ui.devices import DeviceInfo, DeviceSummary
-from a13n_harness_ui.dictation import DictationInput, DictationResult
+from a13n_harness_ui.dictation import (
+    DictationChunkInput,
+    DictationChunkResult,
+    DictationFinalizeInput,
+    DictationInput,
+    DictationResult,
+)
 from a13n_harness_ui.display_reader import DisplayAccess, DisplayValue, DisplayWindow
 from a13n_harness_ui.envd_runtime import EnvdStatus
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
@@ -2108,6 +2114,16 @@ def create_webui(
     @server.post("/api/dictation", response_model=DictationResult, openapi_extra=_body(DictationInput))
     async def dictate(request: Request) -> DictationResult:
         return await app().transcribe(await _document(request, DictationInput, max_bytes=16 * _MAX_BODY))
+
+    @server.post("/api/dictation/chunk", response_model=DictationChunkResult, openapi_extra=_body(DictationChunkInput))
+    async def dictate_chunk(request: Request) -> DictationChunkResult:
+        document = await _document(request, DictationChunkInput)
+        return await while_connected(request, lambda: app().transcribe_dictation_chunk(document))
+
+    @server.post("/api/dictation/finalize", response_model=DictationResult, openapi_extra=_body(DictationFinalizeInput))
+    async def finalize_dictation(request: Request) -> DictationResult:
+        document = await _document(request, DictationFinalizeInput, max_bytes=8 * _MAX_BODY)
+        return await while_connected(request, lambda: app().finalize_dictation(document))
 
     @server.post("/api/threads/{thread_id}/title-suggestion", response_model=str)
     async def suggest_chat_title(thread_id: str, model_id: str | None = None) -> str:

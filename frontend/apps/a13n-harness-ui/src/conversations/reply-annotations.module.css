@@ -270,6 +270,8 @@
 
 .form {
   --dictation-wave-height: 24px;
+  --dictation-preview-max-height: 72px;
+  --dictation-preview-font-size: var(--a13n-text-sm);
 }
 .form button[data-size^="icon"] {
   width: 24px;

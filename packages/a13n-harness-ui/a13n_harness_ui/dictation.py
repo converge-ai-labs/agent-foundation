@@ -62,8 +62,7 @@ class DictationDraft(BaseModel):
     after: str = Field(default="", max_length=100_000)
 
 
-class DictationInput(BaseModel):
-    audio: str = Field(min_length=1, max_length=15_000_000)
+class DictationContext(BaseModel):
     thread_id: str | None = Field(default=None, max_length=128)
     project_id: str | None = Field(default=None, max_length=128)
     focus_names: list[str] = Field(default_factory=list, max_length=8)
@@ -87,12 +86,28 @@ class DictationInput(BaseModel):
         return names
 
 
+class DictationInput(DictationContext):
+    audio: str = Field(min_length=1, max_length=15_000_000)
+
+
+class DictationChunkInput(BaseModel):
+    audio: str = Field(min_length=1, max_length=1_000_000)
+
+
+class DictationFinalizeInput(DictationContext):
+    transcript: str = Field(max_length=500_000)
+
+
+class DictationChunkResult(BaseModel):
+    text: str
+
+
 class DictationResult(BaseModel):
     text: str
     warning: Literal["cleanup_failed"] | None = None
 
 
-def decode_audio(request: DictationInput) -> bytes:
+def decode_audio(request: DictationInput | DictationChunkInput) -> bytes:
     try:
         audio = base64.b64decode(request.audio, validate=True)
     except (ValueError, binascii.Error):
@@ -102,7 +117,7 @@ def decode_audio(request: DictationInput) -> bytes:
     return audio
 
 
-def reference_context(request: DictationInput) -> dict[str, Any]:
+def reference_context(request: DictationContext) -> dict[str, Any]:
     reference = {"chat_title": request.title, "nearby_messages": request.context, "draft": request.draft.model_dump()}
     if request.focus_names:
         reference["focus_names"] = request.focus_names
@@ -134,7 +149,7 @@ async def transcribe_audio(
 
 
 async def clean_transcript(
-    request: DictationInput, transcript: str, model: Model, *, workspace: str = ""
+    request: DictationContext, transcript: str, model: Model, *, workspace: str = ""
 ) -> DictationResult:
     """One no-tools utility call; usable speech survives cleanup failure, not cancellation."""
     from pydantic_ai.models.openai import OpenAIResponsesModelSettings
@@ -161,6 +176,41 @@ async def clean_transcript(
     return DictationResult(text=transcript, warning="cleanup_failed")
 
 
+def _codex_credentials(accounts: SubscriptionAccounts, account: SubscriptionAccount) -> BoundCodexCredentialSource:
+    store = accounts.store(account)
+    assert isinstance(store, CodexAccountStore)
+    return BoundCodexCredentialSource(store, account_id=account.upstream_account_id)
+
+
+async def recognize_subscription(
+    audio: bytes,
+    group: SubscriptionGroupResource,
+    accounts: SubscriptionAccounts,
+    usage: SubscriptionUsage,
+    model_name: str,
+    *,
+    configuration: RunConfiguration,
+) -> str:
+    from a13n_harness.models.codex_dictation import CodexDictationError, transcribe
+
+    order = account_order(group)
+    attempted: set[str] = set()
+    while True:
+        account = await choose_account(group, accounts, usage, model_name, order, attempted=attempted)
+        attempted.add(account.id)
+        try:
+            return await transcribe(
+                audio,
+                _codex_credentials(accounts, account),
+                configuration=configuration,
+                response_headers=lambda headers, selected=account: usage.observe_headers(selected, headers),
+            )
+        except CodexDictationError as exc:
+            if exc.status_code not in {401, 429}:
+                raise HarnessUiError(str(exc), code="dictation_provider_error") from None
+            await usage.reject(account, model_name)
+
+
 async def transcribe_subscription(
     request: DictationInput,
     group: SubscriptionGroupResource,
@@ -171,34 +221,10 @@ async def transcribe_subscription(
     configuration: RunConfiguration,
     reference: DictationReference | None = None,
 ) -> DictationResult:
-    from a13n_harness.models.codex_dictation import CodexDictationError, transcribe
-
-    from a13n_harness_ui.model_accounts.codex_transport import SubscriptionCodexModel
-
-    def credentials(account: SubscriptionAccount) -> BoundCodexCredentialSource:
-        store = accounts.store(account)
-        assert isinstance(store, CodexAccountStore)
-        return BoundCodexCredentialSource(store, account_id=account.upstream_account_id)
-
     audio = decode_audio(request)
 
     async def recognize() -> str:
-        order = account_order(group)
-        attempted: set[str] = set()
-        while True:
-            account = await choose_account(group, accounts, usage, model_name, order, attempted=attempted)
-            attempted.add(account.id)
-            try:
-                return await transcribe(
-                    audio,
-                    credentials(account),
-                    configuration=configuration,
-                    response_headers=lambda headers, selected=account: usage.observe_headers(selected, headers),
-                )
-            except CodexDictationError as exc:
-                if exc.status_code not in {401, 429}:
-                    raise HarnessUiError(str(exc), code="dictation_provider_error") from None
-                await usage.reject(account, model_name)
+        return await recognize_subscription(audio, group, accounts, usage, model_name, configuration=configuration)
 
     workspace = ""
     if reference:
@@ -223,6 +249,24 @@ async def transcribe_subscription(
             raise failure
     else:
         transcript = await recognize()
+    return await polish_subscription(
+        request, transcript, group, accounts, usage, model_name, configuration=configuration, workspace=workspace
+    )
+
+
+async def polish_subscription(
+    request: DictationContext,
+    transcript: str,
+    group: SubscriptionGroupResource,
+    accounts: SubscriptionAccounts,
+    usage: SubscriptionUsage,
+    model_name: str,
+    *,
+    configuration: RunConfiguration,
+    workspace: str = "",
+) -> DictationResult:
+    from a13n_harness_ui.model_accounts.codex_transport import SubscriptionCodexModel
+
     if not transcript:
         return DictationResult(text="")
     try:
@@ -239,7 +283,7 @@ async def transcribe_subscription(
                 clients.push_async_callback(close_client)
                 return SubscriptionCodexModel(
                     model_name,
-                    credential_source=credentials(account),
+                    credential_source=_codex_credentials(accounts, account),
                     http_client=client,
                     response_headers=lambda headers: usage.observe_headers(account, headers),
                 )

@@ -137,6 +137,8 @@ Wenn ein Project angebunden und die Computerfreigabe aktiviert ist:
 2. Klicke auf das Mikrofon im Eingabefeld oder in einem **Add to chat**-Kommentar, sprich und klicke auf **Stop**.
 3. Das endgültige Transkript wird an der Cursorposition eingefügt, ohne es automatisch zu senden. Die Mikrofonaufnahme setzt `localhost` oder HTTPS voraus.
 
+Mit einem **Codex-Abonnement** erscheint bei längeren Aufnahmen bereits während des Sprechens Text. Wählen Sie **Erneut versuchen**, wenn ein Audioabschnitt fehlschlägt. Nach dem Stoppen fügt **Original verwenden** das Transkript sofort ein, ohne die Überarbeitung abzuwarten. Solange die Diktiersteuerung den Fokus hat, beendet **Enter** die Aufnahme und **Esc** bricht das Diktat ab.
+
 ## Inbox lesen
 
 Die **Inbox** bündelt angeforderte Ergebnisse, wichtige Meilensteine und Entscheidungshinweise aus verschiedenen Chats. Öffne bei **Needs you** den ursprünglichen Chat, um dort auf die strukturierte Frage oder Nachricht zu antworten.

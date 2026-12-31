@@ -4937,6 +4937,62 @@
         }
       }
     },
+    "/api/dictation/chunk": {
+      "post": {
+        "summary": "Dictate Chunk",
+        "operationId": "dictate_chunk_api_dictation_chunk_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictationChunkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictationChunkResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dictation/finalize": {
+      "post": {
+        "summary": "Finalize Dictation",
+        "operationId": "finalize_dictation_api_dictation_finalize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictationFinalizeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DictationResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/title-suggestion": {
       "post": {
         "summary": "Suggest Chat Title",
@@ -21874,6 +21930,19 @@
           "transport"
         ],
         "title": "DeviceSummary"
+      },
+      "DictationChunkResult": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "DictationChunkResult"
       },
       "DictationConfiguration": {
         "properties": {
@@ -43054,12 +43123,6 @@
       },
       "DictationInput": {
         "properties": {
-          "audio": {
-            "type": "string",
-            "maxLength": 15000000,
-            "minLength": 1,
-            "title": "Audio"
-          },
           "thread_id": {
             "anyOf": [
               {
@@ -43106,6 +43169,12 @@
           },
           "draft": {
             "$ref": "#/components/schemas/DictationDraft"
+          },
+          "audio": {
+            "type": "string",
+            "maxLength": 15000000,
+            "minLength": 1,
+            "title": "Audio"
           }
         },
         "type": "object",
@@ -43113,6 +43182,82 @@
           "audio"
         ],
         "title": "DictationInput"
+      },
+      "DictationChunkInput": {
+        "properties": {
+          "audio": {
+            "type": "string",
+            "maxLength": 1000000,
+            "minLength": 1,
+            "title": "Audio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "audio"
+        ],
+        "title": "DictationChunkInput"
+      },
+      "DictationFinalizeInput": {
+        "properties": {
+          "thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thread Id"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "focus_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Focus Names"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Title",
+            "default": ""
+          },
+          "context": {
+            "type": "string",
+            "maxLength": 500000,
+            "title": "Context",
+            "default": ""
+          },
+          "draft": {
+            "$ref": "#/components/schemas/DictationDraft"
+          },
+          "transcript": {
+            "type": "string",
+            "maxLength": 500000,
+            "title": "Transcript"
+          }
+        },
+        "type": "object",
+        "required": [
+          "transcript"
+        ],
+        "title": "DictationFinalizeInput"
       },
       "ModelOptionsRequest": {
         "properties": {
