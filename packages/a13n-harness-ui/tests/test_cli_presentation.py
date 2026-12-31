@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 
@@ -30,36 +31,39 @@ def _png() -> bytes:
 
 
 def test_huge_delta_and_cache_budgets_are_visible_and_bounded() -> None:
-    transcript = Transcript(max_bytes=8192, max_blocks=8, block_bytes=4096, max_rows=40)
-    transcript.append("a" * 100_000, markdown=True)
-    assert "Display truncated" in next(iter(transcript.blocks.values())).source
-    for index in range(30):
-        transcript.append(f"block {index}\n" + "words " * 100)
-        transcript.render(15)
-    assert transcript.source_bytes <= 8192
-    assert len(transcript.blocks) <= 8
-    # Render rows are paged, not cut off: retained source remains scrollable.
-    assert len(transcript.rows) > 41
-    assert all(not block.rows.pages for block in transcript.blocks.values())
-    assert transcript.evicted
+    with closing(Transcript(max_bytes=8192, max_blocks=8, block_bytes=4096, max_rows=40)) as transcript:
+        transcript.append("a" * 100_000, markdown=True)
+        assert "Display truncated" in next(iter(transcript.blocks.values())).source
+        for index in range(30):
+            transcript.append(f"block {index}\n" + "words " * 100)
+            transcript.render(15)
+        assert transcript.source_bytes <= 8192
+        assert len(transcript.blocks) <= 8
+        # Render rows are paged, not cut off: retained source remains scrollable.
+        assert len(transcript.rows) > 41
+        assert all(not block.rows.pages for block in transcript.blocks.values())
+        assert transcript.evicted
 
 
 def test_interleaved_runs_keep_distinct_markdown_blocks_and_scroll_anchor() -> None:
     renderer = StreamRenderer(Status(mode="detailed"))
-    for run, text in (("root", "root-1"), ("child", "child-1"), ("root", "root-2")):
-        renderer.ingest("TEXT_MESSAGE_CONTENT", {"messageId": "same", "delta": text}, run_id=run, child=run == "child")
-    sources = [block.source for block in renderer.transcript.blocks.values()]
-    assert sources == ["root-1root-2", "**Subagent · child**\n\nchild-1"]
-    control = TranscriptControl(renderer.transcript)
-    control.create_content(80, 4)
-    control.scroll(-3)
-    anchor = control.position
-    renderer.append("new output")
-    control.create_content(40, 4)
-    assert not control.follow and control.position == anchor
-    control.latest()
-    control.create_content(40, 4)
-    assert control.cursor_row == len(renderer.transcript.rows) - 1
+    with closing(renderer.transcript) as transcript:
+        for run, text in (("root", "root-1"), ("child", "child-1"), ("root", "root-2")):
+            renderer.ingest(
+                "TEXT_MESSAGE_CONTENT", {"messageId": "same", "delta": text}, run_id=run, child=run == "child"
+            )
+        sources = [block.source for block in transcript.blocks.values()]
+        assert sources == ["root-1root-2", "**Subagent · child**\n\nchild-1"]
+        control = TranscriptControl(transcript)
+        control.create_content(80, 4)
+        control.scroll(-3)
+        anchor = control.position
+        renderer.append("new output")
+        control.create_content(40, 4)
+        assert not control.follow and control.position == anchor
+        control.latest()
+        control.create_content(40, 4)
+        assert control.cursor_row == len(transcript.rows) - 1
 
 
 def test_image_validation_does_not_infer_media_type_from_filename(tmp_path: Path) -> None:
@@ -278,9 +282,10 @@ async def test_failed_send_recovery_fences_next_drafts_pending_clipboard(monkeyp
 
 
 @pytest.mark.anyio
-async def test_first_page_key_scrolls_visible_viewport_and_freezes_new_output() -> None:
+async def test_first_page_key_scrolls_visible_viewport_and_freezes_new_output(request: pytest.FixtureRequest) -> None:
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         shell = CliShell(CliRequest())
+        request.addfinalizer(shell.renderer.transcript.close)
         for index in range(80):
             shell.emit(f"line {index}")
         task = await start_terminal(shell.app)

@@ -1563,7 +1563,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
         "Bearer test-sensitive-value\n" + "x" * (80000 if failure == "large_output_handoff" else 40000) + "\nfinished"
     )
 
-    async def assert_disclosed(result):
+    async def assert_disclosed(runtime: ToolExecutionRuntime, result):
         from types import SimpleNamespace
 
         from a13n_harness.capabilities.tool_execution import _result
@@ -1588,8 +1588,9 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
             return {"alias": "local", "path": path.as_posix()}
 
         deps = SimpleNamespace(
+            tool_execution=runtime,
             _spill_tool_result=spill,
-            _tool_executions=SimpleNamespace(delivered_result=lambda call, record, value: value),
+            _tool_executions=SimpleNamespace(delivered_result=lambda _runtime, _call, _record, value: value),
         )
         delivered = await _result(SimpleNamespace(deps=deps, tool_call_id="retrieve"), retained)
         materialized = delivered.return_value
@@ -1732,7 +1733,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                     await first.call_resource(
                         "thread-a", record.execution_id, {"operation": "input", "data": "finish\n"}
                     )
-                    await assert_disclosed(await first.wait("thread-a", record.execution_id, timeout_seconds=5))
+                    await assert_disclosed(first, await first.wait("thread-a", record.execution_id, timeout_seconds=5))
                     assert (workspace / "admissions").read_text() == "1"
                     assert [item.execution_id for item in completions] == [record.execution_id]
                     await controller.close()
@@ -1819,7 +1820,7 @@ async def test_owned_shell_handoff_recovers_same_process_without_start_replay(
                 assert retained.result == result.result
                 assert retained.artifacts == result.artifacts == ()
             elif disclosure:
-                await assert_disclosed(result)
+                await assert_disclosed(successor, result)
             else:
                 assert result.result["stdout"]["text"] == "ready\nfinished\n"
         assert (workspace / "admissions").read_text() == "1"

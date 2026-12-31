@@ -131,6 +131,7 @@ def test_catalog_uses_actual_native_constructor_names_not_validation_aliases() -
 def test_native_tool_specs_materialize_typed_composable_tools(explicit: bool) -> None:
     from a13n_harness.capabilities import NativeWebSearchOptions
     from a13n_harness_ui.configuration.models import AgentResource
+    from pydantic_ai import PydanticAIDeprecationWarning
     from pydantic_ai.capabilities import NativeTool
     from pydantic_ai.native_tools import ImageGenerationTool, WebSearchTool
 
@@ -147,9 +148,10 @@ def test_native_tool_specs_materialize_typed_composable_tools(explicit: bool) ->
             + [{"capability": "web", "configuration": {"search": {"mode": "off"}}}],
         }
     )
-    selected = HarnessUiExtensionCatalog().capabilities(
-        tuple((item.capability, item.configuration) for item in agent.capabilities)
-    )
+    with pytest.warns(PydanticAIDeprecationWarning, match=r"^`ImageGenerationTool` field `quality` is deprecated"):
+        selected = HarnessUiExtensionCatalog().capabilities(
+            tuple((item.capability, item.configuration) for item in agent.capabilities)
+        )
     images, web = (item.capability for item in selected)
     assert isinstance(images, NativeTool) and isinstance(images.tool, ImageGenerationTool)
     assert images.tool.quality == "low"
