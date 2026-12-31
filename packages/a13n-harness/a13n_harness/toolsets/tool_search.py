@@ -156,13 +156,15 @@ class _GroupedToolset(WrapperToolset[AgentContext]):
     async def get_instructions(
         self, ctx: RunContext[AgentContext]
     ) -> str | InstructionPart | Sequence[str | InstructionPart] | None:
-        if None not in self.groups:
-            owners: list[AbstractToolset[AgentContext]] = []
-            self.wrapped.apply(owners.append)
-            if _tool_names(ctx, tuple(owners), direct_only=True):
-                return await super().get_instructions(ctx)
+        return await super().get_instructions(ctx) if self._has_direct_tools(ctx) else None
+
+    def _has_direct_tools(self, ctx: RunContext[AgentContext]) -> bool:
         # Proxy source guidance is returned with discovery, not eagerly for every tool.
-        return None
+        if None in self.groups:
+            return False
+        owners: list[AbstractToolset[AgentContext]] = []
+        self.wrapped.apply(owners.append)
+        return bool(_tool_names(ctx, tuple(owners), direct_only=True))
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentContext], tool: ToolsetTool[AgentContext]
@@ -283,10 +285,18 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
         self, ctx: RunContext[AgentContext]
     ) -> str | InstructionPart | Sequence[str | InstructionPart] | None:
         wrapped = await super().get_instructions(ctx)
+        guidance = self._control_instructions(ctx)
+        if guidance is None:
+            return wrapped
+        if isinstance(wrapped, str | InstructionPart):
+            return [wrapped, guidance]
+        return [*(wrapped or ()), guidance]
+
+    def _control_instructions(self, ctx: RunContext[AgentContext]) -> InstructionPart | None:
         if not ctx.deps.toolset_instructions or ctx.tool_manager is None or not ctx.tool_manager.tools:
-            return wrapped
+            return None
         if not proxy_directory(ctx.tool_manager.tools, groups=self.groups):
-            return wrapped
+            return None
         controls = (
             self.config.search_name,
             self.config.describe_name,
@@ -298,25 +308,17 @@ class ToolSearchSurfaceToolset(WrapperToolset[AgentContext]):
             (tool := ctx.tool_manager.tools.get(name)) is None or proxy_control_groups(tool.tool_def) != self.groups
             for name in controls
         ):
-            return wrapped
-        parts: list[str | InstructionPart] = []
-        if isinstance(wrapped, str | InstructionPart):
-            parts.append(wrapped)
-        elif wrapped is not None:
-            parts.extend(wrapped)
-        parts.append(
-            InstructionPart(
-                content=tool_instruction("tool_search", reference_root=_reference_root(ctx)).format(
-                    search_name=self.config.search_name,
-                    describe_name=self.config.describe_name,
-                    call_name=self.config.call_name,
-                    list_name=self.config.list_name,
-                    groups_name=self.config.groups_name,
-                ),
-                dynamic=False,
-            )
+            return None
+        return InstructionPart(
+            content=tool_instruction("tool_search", reference_root=_reference_root(ctx)).format(
+                search_name=self.config.search_name,
+                describe_name=self.config.describe_name,
+                call_name=self.config.call_name,
+                list_name=self.config.list_name,
+                groups_name=self.config.groups_name,
+            ),
+            dynamic=False,
         )
-        return parts
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentContext], tool: ToolsetTool[AgentContext]
