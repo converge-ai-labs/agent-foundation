@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import ssl
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -20,24 +21,52 @@ from a13n_harness.configuration import RunConfiguration
 from a13n_harness.http import MODEL_OWNS_RETRY, outbound_tls_verify
 from a13n_harness.providers.http_transport import GuardedHTTPTransport
 
+_CA_HASH_ENTRY = re.compile(r"[0-9a-f]{8}\.[0-9]+", re.IGNORECASE)
+type _CAIdentity = tuple[int, int, int, int, int]
+type _CADirectoryRevision = tuple[_CAIdentity, tuple[tuple[str, _CAIdentity], ...]]
 
-@lru_cache(maxsize=8)
-def _cached_cafile_ssl_context(cafile: str, mtime_ns: int, capath: str | None) -> ssl.SSLContext:
-    del mtime_ns
+
+def _ca_identity(info: os.stat_result) -> _CAIdentity:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _ca_directory_revision(capath: str) -> _CADirectoryRevision:
+    # OpenSSL retains roots after looking them up in a hash directory. Reuse
+    # the context only while those entries and their symlink targets are stable.
+    directory_identity = _ca_identity(os.stat(capath))
+    entries = []
+    with os.scandir(capath) as directory:
+        for entry in directory:
+            if _CA_HASH_ENTRY.fullmatch(entry.name):
+                try:
+                    entries.append((entry.name, _ca_identity(entry.stat())))
+                except FileNotFoundError:
+                    continue
+    return directory_identity, tuple(sorted(entries))
+
+
+def _new_cafile_ssl_context(cafile: str, capath: str | None) -> ssl.SSLContext:
     context = ssl.create_default_context(cafile=cafile, capath=capath)
     context.set_alpn_protocols(["http/1.1"])
     return context
 
 
+@lru_cache(maxsize=8)
+def _cached_cafile_ssl_context(
+    cafile: str, revision: _CAIdentity, capath: str | None, directory: _CADirectoryRevision | None
+) -> ssl.SSLContext:
+    del revision, directory
+    return _new_cafile_ssl_context(cafile, capath)
+
+
 def cafile_ssl_context(cafile: str, *, capath: str | None = None) -> ssl.SSLContext:
-    """Share read-only HTTP/1.1 trust for an explicit CA file until its mtime changes."""
+    """Share read-only HTTP/1.1 trust while the CA bundle and optional hash directory are unchanged."""
     try:
-        mtime_ns = os.stat(cafile).st_mtime_ns
+        revision = _ca_identity(os.stat(cafile))
+        directory = _ca_directory_revision(capath) if capath else None
     except OSError:
-        context = ssl.create_default_context(cafile=cafile, capath=capath)
-        context.set_alpn_protocols(["http/1.1"])
-        return context
-    return _cached_cafile_ssl_context(cafile, mtime_ns, capath)
+        return _new_cafile_ssl_context(cafile, capath)
+    return _cached_cafile_ssl_context(cafile, revision, capath, directory)
 
 
 def _resolved_tls_verify() -> ssl.SSLContext | bool:

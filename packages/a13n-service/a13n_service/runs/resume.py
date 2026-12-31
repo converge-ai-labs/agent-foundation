@@ -22,6 +22,7 @@ from a13n_service.runs.attachments import asset_fields
 from a13n_service.runs.runs import run_view
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import Pending, Resume, Returned, RunView, canonical_json, require_output_size
+from a13n_service.runs.search import warm_for_text
 from a13n_service.runs.tables import RunRow
 from a13n_service.runs.threads import get_run, get_thread, require_open
 from a13n_service.tenancy.access import workspace_scope
@@ -88,6 +89,8 @@ async def resume(
 ) -> tuple[RunView, bool]:
     """Returns the successor and whether this call created it (201) rather than replayed it (200)."""
     digest = request_digest(run_id, request)
+    if request.input is not None:
+        await warm_for_text(request.input.text(), runtime.settings.run_search)
     try:
         async with transaction(runtime.storage) as session:
             scope = await workspace_scope(session, actor, workspace_id, "run")

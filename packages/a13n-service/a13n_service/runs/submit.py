@@ -63,6 +63,7 @@ from a13n_service.runs.schemas import (
     Submitted,
     ThreadView,
 )
+from a13n_service.runs.search import retry_after_search_warmup, warm_for_text
 from a13n_service.runs.sessions import find_session, new_session, require_conversation
 from a13n_service.runs.tables import InboxEntryRow, RunRow, SessionRow, ThreadRow
 from a13n_service.runs.threads import get_run, get_thread, new_thread, refresh_version, require_open
@@ -263,16 +264,17 @@ async def _replay(
 
 
 async def _submit(
-    runtime: Runtime, actor: Principal, workspace_id: str, requested: Requested, create: Create
+    runtime: Runtime, actor: Principal, workspace_id: str, requested: Requested, create: Create, *, text: str
 ) -> tuple[Submitted, bool]:
     """Returns the receipt and whether this call created it (201) rather than replayed it (200)."""
-    try:
+
+    async def submit_once() -> tuple[Submitted, bool]:
         async with transaction(runtime.storage) as session:
             scope, request, found = await _lookup(session, actor, workspace_id, requested)
             if found is not None:
                 return await _replay(session, found, request), False
             thread, source = await create(session, scope, request)
-            await accept(session, runtime, thread, explicit=source)
+            await accept(session, runtime, thread, explicit=source, retry_cold_search=True)
             assert source.entry is not None
             record(
                 session,
@@ -284,6 +286,10 @@ async def _submit(
                 details={"session_id": thread.session_id, "entry_id": source.entry.id},
             )
             return await receipt(session, thread, source.entry), True
+
+    await warm_for_text(text, runtime.settings.run_search)
+    try:
+        return await retry_after_search_warmup(submit_once)
     except (IntegrityError, ServiceError):
         # A concurrent request with the same key may have committed first. This one then lost the unique request
         # index, or waited for a lock the winner held and was refused by the state the winner left, such as a full
@@ -365,7 +371,12 @@ async def submit_message(
         )
 
     return await _submit(
-        runtime, actor, workspace_id, lambda _: Request.of(request_key, "message", thread_id, message), create
+        runtime,
+        actor,
+        workspace_id,
+        lambda _: Request.of(request_key, "message", thread_id, message),
+        create,
+        text=message.input.text(),
     )
 
 
@@ -413,11 +424,23 @@ async def submit_app_message(
     runtime: Runtime, principal_id: str, workspace_id: str, thread_id: str, message: Message, *, request_key: str
 ) -> tuple[Submitted, bool]:
     """Submit as the App-configured principal using its current workspace-confined authority."""
-    async with transaction(runtime.storage) as session:
-        admission = await prepare_app_submission(session, runtime, workspace_id, principal_id)
-        return await submit_message_in_transaction(
-            session, runtime, admission, workspace_id, thread_id, message, request_key=request_key
-        )
+
+    async def submit_once() -> tuple[Submitted, bool]:
+        async with transaction(runtime.storage) as session:
+            admission = await prepare_app_submission(session, runtime, workspace_id, principal_id)
+            return await submit_message_in_transaction(
+                session,
+                runtime,
+                admission,
+                workspace_id,
+                thread_id,
+                message,
+                request_key=request_key,
+                retry_cold_search=True,
+            )
+
+    await warm_for_text(message.input.text(), runtime.settings.run_search)
+    return await retry_after_search_warmup(submit_once)
 
 
 def submission_actor(session: AsyncSession, runtime: Runtime, admission: Submission, workspace_id: str) -> Principal:
@@ -443,6 +466,7 @@ async def submit_message_in_transaction(
     message: Message,
     *,
     request_key: str,
+    retry_cold_search: bool = False,
 ) -> tuple[Submitted, bool]:
     """Submit in a caller-owned transaction; abort and retry the whole transaction on contention.
 
@@ -469,7 +493,7 @@ async def submit_message_in_transaction(
         authority=execution_authority(actor, scope),
         trigger_app_id=app_id,
     )
-    await accept(session, runtime, thread, explicit=source)
+    await accept(session, runtime, thread, explicit=source, retry_cold_search=retry_cold_search)
     assert source.entry is not None
     return await receipt(session, thread, source.entry), True
 
@@ -546,6 +570,7 @@ async def create_thread_in_transaction(
     body: NewThread,
     *,
     request_key: str,
+    retry_cold_search: bool = False,
 ) -> Submitted:
     """Commit the new Thread only with its first accepted Run."""
     _message_key(request_key)
@@ -573,7 +598,7 @@ async def create_thread_in_transaction(
         require_first_run=True,
         provenance=admission._provenance,
     )
-    run = await accept(session, runtime, thread, explicit=source)
+    run = await accept(session, runtime, thread, explicit=source, retry_cold_search=retry_cold_search)
     if run is None:
         raise ServiceError("internal", "Initial Run was not accepted", {"reason": "initial_run_not_accepted"})
     assert source.entry is not None
@@ -600,7 +625,12 @@ async def create_thread(
         )
 
     return await _submit(
-        runtime, actor, workspace_id, lambda scope: Request.of(request_key, "thread", scope.workspace_id, body), create
+        runtime,
+        actor,
+        workspace_id,
+        lambda scope: Request.of(request_key, "thread", scope.workspace_id, body),
+        create,
+        text=body.input.text(),
     )
 
 
@@ -677,4 +707,11 @@ async def fork(
             session, runtime, actor, scope, thread, body, request, authority=execution_authority(actor, scope)
         )
 
-    return await _submit(runtime, actor, workspace_id, lambda _: Request.of(request_key, "fork", run_id, body), create)
+    return await _submit(
+        runtime,
+        actor,
+        workspace_id,
+        lambda _: Request.of(request_key, "fork", run_id, body),
+        create,
+        text=body.input.text(),
+    )

@@ -106,8 +106,10 @@ async def test_saved_children_with_retired_composition_fields_remain_inspectable
 
 
 async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(tmp_path: Path, monkeypatch) -> None:
+    from weakref import ref
+
     from a13n_harness import HarnessState
-    from a13n_harness_ui.composition import AgentCompositionResolver
+    from a13n_harness_ui.composition import AgentCompositionResolver, ResolvedRunComposition
     from a13n_harness_ui.configuration import load_harness_ui_configuration
     from a13n_harness_ui.storage.contracts import StoredChildCheckpoint
 
@@ -189,9 +191,21 @@ async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(t
             return await first_for_children(ids)
 
         monkeypatch.setattr(store.child_executions, "first_for_children", batch)
+        read_model = type(store.objects).read_model
+        composition_refs = []
+
+        async def watch_compositions(objects, reference, model_type, *args, **kwargs):
+            value = await read_model(objects, reference, model_type, *args, **kwargs)
+            if model_type is ResolvedRunComposition:
+                assert all(previous() is None for previous in composition_refs)
+                composition_refs.append(ref(value))
+            return value
+
+        monkeypatch.setattr(type(store.objects), "read_model", watch_compositions)
         history = await operator.query_child_executions(parent_thread_id="thread_parent", limit=100)
         assert "execution-resumed" not in {item.execution_id for item in history.executions}
         assert len(batches) == 1 and len(batches[0]) == 100
+        assert len(composition_refs) == 100
         assert await operator.query_child_executions(parent_thread_id="thread_parent", limit=100) == history
         assert batches[-1] == ()
 

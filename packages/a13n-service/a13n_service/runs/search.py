@@ -6,7 +6,7 @@ import asyncio
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from threading import Lock
 from typing import TYPE_CHECKING, Literal
 
@@ -36,6 +36,11 @@ EVICTED = meter.create_counter(
 
 _TOKENIZER: Tokenizer | None = None
 _TOKENIZER_LOCK = Lock()
+_HAN = re.compile(r"[\u4e00-\u9fd5]")
+# In the pinned Jieba dictionary these are the only entries in its ASCII word alphabet
+# after case-folding. Outside its Han/ASCII blocks, Jieba emits one character at a time.
+_ASCII_TECH_TERMS = re.compile(r"(c\+\+|c#)")
+_NON_HAN_TERMS = re.compile(r"[a-z0-9]+|[^\x00-\x7f]")
 _IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_+")
 
@@ -54,11 +59,47 @@ def initialize() -> Tokenizer:
     return _TOKENIZER
 
 
+def needs_warmup(text: str, limits: RunSearch) -> bool:
+    if _TOKENIZER is not None or text.isascii():
+        return False
+    terms, compact = _user_excerpts(text, text.encode(), limits)
+    return any(_HAN.search(unicodedata.normalize("NFKC", part)) for part in (*terms, *compact))
+
+
+async def warm_for_text(text: str, limits: RunSearch) -> None:
+    if needs_warmup(text, limits):
+        await asyncio.to_thread(initialize)
+
+
+class SearchWarmupRequired(Exception):
+    """The selected queued input needs the dictionary before admission can retry."""
+
+
+async def retry_after_search_warmup[T](operation: Callable[[], Awaitable[T]]) -> T:
+    """Run a transaction owner again after the cold attempt has released its locks."""
+    try:
+        return await operation()
+    except SearchWarmupRequired:
+        await asyncio.to_thread(initialize)
+    return await operation()
+
+
+def _non_han_words(text: str) -> Iterable[str]:
+    for index, part in enumerate(_ASCII_TECH_TERMS.split(text)):
+        if index % 2:
+            yield part
+        else:
+            yield from _NON_HAN_TERMS.findall(part)
+
+
 def words(value: str, *, document: bool) -> tuple[str, ...]:
     value = unicodedata.normalize("NFKC", value)
     normalized = value.casefold()
-    tokenizer = initialize()
-    cut = tokenizer.cut_for_search(normalized, HMM=False) if document else tokenizer.cut(normalized, HMM=False)
+    if _HAN.search(normalized) is None:
+        cut = _non_han_words(normalized)
+    else:
+        tokenizer = _TOKENIZER if _TOKENIZER is not None else initialize()
+        cut = tokenizer.cut_for_search(normalized, HMM=False) if document else tokenizer.cut(normalized, HMM=False)
     terms = {term for term in cut if any(char.isalnum() for char in term)}
     # Keep the complete identifier on both sides. Components are additional document terms, not extra ANDs.
     for match in _IDENTIFIER.finditer(value):
@@ -68,16 +109,28 @@ def words(value: str, *, document: bool) -> tuple[str, ...]:
     return tuple(sorted(term for term in terms if "\x00" not in term and len(term.encode()) < 2048))
 
 
-def excerpt(value: str, head: int, tail: int) -> tuple[str, ...]:
-    """Keep UTF-8 boundaries; tokenize the separated ends independently."""
-    data = value.encode()
+def _excerpt(value: str, data: bytes, head: int, tail: int) -> tuple[str, ...]:
     if len(data) <= head + tail:
         return (value,)
-    return (data[:head].decode(errors="ignore"), data[-tail:].decode(errors="ignore"))
+    return data[:head].decode(errors="ignore"), data[-tail:].decode(errors="ignore")
+
+
+def excerpt(value: str, head: int, tail: int) -> tuple[str, ...]:
+    """Keep UTF-8 boundaries; tokenize the separated ends independently."""
+    return _excerpt(value, value.encode(), head, tail)
+
+
+def _user_excerpts(text: str, data: bytes, limits: RunSearch) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    head, tail = limits.user_head_bytes, limits.user_tail_bytes
+    return _excerpt(text, data, head, tail), _excerpt(text, data, head // 4, tail // 4)
+
+
+def _excerpt_words(parts: Iterable[str]) -> tuple[str, ...]:
+    return tuple(sorted({term for part in parts for term in words(part, document=True)}))
 
 
 def excerpt_words(value: str, head: int, tail: int) -> tuple[str, ...]:
-    return tuple(sorted({term for part in excerpt(value, head, tail) for term in words(part, document=True)}))
+    return _excerpt_words(excerpt(value, head, tail))
 
 
 def vector(terms: Iterable[str]) -> ColumnElement[str]:
@@ -151,14 +204,16 @@ class Index:
         if key in self.messages or not text:
             return
         limits = self.limits
-        if len(text.encode()) > limits.user_head_bytes + limits.user_tail_bytes:
+        data = text.encode()
+        if len(data) > limits.user_head_bytes + limits.user_tail_bytes:
             TRUNCATED.add(1, {"role": "user"})
+        terms, compact = _user_excerpts(text, data, limits)
         self._replace(
             Message(
                 key=key,
                 role="user",
-                terms=excerpt_words(text, limits.user_head_bytes, limits.user_tail_bytes),
-                compact=excerpt_words(text, limits.user_head_bytes // 4, limits.user_tail_bytes // 4),
+                terms=_excerpt_words(terms),
+                compact=_excerpt_words(compact),
             ),
             key,
         )

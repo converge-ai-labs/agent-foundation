@@ -942,7 +942,7 @@ def _limit_malloc_arenas() -> None:
         import ctypes
 
         ctypes.CDLL(None).mallopt(-8, 2)  # glibc M_ARENA_MAX
-    except (AttributeError, OSError, ValueError):
+    except (AttributeError, ImportError, OSError, ValueError):
         pass
 
 

@@ -463,18 +463,29 @@ async def test_platform_catalog_is_cached_across_steps_and_handoff_but_not_runs(
 async def test_native_platform_read_and_write_review_survive_resume(
     skill_service, scripted_model, runs_kit, listen, monkeypatch
 ):
+    import ssl
+
     import httpx2
     from a13n_service.runs import platform_tools as platform_tools_module
 
     service = skill_service
     await runs_kit.pause_sweeps(service)
     seen_timeouts: list[tuple[object, object]] = []
+    seen_tls = []
+    ssl_context = ssl.create_default_context()
+
+    def outbound_context(*, verify: bool):
+        assert verify is True  # Internal MCP keeps its previous TLS policy.
+        return ssl_context
+
+    monkeypatch.setattr(platform_tools_module, "outbound_ssl_context", outbound_context)
     real_init = platform_tools_module.MCPToolset.__init__
 
     def capture_init(self, *args, **kwargs):
         http_client = kwargs.get("http_client")
         if http_client is not None:
             seen_timeouts.append((http_client.timeout, kwargs.get("init_timeout")))
+            seen_tls.append(http_client._transport._transport._pool._ssl_context)
         return real_init(self, *args, **kwargs)
 
     monkeypatch.setattr(platform_tools_module.MCPToolset, "__init__", capture_init)
@@ -538,6 +549,7 @@ async def test_native_platform_read_and_write_review_survive_resume(
         assert resumed.status_code == 201, resumed.text
         await (await runs_kit.attempt(service, runtime=runtime))
         assert (await runs_kit.get_run(service, resumed.json()["id"]))["status"] == "completed"
+        assert len(seen_tls) == 2 and all(context is ssl_context for context in seen_tls)
         changed = (await service.client.get(f"/api/v1/agents/{agent['id']}")).json()
         assert changed["description"] == "Reviewed change"
 

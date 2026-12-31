@@ -940,14 +940,11 @@ class HarnessUiSubagentOperator(SubagentOperator):
         first_by_child = await self._store.child_executions.first_for_children(
             head.child_thread_id for head in visible if _identity_key(head) not in identities
         )
-        compositions: dict[ObjectRef, ResolvedRunComposition] = {}
         projections = []
         for head in visible:
             identity = identities.get(_identity_key(head))
             if identity is None:
-                identity = await self._execution_identity(
-                    head, first_by_child=first_by_child, compositions=compositions
-                )
+                identity = await self._execution_identity(head, first_by_child=first_by_child)
             projections.append(await self._execution_projection(head, root_thread_id=root_thread_id, identity=identity))
         next_cursor = None
         if len(heads) > limit:
@@ -2476,7 +2473,6 @@ class HarnessUiSubagentOperator(SubagentOperator):
         head: ChildExecutionHead,
         *,
         first_by_child: dict[str, ChildExecutionHead] | None = None,
-        compositions: dict[ObjectRef, ResolvedRunComposition] | None = None,
     ) -> _ChildIdentity:
         key = _identity_key(head)
         if (identity := self._execution_identities.get(key)) is not None:
@@ -2493,15 +2489,12 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 code="subagent_execution_unavailable",
             )
 
-        async def read(ref: ObjectRef) -> ResolvedRunComposition:
-            if compositions is None:
-                return await self._store.objects.read_model(ref, ResolvedRunComposition)
-            if (composition := compositions.get(ref)) is None:
-                composition = compositions[ref] = await self._store.objects.read_model(ref, ResolvedRunComposition)
-            return composition
-
-        initial = await read(first.run_composition)
-        current = initial if head.run_composition == first.run_composition else await read(head.run_composition)
+        initial = await self._store.objects.read_model(first.run_composition, ResolvedRunComposition)
+        current = (
+            initial
+            if head.run_composition == first.run_composition
+            else await self._store.objects.read_model(head.run_composition, ResolvedRunComposition)
+        )
         if initial.thread_id != head.child_thread_id or current.thread_id != head.child_thread_id:
             raise RunCoordinationError(
                 "The child composition belongs to another Thread.",

@@ -13,7 +13,9 @@ def test_service_imports_search_and_kubernetes_only_on_demand():
         assert 'kubernetes_asyncio' not in sys.modules
         assert 'jieba' not in sys.modules
         from a13n_service.runs.search import words
-        assert 'postgres' in words('Postgres SQL', document=False)
+        assert words('Postgres C++ C#', document=False) == ('c', 'c#', 'c++', 'postgres')
+        assert 'jieba' not in sys.modules
+        assert '南京' in words('南京', document=False)
         assert 'jieba' in sys.modules
         assert 'kubernetes_asyncio' not in sys.modules
     """)

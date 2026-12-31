@@ -9,6 +9,7 @@ from a13n_service.infra.db import transaction
 from a13n_service.runs.tables import ToolExecutionRow
 from a13n_service.runs.tool_executions.output import Snapshot
 from a13n_service.runs.tool_executions.store import Store
+from sqlalchemy import inspect
 
 from .test_tool_execution_output import _observation
 from .test_tool_execution_store import _deliver, _origin, _record, _save
@@ -71,12 +72,13 @@ async def test_live_observation_cache_miss_owner_loss_and_terminal_race(service,
     get_thread = views.get_thread
 
     async def check_history(*args, **kwargs):
-        history.append(kwargs.get("history"))
-        return await get_thread(*args, **kwargs)
+        thread = await get_thread(*args, **kwargs)
+        history.append("message_history" in inspect(thread).unloaded)
+        return thread
 
     monkeypatch.setattr(views, "get_thread", check_history)
     response = await service.client.get(base)
-    assert history == [False, False]  # Admission and the post-cache authority check both avoid history.
+    assert history == [True, True]  # Admission and the post-cache authority check both avoid history.
     assert response.status_code == 200, response.text
     assert response.json()["source"] == "live"
     assert response.json()["shell"]["stdout"]["text"] == "live\ufffd"

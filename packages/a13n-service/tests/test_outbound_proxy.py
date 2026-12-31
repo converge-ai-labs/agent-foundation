@@ -292,9 +292,33 @@ def test_outbound_reuses_os_ca_file_context_and_reloads_when_changed(tmp_path, m
     monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "ignored.pem"))
 
-    first = outbound._outbound_ssl_context()
+    first = outbound.outbound_ssl_context()
     assert first.check_hostname and first.verify_mode == ssl.CERT_REQUIRED
-    assert first is outbound._outbound_ssl_context()
+    assert first is outbound.outbound_ssl_context()
     stamp = cafile.stat().st_mtime_ns
     os.utime(cafile, ns=(stamp, stamp + 1_000_000_000))
-    assert first is not outbound._outbound_ssl_context()
+    assert first is not outbound.outbound_ssl_context()
+
+
+def test_cached_os_roots_refresh_when_a_hash_directory_entry_changes(tmp_path, monkeypatch):
+    import certifi
+
+    cafile = tmp_path / "roots.pem"
+    cafile.write_bytes(Path(certifi.where()).read_bytes())
+    capath = tmp_path / "certs"
+    capath.mkdir()
+    root = capath / "abcdef12.0"
+    monkeypatch.setattr(outbound.sys, "platform", "linux")
+    paths = ssl.get_default_verify_paths()._replace(openssl_cafile=str(cafile), openssl_capath=str(capath))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+
+    empty = outbound.outbound_ssl_context(verify=True)
+    root.write_bytes(b"original")  # OpenSSL loads hash entries lazily on connection.
+    before = outbound.outbound_ssl_context(verify=True)
+    assert before is not empty and before is outbound.outbound_ssl_context(verify=True)
+    root.write_bytes(b"replacement")
+    changed = outbound.outbound_ssl_context(verify=True)
+    assert changed is not before
+    root.unlink()
+    reloaded = outbound.outbound_ssl_context(verify=True)
+    assert reloaded is not changed and reloaded is not empty

@@ -354,8 +354,10 @@ class _OutboundClient(EnvironmentProxyClient):
         return ContextFreeHTTPTransport(super()._init_proxy_transport(*args, **kwargs))
 
 
-def _outbound_ssl_context() -> ssl.SSLContext:
-    verify = outbound_tls_verify()
+def outbound_ssl_context(*, verify: bool | None = None) -> ssl.SSLContext:
+    """Use the operator TLS setting unless the caller requires verification."""
+    if verify is None:
+        verify = outbound_tls_verify()
     if verify and sys.platform not in {"darwin", "win32"}:
         # Service trusts the compiled-in OS roots, not SSL_CERT_* overrides.
         # Retain the hash directory for lazily loaded local CA additions.
@@ -378,7 +380,7 @@ def _new_http_client(
 ) -> EnvironmentProxyClient:
     # Native MCP owns entry/exit; model clients start lazily on first send.
     # The outer owner also closes clients that never reached native setup.
-    verify = _outbound_ssl_context()
+    verify = outbound_ssl_context()
     if metadata_ip is None:
         direct_transport = GuardedHTTPTransport(private_network_access, verify=verify, trust_env=False, limits=limits)
     else:

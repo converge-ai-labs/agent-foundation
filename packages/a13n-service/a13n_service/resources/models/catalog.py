@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from time import monotonic
+from typing import Protocol
 
 import anyio
 from a13n_harness import ModelCapability, model_catalog_updates
@@ -62,12 +63,16 @@ def catalog_channels(definitions: Iterable[ModelProviderDefinition]) -> frozense
     return frozenset(channel for definition in definitions for channel in definition.catalog_providers)
 
 
+class CatalogReader(Protocol):
+    async def read(self) -> ModelCatalog: ...
+
+
 async def read_scoped_catalog(
     storage: Storage,
     actor: Principal,
     workspace_id: str,
     registry: Registry,
-    catalog: "ModelsDevCatalog",
+    catalog: CatalogReader,
     *,
     provider: str | None = None,
     model: str | None = None,
@@ -80,7 +85,12 @@ async def read_scoped_catalog(
         if provider_available(registry, "model", definition.type, selection):
             for channel in definition.catalog_providers:
                 channels[channel].append(definition)
-    snapshot = await catalog.read_enriched()
+    if isinstance(catalog, ModelsDevCatalog):
+        snapshot = await catalog.read_enriched()
+        official = None
+    else:
+        snapshot = await catalog.read()
+        official = get_official_model_catalog()
 
     def project() -> ModelCatalog:
         items = []
@@ -90,6 +100,8 @@ async def read_scoped_catalog(
                 continue
             if model is not None and name != model:
                 continue
+            if official is not None:
+                item = _with_official_characteristics(official, item)
             if item.model_api is None:
                 facts = _narrow_provider_characteristics(item.characteristics, name, channels[channel])
                 if facts is not item.characteristics:
