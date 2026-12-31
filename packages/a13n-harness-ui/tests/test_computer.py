@@ -55,7 +55,11 @@ from websockets.asyncio.client import connect
 
 from .protocol_test_support import listener_with_app
 
-pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.usefixtures("migrated_databases"),
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 DISPLAY = ComputerTarget(target_id="display-one", name="Main display", width=640, height=480)
 SECOND_DISPLAY = DISPLAY.model_copy(update={"target_id": "display-two", "name": "Second display"})

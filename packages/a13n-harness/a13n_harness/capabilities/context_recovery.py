@@ -8,7 +8,7 @@ from hashlib import sha256
 from typing import cast
 
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, CombinedCapability
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import RetryModelRequest
 from pydantic_ai.messages import (
@@ -70,6 +70,8 @@ class ContextRecoveryCapability(AbstractCapability[AgentContext]):
         )
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            return CombinedCapability([])
         existing = ctx.deps._run_capability(CONTEXT_RECOVERY_CAPABILITY_ID)
         if existing is not None:
             if not isinstance(existing, ContextRecoveryCapability):

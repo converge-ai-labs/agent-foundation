@@ -808,7 +808,8 @@ class UsageCapability(AbstractCapability[AgentContext]):
         existing = ctx.deps._run_capability(USAGE_CAPABILITY_ID)
         if existing is not None:
             return existing
-        replacement = _RunUsageCapability(ctx.deps)
+        owner_type = _RunUsageCapability if ctx.realtime else _GraphRunUsage
+        replacement = owner_type(ctx.deps)
         ctx.deps._record_run_capability(USAGE_CAPABILITY_ID, replacement)
         return replacement
 
@@ -817,23 +818,10 @@ class UsageCapability(AbstractCapability[AgentContext]):
 
         return CapabilityOrdering(position="innermost", wrapped_by=(ModelFallback, SelfHealingModelCapability))
 
-    async def after_model_request(
-        self, ctx: RunContext[Any], *, request_context: ModelRequestContext, response: ModelResponse
-    ) -> ModelResponse:
-        from a13n_harness.metering import enrich_metered_response
-
-        return enrich_metered_response(request_context, response)
-
 
 class _RunUsageCapability(UsageCapability):
     def __init__(self, context: AgentContext) -> None:
         self.context = context
-
-    async def wrap_node_run(self, ctx, *, node, handler):
-        try:
-            return await handler(node)
-        finally:
-            self.context.usage_attribution.summary(tool_calls=ctx.usage.tool_calls)
 
     async def after_tool_execute(self, ctx, *, call, tool_def, args, result):
         from a13n_harness.tool_execution import _OWNED_TOOL_EXECUTION
@@ -849,6 +837,21 @@ class _RunUsageCapability(UsageCapability):
         if ctx.deps is not self.context:
             raise DefinitionError("Usage owner cannot cross runs.", code="capability_scope_invalid")
         return self
+
+
+class _GraphRunUsage(_RunUsageCapability):
+    async def after_model_request(
+        self, ctx: RunContext[Any], *, request_context: ModelRequestContext, response: ModelResponse
+    ) -> ModelResponse:
+        from a13n_harness.metering import enrich_metered_response
+
+        return enrich_metered_response(request_context, response)
+
+    async def wrap_node_run(self, ctx, *, node, handler):
+        try:
+            return await handler(node)
+        finally:
+            self.context.usage_attribution.summary(tool_calls=ctx.usage.tool_calls)
 
     async def prepare_model_request(
         self, ctx: RunContext[AgentContext], request_context: ModelRequestContext

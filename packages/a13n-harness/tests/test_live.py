@@ -99,7 +99,10 @@ from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from .memory_helpers import FakeFileStore, FakeRecordStore
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 
 class _Connection(RealtimeConnection):
@@ -2094,3 +2097,59 @@ async def test_live_retires_only_the_settled_call_while_approval_is_pending():
         await consume
     assert not state.calls and not state.metadata and not state.gate_calls
     assert not context._tool_permission_checks and not context._tool_pending_approvals
+
+
+async def test_live_does_not_silence_third_party_graph_hooks():
+    class ThirdPartyGraphHook(AbstractCapability[AgentContext]):
+        async def before_model_request(self, ctx, request_context):
+            pytest.fail("Live has no graph model request")
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(ThirdPartyGraphHook(),))
+    with pytest.warns(
+        UserWarning, match="ThirdPartyGraphHook.*before_model_request.*realtime sessions never call"
+    ) as seen:
+        async with executable.live(model=_Model()) as live:
+            await live.close()
+            await _collect(live)
+    assert len(seen) == 1
+
+
+async def test_live_and_graph_resolve_distinct_tool_surfaces_on_one_agent():
+    from a13n_harness.capabilities import HandoffCapability
+    from pydantic_ai.models.function import FunctionModel
+
+    async def stream(messages, info):
+        assert "summarize" in {tool.name for tool in info.function_tools}
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        model=FunctionModel(stream_function=stream),
+        output_type=str,
+        capabilities=(HandoffCapability(), ToolPermissionsCapability(), CodeActCapability()),
+    )
+    for _ in range(2):
+        model = _Model()
+        async with executable.live(model=model) as live:
+            assert model.parameters is not None
+            names = {tool.name for tool in model.parameters.function_tools}
+            assert "summarize" not in names and "run_code" in names
+            await live.close()
+            await _collect(live)
+        assert (await executable.run("continue")).output == "done"
+
+
+async def test_live_rejects_a_run_replacement_claiming_a_graph_only_id_before_connect():
+    from a13n_harness.capabilities import HandoffCapability
+    from a13n_harness.errors import DefinitionError
+
+    class Replacement(AbstractCapability[AgentContext]):
+        async def for_run(self, ctx):
+            return Capability(id=HandoffCapability.id)
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(HandoffCapability(), Replacement()))
+    model = _Model()
+    with pytest.raises(DefinitionError, match="graph-only Capability"):
+        async with executable.live(model=model):
+            pytest.fail("untrusted run replacement reached connection")
+    assert not model.opened

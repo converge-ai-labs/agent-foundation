@@ -16,7 +16,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from pydantic_ai import CallToolsNode, ModelRetry, ModelSettings, RunContext
 from pydantic_ai._usage_reservations import reserved_requests
-from pydantic_ai.capabilities import AbstractCapability, AgentNode, CapabilityOrdering
+from pydantic_ai.capabilities import AbstractCapability, AgentNode, CapabilityOrdering, CombinedCapability
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.exceptions import ModelContextWindowExceededError, SkipToolExecution
 from pydantic_ai.messages import (
@@ -828,8 +828,6 @@ class HandoffCapability(AbstractModelContextCapability):
             if not isinstance(existing, HandoffCapability):
                 raise DefinitionError("Handoff has an incompatible run replacement.", code="capability_type_mismatch")
             return existing
-        replacement = HandoffCapability(self.configuration)
-        replacement._context = ctx.deps
         restored = await ctx.deps.state.read(
             HANDOFF_CAPABILITY_ID,
             _HandoffState,
@@ -840,8 +838,9 @@ class HandoffCapability(AbstractModelContextCapability):
                 raise DefinitionError(
                     "Resume the pending handoff in a graph Run before starting Live.", code="live_handoff_pending"
                 )
-            ctx.deps._record_run_capability(HANDOFF_CAPABILITY_ID, replacement)
-            return replacement
+            return CombinedCapability([])
+        replacement = HandoffCapability(self.configuration)
+        replacement._context = ctx.deps
         state = restored or _HandoffState()
         if restored is not None:
             await ctx.deps.state.write(
@@ -853,9 +852,7 @@ class HandoffCapability(AbstractModelContextCapability):
         ctx.deps._record_run_capability(HANDOFF_CAPABILITY_ID, replacement)
         return replacement
 
-    def get_toolset(self) -> AbstractToolset[AgentContext] | None:
-        if self._context is not None and self._toolset is None:
-            return None
+    def get_toolset(self) -> AbstractToolset[AgentContext]:
         return DynamicToolset(self._toolset_for_run, per_run_step=False, id="a13n-handoff")
 
     async def _toolset_for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext]:
@@ -874,7 +871,7 @@ class HandoffCapability(AbstractModelContextCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         projection = await handler(request)
-        if ctx.realtime or not self.configuration.include_summary_reminder:
+        if not self.configuration.include_summary_reminder:
             return projection
         initial_input = (
             request.kind is ModelContextRequestKind.INPUT
@@ -1133,6 +1130,8 @@ class CompactionCapability(AbstractCapability[AgentContext]):
         return self._depth > 0
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            return CombinedCapability([])
         existing = ctx.deps._run_capability(COMPACTION_CAPABILITY_ID)
         if existing is not None:
             if not isinstance(existing, CompactionCapability):

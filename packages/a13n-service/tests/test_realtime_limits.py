@@ -34,7 +34,10 @@ from websockets.exceptions import ConnectionClosedError
 from .http_support import serve_http
 from .test_realtime import OPENAI_AUDIO_OFFER, ScriptedRealtimeProvider, ScriptedWebRTCProvider, create_voice_agent
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 
 @asynccontextmanager

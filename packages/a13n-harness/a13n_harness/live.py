@@ -264,6 +264,12 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         return self.instructions
 
     async def instructions(self, ctx: RunContext[AgentContext]) -> str:
+        # Signaling and attachment each resolve a capability tree. Validate both
+        # before provider I/O; the event-stream wrapper would run only after connect.
+        if self.prepare_dispatcher or self._initial_instructions is None:
+            from a13n_harness._capability_contract import _validate_finalized_capability_provenance
+
+            _validate_finalized_capability_provenance(ctx)
         self.stream._native_context = ctx
         if self.stream._cancel_event.is_set():
             ctx.cancel()

@@ -14,6 +14,7 @@ from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.settings import ModelSettings, merge_model_settings
 
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
 from a13n_harness.model_affinity import derive_model_affinity_id, validate_session_affinity_header
@@ -105,7 +106,7 @@ def _parse_enabled(value: object, *, name: str) -> bool:
 
 
 @dataclass(init=False)
-class ModelRequestHeadersCapability(AbstractCapability[AgentContext]):
+class ModelRequestHeadersCapability(GraphOnlyCapability[AgentContext]):
     """Apply stable Thread affinity defaults without overriding explicit settings."""
 
     id = MODEL_REQUEST_HEADERS_CAPABILITY_ID

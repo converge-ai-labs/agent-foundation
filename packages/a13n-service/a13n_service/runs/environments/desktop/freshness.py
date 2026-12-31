@@ -11,6 +11,7 @@ from pydantic_ai import BinaryContent, RunContext
 from pydantic_ai.capabilities import (
     AbstractCapability,
     CapabilityOrdering,
+    Hooks,
     ValidatedToolArgs,
     WrapToolExecuteHandler,
     WrapToolValidateHandler,
@@ -99,6 +100,16 @@ class Freshness(AbstractCapability[AgentContext]):
 
     def frame_delivered(self, stamp: Stamp) -> None:
         self.streamed[stamp[0]] = stamp
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if not ctx.realtime:
+            return self
+        return Hooks(
+            id=self.id,
+            ordering=self.get_ordering(),
+            tool_validate=self.wrap_tool_validate,
+            tool_execute=self.wrap_tool_execute,
+        )
 
     def get_ordering(self) -> CapabilityOrdering:
         # Owned execution tasks must capture provenance before their admission creates a task.

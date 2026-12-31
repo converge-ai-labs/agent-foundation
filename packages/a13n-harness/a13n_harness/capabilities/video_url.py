@@ -40,6 +40,24 @@ class VideoUrlCapability(AbstractCapability[AgentContext]):
     async def _toolset_for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext] | None:
         return MediaUrlToolset().get_toolset(ctx)
 
+    def project_for_model(
+        self,
+        messages: list[ModelMessage],
+        model: Model,
+        characteristics: HarnessModelCharacteristics | None,
+        *,
+        allow_file_understanding: bool = False,
+    ) -> list[ModelMessage]:
+        projected = project_media_input(
+            messages, characteristics, profile=model_profile(model), allow_file_understanding=allow_file_understanding
+        )
+        return messages if projected is None else projected
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        return self if ctx.realtime else _GraphVideoUrl(file_understanding=self.file_understanding)
+
+
+class _GraphVideoUrl(VideoUrlCapability):
     async def prepare_model_request(
         self,
         ctx: RunContext[AgentContext],
@@ -55,19 +73,6 @@ class VideoUrlCapability(AbstractCapability[AgentContext]):
             allow_file_understanding=self.file_understanding and not is_compaction_summary(ctx),
         )
         return request_context if messages is request_context.messages else replace(request_context, messages=messages)
-
-    def project_for_model(
-        self,
-        messages: list[ModelMessage],
-        model: Model,
-        characteristics: HarnessModelCharacteristics | None,
-        *,
-        allow_file_understanding: bool = False,
-    ) -> list[ModelMessage]:
-        projected = project_media_input(
-            messages, characteristics, profile=model_profile(model), allow_file_understanding=allow_file_understanding
-        )
-        return messages if projected is None else projected
 
 
 __all__ = ["VideoUrlCapability"]

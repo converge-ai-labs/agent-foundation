@@ -128,13 +128,6 @@ class ToolPermissionsCapability(AbstractCapability[AgentContext]):
     def get_wrapper_toolset(self, toolset: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
         return _ToolPermissionsToolset(toolset, self.permissions)
 
-    async def before_model_request(
-        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        for tool in request_context.model_request_parameters.native_tools:
-            self.check_native_tool(tool)
-        return request_context
-
     def check_native_tool(self, tool: AbstractNativeTool) -> None:
         for operation, native_type in (("web.search", WebSearchTool), ("web.scrape", WebFetchTool)):
             if isinstance(tool, native_type) and self.permissions.resolve(ToolIdentity(operation, "allow")) != "allow":
@@ -162,7 +155,8 @@ class ToolPermissionsCapability(AbstractCapability[AgentContext]):
             if not isinstance(existing, ToolPermissionsCapability):
                 raise DefinitionError("Incompatible tool reviewer.", code="capability_type_mismatch")
             return existing
-        replacement = ToolPermissionsCapability(
+        owner_type = ToolPermissionsCapability if ctx.realtime else _GraphToolPermissions
+        replacement = owner_type(
             self.permissions,
             review=self.config,
             reviewer=self._reviewer,
@@ -214,6 +208,15 @@ class ToolPermissionsCapability(AbstractCapability[AgentContext]):
             raise
         except Exception as exc:
             raise ToolReviewError("tool_review_failed") from exc
+
+
+class _GraphToolPermissions(ToolPermissionsCapability):
+    async def before_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        for tool in request_context.model_request_parameters.native_tools:
+            self.check_native_tool(tool)
+        return request_context
 
 
 @dataclass

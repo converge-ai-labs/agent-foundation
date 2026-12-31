@@ -232,7 +232,8 @@ class ObjectStoreCapability(AbstractCapability[AgentContext]):
         self._captured: dict[tuple[str, str], ObjectInfo] = {}
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> ObjectStoreCapability:
-        return ObjectStoreCapability(self.configuration)
+        owner = ObjectStoreCapability if ctx.realtime else _GraphObjectStore
+        return owner(self.configuration)
 
     def get_ordering(self) -> CapabilityOrdering:
         from a13n_harness.tools.invocation import ToolExecutionBoundaryCapability
@@ -281,6 +282,31 @@ class ObjectStoreCapability(AbstractCapability[AgentContext]):
             refs.append(json.dumps(self._captured[key].presentation()))
         return refs
 
+    async def after_tool_execute(
+        self, ctx: RunContext[AgentContext], *, call: Any, tool_def: Any, args: Any, result: Any
+    ) -> Any:
+        if not self.configuration.capture_media or not is_object_ref_target(tool_def):
+            return result
+        store = ctx.deps.object_store
+        assert store is not None
+        refs = await self._capture(store, result.return_value if isinstance(result, ToolReturn) else result)
+        if isinstance(result, ToolReturn):
+            refs.extend(await self._capture(store, result.content))
+        if not refs:
+            return result
+        additions = [f"Object Store: {ref}" for ref in dict.fromkeys(refs)]
+        if isinstance(result, ToolReturn):
+            content = result.content
+            values: list[Any] = (
+                list(content) if isinstance(content, list | tuple) else ([content] if content is not None else [])
+            )
+            return replace(result, content=[*values, *additions])
+        # Native media lists must stay flat: nesting them in return_value
+        # makes native adapters serialize the images as text/base64.
+        return [*(result if isinstance(result, list | tuple) else [result]), *additions]
+
+
+class _GraphObjectStore(ObjectStoreCapability):
     async def before_model_request(
         self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
     ) -> ModelRequestContext:
@@ -304,29 +330,6 @@ class ObjectStoreCapability(AbstractCapability[AgentContext]):
                         additions = [f"Object Store: {ref}" for ref in refs]
                         part.content = [*part.content, *(item for item in additions if item not in part.content)]
         return request_context
-
-    async def after_tool_execute(
-        self, ctx: RunContext[AgentContext], *, call: Any, tool_def: Any, args: Any, result: Any
-    ) -> Any:
-        if not self.configuration.capture_media or not is_object_ref_target(tool_def):
-            return result
-        store = ctx.deps.object_store
-        assert store is not None
-        refs = await self._capture(store, result.return_value if isinstance(result, ToolReturn) else result)
-        if isinstance(result, ToolReturn):
-            refs.extend(await self._capture(store, result.content))
-        if not refs:
-            return result
-        additions = [f"Object Store: {ref}" for ref in dict.fromkeys(refs)]
-        if isinstance(result, ToolReturn):
-            content = result.content
-            values: list[Any] = (
-                list(content) if isinstance(content, list | tuple) else ([content] if content is not None else [])
-            )
-            return replace(result, content=[*values, *additions])
-        # Native media lists must stay flat: nesting them in return_value
-        # makes native adapters serialize the images as text/base64.
-        return [*(result if isinstance(result, list | tuple) else [result]), *additions]
 
 
 __all__ = ["ObjectRefToolset", "ObjectStoreCapability", "ObjectStoreConfiguration"]

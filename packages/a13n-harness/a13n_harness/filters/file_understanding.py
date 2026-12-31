@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import ValidationError
 from pydantic_ai import BinaryContent, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ModelFallback
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, CombinedCapability, ModelFallback
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
 
@@ -54,6 +54,8 @@ class FileUnderstandingCapability(AbstractCapability[AgentContext]):
         self._cache: dict[_FileKey, str] = {}
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            return CombinedCapability([])
         existing = ctx.deps._run_capability(FILE_UNDERSTANDING_CAPABILITY_ID)
         if existing is not None:
             if not isinstance(existing, FileUnderstandingCapability):

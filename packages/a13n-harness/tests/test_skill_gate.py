@@ -64,7 +64,10 @@ from .test_live import _Model as _LiveModel
 from .test_skills import _binding, _multi_binding, _runtime_mount
 from .test_tool_search import _group
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 _SKILL_PATH = ".agents/skills/alpha/SKILL.md"
 _NATIVE_TRIGGER = "  - tool: tool/business/act\n"
 

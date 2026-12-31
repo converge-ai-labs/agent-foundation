@@ -85,7 +85,10 @@ from websockets.exceptions import ConnectionClosedError, InvalidStatus
 
 from .http_support import serve_http
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 
 @pytest.fixture(autouse=True)

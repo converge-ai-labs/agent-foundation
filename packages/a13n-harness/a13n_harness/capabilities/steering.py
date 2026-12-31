@@ -501,10 +501,31 @@ class SteeringCapability(AbstractCapability["AgentContext"]):
                     code="capability_type_mismatch",
                 )
             return existing
-        replacement = SteeringCapability()
+        owner_type = SteeringCapability if ctx.realtime else _GraphSteering
+        replacement = owner_type()
         ctx.deps._record_run_capability(STEERING_CAPABILITY_ID, replacement)
         return replacement
 
+    async def wrap_run(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        handler: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        bridge = ctx.deps._steering
+        owned = await bridge.bind(ctx)
+        try:
+            if owned:
+                pending = tuple(ctx.deps._envd_session_replacements)
+                ctx.deps._envd_session_replacements.clear()
+                for session_id in pending:
+                    await bridge.notify_session_replaced(session_id)
+            return await handler()
+        finally:
+            ctx.deps._steering.unbind(ctx, owned=owned)
+
+
+class _GraphSteering(SteeringCapability):
     async def wrap_model_request(
         self,
         ctx: RunContext[AgentContext],
@@ -526,24 +547,6 @@ class SteeringCapability(AbstractCapability["AgentContext"]):
             # Revoke preemption synchronously before the response is committed
             # and tools can start. Native cancellation drains the request first.
             bridge.model_active = False
-
-    async def wrap_run(
-        self,
-        ctx: RunContext[AgentContext],
-        *,
-        handler: Callable[[], Awaitable[Any]],
-    ) -> Any:
-        bridge = ctx.deps._steering
-        owned = await bridge.bind(ctx)
-        try:
-            if owned:
-                pending = tuple(ctx.deps._envd_session_replacements)
-                ctx.deps._envd_session_replacements.clear()
-                for session_id in pending:
-                    await bridge.notify_session_replaced(session_id)
-            return await handler()
-        finally:
-            ctx.deps._steering.unbind(ctx, owned=owned)
 
 
 __all__ = ["STEERING_CAPABILITY_ID", "SteeringBridge", "SteeringCapability", "steering_input_ids", "without_input"]
