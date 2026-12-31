@@ -458,7 +458,6 @@ async def lock(session: AsyncSession, lease: Lease) -> tuple[ThreadRow, RunRow, 
         thread_options=[
             defer(column, raiseload=True)
             for column in (
-                ThreadRow.message_history,
                 ThreadRow.execution,
                 ThreadRow.mcp_headers,
                 ThreadRow.subagent,

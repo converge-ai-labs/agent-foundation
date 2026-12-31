@@ -25,6 +25,7 @@ from a13n_harness.providers.environment.docker.runtime import DockerSDKEngine
 from a13n_harness.providers.environment.native.transfers import CHUNK_BYTES, remaining_bytes
 
 _OBJECT = TypeAdapter(dict[str, JsonValue])
+_TEXT = TypeAdapter(str)
 
 
 @dataclass(frozen=True)
@@ -197,7 +198,7 @@ class DockerCommands:
     async def read_range(self, path: str, offset: int, length: int) -> bytes:
         # Docker uses one configured-user process which can seek before sending.
         value = await self.files("resolve", {"path": path, "regular_file": True})
-        native = TypeAdapter(str).validate_python(value["path"])
+        native = _TEXT.validate_python(value["path"])
         result = bytearray()
         # The guest already seeks and bounds this stream. Drain through its
         # completion record even when exactly length bytes have been received.

@@ -6,18 +6,22 @@ The URL and TLS identity are never rewritten.
 """
 
 import asyncio
+import os
+import ssl
+import sys
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from ssl import SSLContext
+from typing import Any
 from urllib.parse import urlsplit
 
 import anyio
 import httpcore2
 import httpx2
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.capabilities.browser.discovery import (
     CdpEndpoint as CdpEndpoint,
 )
@@ -28,8 +32,10 @@ from a13n_harness.capabilities.browser.discovery import (
 )
 from a13n_harness.configuration import PrivateNetworkAccess
 from a13n_harness.http import outbound_tls_verify
+from a13n_harness.models.transport import ContextFreeHTTPTransport, cafile_ssl_context
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
+from pydantic_ai._run_context import set_current_run_context
 
 from a13n_service.infra.errors import ServiceError
 
@@ -62,7 +68,7 @@ class _PinnedMetadataBackend(httpcore2.AutoBackend):
 class _PinnedMetadataTransport(httpx2.AsyncHTTPTransport):
     """Direct metadata transport used only for the Service's cloud identity probes."""
 
-    def __init__(self, metadata_ip: str, *, verify: SSLContext, limits: httpx2.Limits) -> None:
+    def __init__(self, metadata_ip: str, *, verify: ssl.SSLContext, limits: httpx2.Limits) -> None:
         self._pool = httpcore2.AsyncConnectionPool(
             ssl_context=verify,
             max_connections=limits.max_connections,
@@ -112,7 +118,7 @@ async def discover_cdp_endpoint(
     if origin.scheme in {"ws", "wss"}:
         return CdpEndpoint(endpoint)
     try:
-        with anyio.fail_after(timeout):
+        async with context_free_timeout(timeout):
             async with _http_client(policy, timeout=timeout) as client:
                 discovered = await fetch_cdp_discovery(
                     client, origin, headers, authorize=partial(validate_cdp_endpoint, policy)
@@ -339,8 +345,25 @@ async def _http_client(
 
 async def _close_client(client: EnvironmentProxyClient) -> None:
     if not client.is_closed:
-        with anyio.fail_after(5, shield=True):
+        with set_current_run_context(None), anyio.fail_after(5, shield=True):
             await client.aclose()
+
+
+class _OutboundClient(EnvironmentProxyClient):
+    def _init_proxy_transport(self, *args: Any, **kwargs: Any) -> httpx2.AsyncBaseTransport:
+        return ContextFreeHTTPTransport(super()._init_proxy_transport(*args, **kwargs))
+
+
+def _outbound_ssl_context() -> ssl.SSLContext:
+    verify = outbound_tls_verify()
+    if verify and sys.platform not in {"darwin", "win32"}:
+        # Service trusts the compiled-in OS roots, not SSL_CERT_* overrides.
+        # Retain the hash directory for lazily loaded local CA additions.
+        paths = ssl.get_default_verify_paths()
+        if paths.openssl_cafile and os.path.isfile(paths.openssl_cafile):
+            capath = paths.openssl_capath if paths.openssl_capath and os.path.isdir(paths.openssl_capath) else None
+            return cafile_ssl_context(paths.openssl_cafile, capath=capath)
+    return httpx2.create_ssl_context(verify=verify, trust_env=False)
 
 
 def _new_http_client(
@@ -355,13 +378,13 @@ def _new_http_client(
 ) -> EnvironmentProxyClient:
     # Native MCP owns entry/exit; model clients start lazily on first send.
     # The outer owner also closes clients that never reached native setup.
-    verify = httpx2.create_ssl_context(verify=outbound_tls_verify(), trust_env=False)
+    verify = _outbound_ssl_context()
     if metadata_ip is None:
         direct_transport = GuardedHTTPTransport(private_network_access, verify=verify, trust_env=False, limits=limits)
     else:
         direct_transport = _PinnedMetadataTransport(metadata_ip, verify=verify, limits=limits)
-    return EnvironmentProxyClient(
-        direct_transport,
+    return _OutboundClient(
+        ContextFreeHTTPTransport(direct_transport),
         verify=verify,
         limits=limits,
         timeout=timeout,

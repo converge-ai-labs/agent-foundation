@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
+from threading import Lock
 from typing import TYPE_CHECKING, Literal
 
-import jieba
 from a13n_logging import get_logger
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import String, cast, false, func
@@ -19,6 +20,7 @@ from a13n_service.infra.telemetry import meter
 
 if TYPE_CHECKING:
     from a13n_stream_protocol.display import Item
+    from jieba import Tokenizer
     from sqlalchemy import ColumnElement
     from sqlalchemy.orm import InstrumentedAttribute
 
@@ -32,20 +34,31 @@ EVICTED = meter.create_counter(
     "a13n.run_search.messages_evicted", description="Messages removed while preparing bounded search vectors"
 )
 
-_TOKENIZER = jieba.Tokenizer()
+_TOKENIZER: Tokenizer | None = None
+_TOKENIZER_LOCK = Lock()
 _IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|_+")
 
 
-def initialize() -> None:
+def initialize() -> Tokenizer:
     """Load the pinned package dictionary once, before opening request transactions."""
-    _TOKENIZER.initialize()
+    global _TOKENIZER
+    if _TOKENIZER is None:
+        with _TOKENIZER_LOCK:
+            if _TOKENIZER is None:
+                from jieba import Tokenizer
+
+                tokenizer = Tokenizer()
+                tokenizer.initialize()
+                _TOKENIZER = tokenizer
+    return _TOKENIZER
 
 
 def words(value: str, *, document: bool) -> tuple[str, ...]:
     value = unicodedata.normalize("NFKC", value)
     normalized = value.casefold()
-    cut = _TOKENIZER.cut_for_search(normalized, HMM=False) if document else _TOKENIZER.cut(normalized, HMM=False)
+    tokenizer = initialize()
+    cut = tokenizer.cut_for_search(normalized, HMM=False) if document else tokenizer.cut(normalized, HMM=False)
     terms = {term for term in cut if any(char.isalnum() for char in term)}
     # Keep the complete identifier on both sides. Components are additional document terms, not extra ANDs.
     for match in _IDENTIFIER.finditer(value):
@@ -72,12 +85,12 @@ def vector(terms: Iterable[str]) -> ColumnElement[str]:
     return func.array_to_tsvector(cast(list(terms), ARRAY(String)))
 
 
-def predicate(column: InstrumentedAttribute[str], value: str | None) -> ColumnElement[bool] | None:
+async def predicate(column: InstrumentedAttribute[str], value: str | None) -> ColumnElement[bool] | None:
     if value is None:
         return None
     if len(value) > 1024:
         raise invalid("text_query", "Use at most 1024 characters")
-    terms = words(value, document=False)
+    terms = await asyncio.to_thread(words, value, document=False)
     if len(terms) > 64:
         raise invalid("text_query", "Use at most 64 distinct search terms")
     if not terms:

@@ -65,7 +65,7 @@ async def views(session: AsyncSession, rows: Sequence[RunRow]) -> list[RunListIt
 
 
 async def list_runs(storage: Storage, actor: Principal, workspace_id: str, filters: RunQuery) -> RunPage:
-    match = predicate(RunRow.search_vector, filters.text_query)
+    match = await predicate(RunRow.search_vector, filters.text_query)
     sealed = filters.sealed_after is not None or filters.sealed_before is not None
     time = RunRow.sealed_at if sealed else RunRow.created_at
     excluded = {"limit", "cursor"} | {

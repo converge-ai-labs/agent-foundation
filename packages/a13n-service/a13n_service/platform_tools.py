@@ -196,6 +196,9 @@ def validate_catalog(definitions: Sequence[Definition]) -> None:
             raise ValueError(f"Platform precondition must be required: {contract.name}")
 
 
+_JSON_RESULT_ADAPTER = TypeAdapter(Any)
+
+
 class PlatformTool(Tool):
     def __init__(self, contract: Definition, app: FastAPI):
         super().__init__(
@@ -253,7 +256,7 @@ class PlatformTool(Tool):
                 result = await contract.handler(context, **kwargs)
             finally:
                 tool_response.reset(token)
-            value = TypeAdapter(Any).dump_python(result, mode="json")
+            value = _JSON_RESULT_ADAPTER.dump_python(result, mode="json")
             output = value if isinstance(value, dict) else {"result": value}
             return ToolResult(structured_content={**output, "request_id": identity})
         except ValidationError:

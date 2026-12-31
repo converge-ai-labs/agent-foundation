@@ -25,8 +25,9 @@ from fastmcp.client.roots import RootsHandler, RootsList
 from fastmcp.client.transports import ClientTransport
 from mcp import MCPError
 from mcp.types import CONNECTION_CLOSED, CallToolResult
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, ValidationError
 from pydantic_ai import RunContext
+from pydantic_ai._run_context import set_current_run_context
 from pydantic_ai.capabilities import MCP as NativeMCP
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.mcp import MCPToolset
@@ -48,7 +49,7 @@ from a13n_harness.errors import DefinitionError, RunError
 from a13n_harness.events import ToolProgressPayload, emit_harness_event
 from a13n_harness.http import outbound_tls_verify
 from a13n_harness.providers.http_transport import EnvironmentProxyClient, GuardedHTTPTransport
-from a13n_harness.tools.prefix import BoundedPrefixToolset, ToolPrefix, derive_tool_prefix
+from a13n_harness.tools.prefix import _TOOL_PREFIX_ADAPTER, BoundedPrefixToolset, derive_tool_prefix
 
 _TRANSIENT_HTTP_STATUS = {408, 429, 502, 503, 504}
 type StartupErrorPolicy = Literal["skip", "raise"]
@@ -168,7 +169,7 @@ def _resolve_mcp_prefix(server_id: str, tool_prefix: str | bool | None) -> str |
     if tool_prefix is False or tool_prefix is None:
         return None
     try:
-        return TypeAdapter(ToolPrefix).validate_python(tool_prefix)
+        return _TOOL_PREFIX_ADAPTER.validate_python(tool_prefix)
     except ValidationError as exc:
         raise DefinitionError("Invalid MCP tool prefix.", code="mcp_definition_invalid") from exc
 
@@ -764,14 +765,18 @@ class MCPServer(NativeMCP[AgentContext]):
         assert self.id is not None
         # Skills and the MCP capability may be resolved concurrently by Pydantic AI.
         # Share the entered Toolset, including startup failures, for the whole logical Run.
-        existing = ctx.deps._mcp_startups.get(self.id)
+        deps = ctx.deps
+        existing = deps._mcp_startups.get(self.id)
         if existing is not None:
             owner, startup = existing
             if owner is not self:
                 raise DefinitionError("MCP server IDs must be unique within a Run.", code="mcp_definition_invalid")
         else:
-            startup = asyncio.create_task(self._start(ctx, self.id))
-            ctx.deps._mcp_startups[self.id] = (self, startup)
+            # FastMCP launches its session task during entry. Give that task
+            # no ambient RunContext; preparation still receives the explicit one.
+            with set_current_run_context(None):
+                startup = asyncio.create_task(self._start(ctx, deps, self.id))
+            deps._mcp_startups[self.id] = (self, startup)
         try:
             return await asyncio.shield(startup)
         except asyncio.CancelledError:
@@ -783,8 +788,9 @@ class MCPServer(NativeMCP[AgentContext]):
                 await asyncio.gather(startup, return_exceptions=True)
             raise
 
-    async def _start(self, ctx: RunContext[AgentContext], server_id: str) -> _StartedMCPServer:
+    async def _start(self, ctx: RunContext[AgentContext], deps: AgentContext, server_id: str) -> _StartedMCPServer:
         factory = await self._prepare(ctx)
+        del ctx
         try:
             toolset = await factory()
             await toolset.__aenter__()
@@ -803,7 +809,7 @@ class MCPServer(NativeMCP[AgentContext]):
             async def close_projection() -> None:
                 await toolset.__aexit__(None, None, None)
 
-            ctx.deps._register_run_cleanup(f"a13n.mcp.startup.{server_id}", close_projection)
+            deps._register_run_cleanup(f"a13n.mcp.startup.{server_id}", close_projection)
             if self._project is not None:
                 replacement = self._project(toolset)
             else:

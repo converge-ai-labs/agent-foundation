@@ -296,6 +296,24 @@ async def revalidated(catalog: ModelsDevCatalog) -> ModelCatalog:
 
 
 @pytest.mark.anyio
+async def test_enriched_catalog_merges_once_for_repeated_reads(models_dev: ModelsDev, monkeypatch):
+    enrich = catalog_module._enrich
+    sources = []
+
+    def count(source, official):
+        sources.append(source)
+        return enrich(source, official)
+
+    monkeypatch.setattr(catalog_module, "_enrich", count)
+    async with running(ModelsDevCatalog(CHANNELS, LOOPBACK, url=models_dev.url)) as catalog:
+        first = await catalog.read_enriched()
+        assert first.status == "ready"
+        assert await catalog.read_enriched() is first
+        assert await catalog.read_enriched() is first
+        assert sources == [await catalog.read()]
+
+
+@pytest.mark.anyio
 async def test_a_failed_refresh_serves_the_last_catalog_as_stale_until_one_succeeds(models_dev: ModelsDev) -> None:
     clock = Clock()
     async with running(ModelsDevCatalog(CHANNELS, LOOPBACK, url=models_dev.url, clock=clock)) as catalog:

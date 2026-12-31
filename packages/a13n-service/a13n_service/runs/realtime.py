@@ -705,7 +705,7 @@ async def _inspect(
         authority = execution_authority(actor, scope)
         origin = await get_run(session, workspace_id, start.fork_run_id) if start.fork_run_id else None
         thread_id = origin.thread_id if origin else start.thread_id
-        thread = await get_thread(session, workspace_id, thread_id, history=False) if thread_id else None
+        thread = await get_thread(session, workspace_id, thread_id) if thread_id else None
         options = start.options
         revision_id = start.agent_revision_id
         if origin:

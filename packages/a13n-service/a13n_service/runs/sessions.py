@@ -165,7 +165,10 @@ async def list_sessions(
     """Sort the authorized, filtered collection before taking a bounded page."""
     if filters.view == "compact" and filters.sort != "updated_at":
         raise invalid("sort", "Compact Sessions require updated_at ordering")
-    match = predicate(RunRow.search_vector, filters.text_query)
+    match = await predicate(RunRow.search_vector, filters.text_query)
+    needle = filters.q.strip() if filters.q else ""
+    exact_id = needle.startswith(("sess_", "thread_")) and re.fullmatch(OBJECT_ID_PATTERN, needle)
+    text_match = await predicate(RunRow.search_vector, needle) if needle and not exact_id else None
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         query = select(SessionRow).where(
@@ -188,12 +191,11 @@ async def list_sessions(
             query = query.where(SessionRow.app_id.is_(None))
         if filters.title:
             query = query.where(SessionRow.title.icontains(filters.title.strip(), autoescape=True))
-        if filters.q and (needle := filters.q.strip()):
+        if needle:
             by_thread = select(ThreadRow.session_id).where(
                 ThreadRow.workspace_id == scope.workspace_id, ThreadRow.id == needle
             )
             matches = [SessionRow.id == needle, SessionRow.id.in_(by_thread)]
-            exact_id = needle.startswith(("sess_", "thread_")) and re.fullmatch(OBJECT_ID_PATTERN, needle)
             if not exact_id:
                 label_values = func.jsonb_each_text(SessionRow.labels).table_valued("key", "value")
                 matches.extend(
@@ -209,7 +211,6 @@ async def list_sessions(
                         .exists(),
                     ]
                 )
-                text_match = predicate(RunRow.search_vector, needle)
                 if text_match is not None:
                     matches.append(
                         SessionRow.id.in_(

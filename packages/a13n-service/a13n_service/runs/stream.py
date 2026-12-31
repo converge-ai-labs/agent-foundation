@@ -95,6 +95,10 @@ KEEPALIVE_SECONDS = 15
 BUILDS = 4
 # Display objects kept for the followers of the same runs; a key never names other bytes.
 CACHED_OBJECTS = 64
+CACHED_OBJECT_BYTES = 16 * 1024 * 1024
+CACHED_OBJECT_SECONDS = 60.0
+
+type _ObjectIdentity = tuple[str, str, int]
 
 STREAM_PREFIX = "a13n:thread:"
 
@@ -403,7 +407,9 @@ class SessionHub:
         self.joined = asyncio.Event()
         self.nudged = asyncio.Event()
         self.builds = asyncio.Semaphore(BUILDS)
-        self.objects: OrderedDict[str, asyncio.Task[bytes]] = OrderedDict()
+        self.inflight: dict[_ObjectIdentity, asyncio.Task[bytes]] = {}
+        self.objects: OrderedDict[_ObjectIdentity, tuple[float, bytes]] = OrderedDict()
+        self.object_bytes = 0
 
     async def run(self) -> None:
         async with asyncio.TaskGroup() as group:
@@ -450,6 +456,9 @@ class SessionHub:
             del self.sessions[reader.scope]
             for thread_id in watched.threads:
                 self._remove(thread_id, reader.scope)
+            if not self.sessions:
+                self.objects.clear()
+                self.object_bytes = 0
 
     def _remove(self, thread_id: str, scope: Scope) -> None:
         key = stream_key(thread_id)
@@ -698,14 +707,33 @@ class SessionHub:
 
     async def _object(self, ref: Pointer | PageRef | ContentObject) -> bytes:
         """The verified bytes an object reference names, read once for every reader that needs them now."""
-        task = self.objects.get(ref.key)
-        if task is None or (task.done() and task.exception() is not None):
-            task = asyncio.ensure_future(checkpoints.load(self.runtime.objects, ref))
-            self.objects[ref.key] = task
-            while len(self.objects) > CACHED_OBJECTS:
-                self.objects.popitem(last=False)
-        self.objects.move_to_end(ref.key)
+        key = (ref.key, ref.digest, ref.size)
+        if (cached := self.objects.get(key)) is not None:
+            expires, data = cached
+            if time.monotonic() < expires:
+                self.objects.move_to_end(key)
+                return data
+            del self.objects[key]
+            self.object_bytes -= len(data)
+        task = self.inflight.get(key)
+        if task is None:
+            task = self.inflight[key] = asyncio.create_task(self._load_object(key, ref))
+            # A shielded read can finish after all its waiters disconnect.
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
         return await asyncio.shield(task)
+
+    async def _load_object(self, key: _ObjectIdentity, ref: Pointer | PageRef | ContentObject) -> bytes:
+        try:
+            data = await checkpoints.load(self.runtime.objects, ref)
+            if self.sessions and len(data) <= CACHED_OBJECT_BYTES:
+                self.objects[key] = (time.monotonic() + CACHED_OBJECT_SECONDS, data)
+                self.object_bytes += len(data)
+                while len(self.objects) > CACHED_OBJECTS or self.object_bytes > CACHED_OBJECT_BYTES:
+                    _, (_, evicted) = self.objects.popitem(last=False)
+                    self.object_bytes -= len(evicted)
+            return data
+        finally:
+            del self.inflight[key]
 
     async def _page(self, ref: PageRef) -> Page:
         return Page.model_validate_json(await self._object(ref))

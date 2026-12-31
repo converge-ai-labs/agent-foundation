@@ -22,11 +22,22 @@ from a13n_harness.providers.http_transport import GuardedHTTPTransport
 
 
 @lru_cache(maxsize=8)
-def _cached_cafile_ssl_context(cafile: str, mtime_ns: int) -> ssl.SSLContext:
+def _cached_cafile_ssl_context(cafile: str, mtime_ns: int, capath: str | None) -> ssl.SSLContext:
     del mtime_ns
-    context = ssl.create_default_context(cafile=cafile)
+    context = ssl.create_default_context(cafile=cafile, capath=capath)
     context.set_alpn_protocols(["http/1.1"])
     return context
+
+
+def cafile_ssl_context(cafile: str, *, capath: str | None = None) -> ssl.SSLContext:
+    """Share read-only HTTP/1.1 trust for an explicit CA file until its mtime changes."""
+    try:
+        mtime_ns = os.stat(cafile).st_mtime_ns
+    except OSError:
+        context = ssl.create_default_context(cafile=cafile, capath=capath)
+        context.set_alpn_protocols(["http/1.1"])
+        return context
+    return _cached_cafile_ssl_context(cafile, mtime_ns, capath)
 
 
 def _resolved_tls_verify() -> ssl.SSLContext | bool:
@@ -34,11 +45,7 @@ def _resolved_tls_verify() -> ssl.SSLContext | bool:
         return False
     cafile = os.environ.get("SSL_CERT_FILE")
     if cafile:
-        try:
-            mtime_ns = os.stat(cafile).st_mtime_ns
-        except OSError:
-            return ssl.create_default_context(cafile=cafile)
-        return _cached_cafile_ssl_context(cafile, mtime_ns)
+        return cafile_ssl_context(cafile)
     # SSL_CERT_DIR uses OpenSSL's lazy hash-directory lookup and OS stores use
     # per-client truststore contexts, so keep httpx2's per-client construction.
     return True
@@ -166,7 +173,7 @@ class _ModelHttpClient(httpx2.AsyncClient):
         return self._wrap_transport(super()._init_proxy_transport(*args, **kwargs))
 
     def _wrap_transport(self, transport: httpx2.AsyncBaseTransport) -> httpx2.AsyncBaseTransport:
-        return _ModelIOTransport(self._with_retry(transport))
+        return ContextFreeHTTPTransport(self._with_retry(transport))
 
     def _with_retry(self, transport: httpx2.AsyncBaseTransport) -> httpx2.AsyncBaseTransport:
         retry = self._model_retry
@@ -190,8 +197,8 @@ class _ModelHttpClient(httpx2.AsyncClient):
         )
 
 
-class _ModelIOTransport(httpx2.AsyncBaseTransport):
-    """Keep the Run out of long-lived network callback contexts."""
+class ContextFreeHTTPTransport(httpx2.AsyncBaseTransport):
+    """Keep the Run out of HTTP transport callbacks and network timers."""
 
     def __init__(self, transport: httpx2.AsyncBaseTransport) -> None:
         self._transport = transport
@@ -202,7 +209,7 @@ class _ModelIOTransport(httpx2.AsyncBaseTransport):
         with set_current_run_context(None):
             response = await self._transport.handle_async_request(request)
         if isinstance(response.stream, httpx2.AsyncByteStream):
-            response.stream = _ModelIOStream(response.stream)
+            response.stream = _ContextFreeHTTPStream(response.stream)
         return response
 
     async def __aenter__(self) -> Self:
@@ -224,7 +231,7 @@ class _ModelIOTransport(httpx2.AsyncBaseTransport):
             await self._transport.aclose()
 
 
-class _ModelIOStream(httpx2.AsyncByteStream):
+class _ContextFreeHTTPStream(httpx2.AsyncByteStream):
     def __init__(self, stream: httpx2.AsyncByteStream) -> None:
         self._stream = stream
 

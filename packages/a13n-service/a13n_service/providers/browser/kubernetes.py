@@ -9,15 +9,13 @@ import json
 import secrets
 from datetime import UTC, datetime
 from ipaddress import ip_address
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlencode
 
 from a13n_harness.capabilities.browser.cdp import Chromium
 from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize
 from a13n_harness.providers.environment.kubernetes.configuration import ClusterProfile, DNSLabel
 from a13n_harness.providers.environment.kubernetes.runtime import open_cluster_client, profile_fingerprint
-from kubernetes_asyncio.client import ApiClient, ApiException
-from kubernetes_asyncio.config.config_exception import ConfigException
 from pydantic import BaseModel, ConfigDict, Field
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
@@ -30,6 +28,9 @@ from .definition import (
     ViewerGrant,
     display_description,
 )
+
+if TYPE_CHECKING:
+    from kubernetes_asyncio.client import ApiClient
 
 PREFIX = "browsers.a13n.dev/"
 OWNER = PREFIX + "owner"
@@ -94,6 +95,8 @@ class Kubernetes:
         return {OWNER: self.cluster.ownership_id, ALLOCATION: self.name(allocation_id)}
 
     async def call(self, kind: str, method: str, name: str = "", body: dict | None = None) -> Any:
+        from kubernetes_asyncio.client.exceptions import ApiException
+
         prefix, resource = RESOURCES[kind]
         path = f"{prefix}/namespaces/{self.config.namespace}/{resource}"
         if name:
@@ -599,6 +602,8 @@ async def open_provider(config: Configuration, clusters: dict[str, Cluster]) -> 
     cluster = clusters.get(config.cluster)
     if cluster is None or config.namespace not in cluster.namespaces:
         raise BrowserProviderError("kubernetes_cluster_not_allowed", certainty="not_dispatched")
+    from kubernetes_asyncio.config.config_exception import ConfigException
+
     try:
         async with asyncio.timeout(cluster.request_timeout_seconds):
             api = await open_cluster_client(cluster)

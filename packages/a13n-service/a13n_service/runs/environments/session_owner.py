@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from a13n_envd_client import EIPDeviceConnection, EIPSession
 from a13n_envd_client.eip.v1 import AllowlistDestinations, EgressMode, EgressPolicy, ErrorType, SessionDescriptor
 from a13n_envd_client.errors import EIPMethodError
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.envd_policy import EnvdBoundaryRequirement
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.session_recovery import (
@@ -252,7 +253,7 @@ class SessionOwner:
         initial_snapshot: Snapshot | None = None,
     ) -> Snapshot:
         try:
-            async with asyncio.timeout(self.runtime.settings.environments.credential_sync_timeout_seconds):
+            async with context_free_timeout(self.runtime.settings.environments.credential_sync_timeout_seconds):
                 snapshot = await self._sync(session, mount, initial_snapshot=initial_snapshot)
         except LeaseLost:
             raise
@@ -345,7 +346,7 @@ class SessionOwner:
                 assert self._head is not None
                 await self._save(self._head.model_copy(update={"session_version": mount.session_version}))
             try:
-                async with asyncio.timeout(self.runtime.settings.environments.credential_sync_timeout_seconds):
+                async with context_free_timeout(self.runtime.settings.environments.credential_sync_timeout_seconds):
                     snapshot = await credentials.load(self.runtime, self.scope, mount.session_configuration)
             except TimeoutError:
                 raise EnvironmentError("Credential preparation timed out", code="credential_sync_timeout") from None

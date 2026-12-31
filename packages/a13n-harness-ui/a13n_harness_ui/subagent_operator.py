@@ -222,6 +222,10 @@ class _ChildIdentity:
     model: ChildExecutionModel
 
 
+def _identity_key(head: ChildExecutionHead) -> tuple[str, str, ObjectRef]:
+    return head.parent_thread_id, head.child_thread_id, head.run_composition
+
+
 @dataclass(frozen=True, slots=True)
 class ParentRunScope:
     """Exact active parent correlation and immutable composition authority."""
@@ -350,7 +354,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         self._parents: dict[tuple[str, str, str], ParentRunScope] = {}
         self._active: dict[str, _ActiveSegment] = {}
         self._completion_continuations: dict[str, _CompletionContinuation] = {}
-        self._execution_identities: OrderedDict[tuple[str, ObjectRef], _ChildIdentity] = OrderedDict()
+        self._execution_identities: OrderedDict[tuple[str, str, ObjectRef], _ChildIdentity] = OrderedDict()
         self._changed = Event()
         self._task_group_context: Any | None = None
         self._task_group: TaskGroup | None = None
@@ -925,7 +929,26 @@ class HarnessUiSubagentOperator(SubagentOperator):
         if parent is None:
             raise RunCoordinationError("Parent Thread does not exist.", code="thread_missing")
         root_thread_id = await self._root_thread_id(parent)
-        projections = tuple([await self._execution_projection(head, root_thread_id=root_thread_id) for head in visible])
+        # Keep hits used by this page alive across concurrent LRU eviction.
+        identities = {
+            key: identity
+            for head in visible
+            if (identity := self._execution_identities.get(key := _identity_key(head))) is not None
+        }
+        for key in identities:
+            self._execution_identities.move_to_end(key)
+        first_by_child = await self._store.child_executions.first_for_children(
+            head.child_thread_id for head in visible if _identity_key(head) not in identities
+        )
+        compositions: dict[ObjectRef, ResolvedRunComposition] = {}
+        projections = []
+        for head in visible:
+            identity = identities.get(_identity_key(head))
+            if identity is None:
+                identity = await self._execution_identity(
+                    head, first_by_child=first_by_child, compositions=compositions
+                )
+            projections.append(await self._execution_projection(head, root_thread_id=root_thread_id, identity=identity))
         next_cursor = None
         if len(heads) > limit:
             last = visible[-1]
@@ -938,7 +961,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 )
             )
         return ChildExecutionPage(
-            executions=projections,
+            executions=tuple(projections),
             total=total,
             next_cursor=next_cursor,
         )
@@ -1902,7 +1925,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         prepared: _PreparedSegment,
         active: _ActiveSegment,
     ) -> tuple[HarnessRunResult[Any], CompactChildDisplay, tuple[AguiEvent, ...]]:
-        observer = HarnessAguiStreamObserver()
+        observer = HarnessAguiStreamObserver(retain_events=False)
         tool_images = ToolImageCollector(
             run_id=prepared.stream.run_id, thread_id=prepared.state.thread_id, files=self._thread_files
         )
@@ -2448,29 +2471,37 @@ class HarnessUiSubagentOperator(SubagentOperator):
             current = parent
         return current.thread_id
 
-    async def _execution_identity(self, head: ChildExecutionHead) -> _ChildIdentity:
-        key = (head.child_thread_id, head.run_composition)
+    async def _execution_identity(
+        self,
+        head: ChildExecutionHead,
+        *,
+        first_by_child: dict[str, ChildExecutionHead] | None = None,
+        compositions: dict[ObjectRef, ResolvedRunComposition] | None = None,
+    ) -> _ChildIdentity:
+        key = _identity_key(head)
         if (identity := self._execution_identities.get(key)) is not None:
             self._execution_identities.move_to_end(key)
             return identity
-        first = await self._store.child_executions.first_for_child(head.child_thread_id)
+        first = (
+            await self._store.child_executions.first_for_child(head.child_thread_id)
+            if first_by_child is None
+            else first_by_child.get(head.child_thread_id)
+        )
         if first is None or first.parent_thread_id != head.parent_thread_id:
             raise RunCoordinationError(
                 "The child execution lineage is incomplete.",
                 code="subagent_execution_unavailable",
             )
-        initial = await self._store.objects.read_model(
-            first.run_composition,
-            ResolvedRunComposition,
-        )
-        current = (
-            initial
-            if head.run_composition == first.run_composition
-            else await self._store.objects.read_model(
-                head.run_composition,
-                ResolvedRunComposition,
-            )
-        )
+
+        async def read(ref: ObjectRef) -> ResolvedRunComposition:
+            if compositions is None:
+                return await self._store.objects.read_model(ref, ResolvedRunComposition)
+            if (composition := compositions.get(ref)) is None:
+                composition = compositions[ref] = await self._store.objects.read_model(ref, ResolvedRunComposition)
+            return composition
+
+        initial = await read(first.run_composition)
+        current = initial if head.run_composition == first.run_composition else await read(head.run_composition)
         if initial.thread_id != head.child_thread_id or current.thread_id != head.child_thread_id:
             raise RunCoordinationError(
                 "The child composition belongs to another Thread.",
@@ -2500,8 +2531,10 @@ class HarnessUiSubagentOperator(SubagentOperator):
         *,
         root_thread_id: str | None = None,
         include_activity: bool = False,
+        identity: _ChildIdentity | None = None,
     ) -> ChildExecutionView:
-        identity = await self._execution_identity(head)
+        if identity is None:
+            identity = await self._execution_identity(head)
         activity = None
         display = None
         if include_activity:

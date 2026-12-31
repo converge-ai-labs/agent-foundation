@@ -64,3 +64,29 @@ async def test_local_put_keeps_ownership_until_the_disk_publishes(tmp_path, monk
         finally:
             release.set()
     assert returned.is_set() and await store.get("object") == b"complete"
+
+
+async def test_local_key_pages_are_lexicographic_and_skip_unrelated_directories(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    keys = ["runs/a-1/obj", "runs/a/a", "runs/a/b", "runs/b", "runs/z/obj", "other/z"]
+    for key in [*keys, "runs/.unfinished"]:
+        path = tmp_path / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    store = LocalObjects(tmp_path, max_bytes=1024, timeout=1)
+    assert await store.keys("runs", limit=100) == sorted(keys[:-1])
+    assert await store.keys("runs", limit=1, after="runs/a/a") == ["runs/a/b"]
+
+    scanned = []
+    original = os.scandir
+
+    def scan(directory):
+        scanned.append(Path(directory).relative_to(tmp_path).as_posix())
+        return original(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", scan)
+        assert await store.keys("runs", limit=1, after="runs/a/a") == ["runs/a/b"]
+    assert scanned == ["runs", "runs/a"]

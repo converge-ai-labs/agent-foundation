@@ -186,7 +186,7 @@ def fast_canonical_json(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
         return
 
     read_path = objects.ImmutableObjectStore._read_path
-    envelope_cache: dict[tuple[Path, int, int, int, int, int, int], objects.ObjectEnvelope] = {}
+    envelope_cache: dict[tuple[Path, int, int, int, int, int, int], tuple[objects.ObjectEnvelope, bytes | None]] = {}
 
     def cache_key(self: objects.ImmutableObjectStore, path: Path):
         try:
@@ -195,16 +195,16 @@ def fast_canonical_json(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
             return None
         return (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, self._settings.max_object_bytes)
 
-    def cached_read_path(self: objects.ImmutableObjectStore, path: Path) -> objects.ObjectEnvelope:
+    def cached_read_path(self: objects.ImmutableObjectStore, path: Path) -> tuple[objects.ObjectEnvelope, bytes | None]:
         key = cache_key(self, path)
         if key is not None and (cached := envelope_cache.get(key)) is not None:
-            return cached.model_copy(deep=True)
-        envelope = read_path(self, path)
+            return cached[0].model_copy(deep=True), cached[1]
+        envelope, serialized = read_path(self, path)
         if key is not None and cache_key(self, path) == key:
             if len(envelope_cache) >= 512:
                 envelope_cache.clear()
-            envelope_cache[key] = envelope.model_copy(deep=True)
-        return envelope
+            envelope_cache[key] = (envelope.model_copy(deep=True), serialized)
+        return envelope, serialized
 
     monkeypatch.setattr(objects.ImmutableObjectStore, "_read_path", cached_read_path)
 

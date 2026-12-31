@@ -11,6 +11,7 @@ from contextlib import suppress
 from typing import Literal
 from uuid import uuid4
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.commands import (
     BoundProcessHandle,
     CommandRequest,
@@ -216,7 +217,7 @@ class DockerProcesses:
         stdout_offset, stderr_offset = stdout_start_offset or 0, stderr_start_offset or 0
         if wait_seconds:
             with suppress(TimeoutError):
-                async with asyncio.timeout(wait_seconds):
+                async with context_free_timeout(wait_seconds):
                     while (
                         not record.stdout.closed
                         and stdout_offset == len(record.stdout.data)
@@ -311,7 +312,7 @@ class DockerProcesses:
             raise EnvironmentError("Invalid process wait", code="environment_request_invalid")
         info = await self.inspect(handle)
         try:
-            async with asyncio.timeout(timeout_seconds):
+            async with context_free_timeout(timeout_seconds):
                 while info.status.phase in {"starting", "running"}:
                     await asyncio.sleep(0.05)
                     info = await self.inspect(handle)

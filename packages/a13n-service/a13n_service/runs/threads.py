@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic.experimental.missing_sentinel import MISSING
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer, load_only
+from sqlalchemy.orm import load_only
 
 from a13n_service.execution_policy import ExecutionOverride
 from a13n_service.infra import cursors, reads
@@ -45,11 +45,8 @@ async def get_thread(
     thread_id: str,
     *,
     lock: bool | Literal["acceptance"] = False,
-    history: bool = True,
 ) -> ThreadRow:
     query = select(ThreadRow).where(ThreadRow.workspace_id == workspace_id, ThreadRow.id == thread_id)
-    if not history:
-        query = query.options(defer(ThreadRow.message_history, raiseload=True))
     if lock:
         # Acceptance serializes writers but lets a concurrent fork validate its foreign key to its origin.
         query = query.with_for_update(key_share=lock == "acceptance").execution_options(populate_existing=True)
@@ -141,17 +138,13 @@ async def list_threads(
     event_target: bool = False,
 ) -> ThreadPage | ThreadSummaryPage:
     """Oldest first, so a session opens at its first thread and child threads follow their parents."""
-    match = predicate(RunRow.search_vector, text_query)
+    match = await predicate(RunRow.search_vector, text_query)
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        query = (
-            select(ThreadRow)
-            .options(defer(ThreadRow.message_history, raiseload=True))
-            .where(
-                ThreadRow.workspace_id == scope.workspace_id,
-                ThreadRow.purpose == "conversation",
-                label_filter(ThreadRow.labels, list(label)),
-            )
+        query = select(ThreadRow).where(
+            ThreadRow.workspace_id == scope.workspace_id,
+            ThreadRow.purpose == "conversation",
+            label_filter(ThreadRow.labels, list(label)),
         )
         if view == "compact":
             query = query.options(
@@ -222,7 +215,6 @@ async def get(storage: Storage, actor: Principal, workspace_id: str, thread_id: 
         rows = (
             await session.execute(
                 select(ThreadRow, ThreadEnvironmentRow, EnvironmentRow)
-                .options(defer(ThreadRow.message_history, raiseload=True))
                 .outerjoin(ThreadEnvironmentRow, ThreadEnvironmentRow.thread_id == ThreadRow.id)
                 .outerjoin(EnvironmentRow, EnvironmentRow.id == ThreadEnvironmentRow.environment_id)
                 .where(ThreadRow.workspace_id == scope.workspace_id, ThreadRow.id == thread_id)

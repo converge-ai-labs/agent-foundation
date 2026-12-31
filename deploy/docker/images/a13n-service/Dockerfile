@@ -114,6 +114,7 @@ RUN mkdir -p /app/var/objects \
 ENV PATH="/app/.venv/bin:${PATH}" \
     PYTHONFAULTHANDLER=1 \
     PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2 \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 # BUILD_VERSION labels the artifact; the package itself owns its runtime version.

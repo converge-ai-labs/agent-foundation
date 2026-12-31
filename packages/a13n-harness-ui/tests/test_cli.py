@@ -335,3 +335,33 @@ def test_webui_dispatches_to_one_web_host_app(
     assert factory_calls[0]["codex_login"] is None
     assert factory_calls[0]["grok_login"] is None
     assert "listener-secret" not in repr(CliRequest(web_api_key="listener-secret"))
+
+
+@pytest.mark.parametrize(
+    "platform,libc,configured,expected",
+    [("linux", "glibc", None, 1), ("linux", None, None, 0), ("darwin", "glibc", None, 0), ("linux", "glibc", "8", 0)],
+)
+def test_malloc_arena_default_is_process_local(monkeypatch, platform, libc, configured, expected):
+    import ctypes
+    import os
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    mallopt = Mock()
+    monkeypatch.setattr(cli_module.sys, "platform", platform)
+    monkeypatch.setattr(os, "confstr", lambda _: libc, raising=False)
+    monkeypatch.setattr(ctypes, "CDLL", lambda _: SimpleNamespace(mallopt=mallopt))
+    if configured is None:
+        monkeypatch.delenv("MALLOC_ARENA_MAX", raising=False)
+    else:
+        monkeypatch.setenv("MALLOC_ARENA_MAX", configured)
+    cli_module._limit_malloc_arenas.cache_clear()
+    try:
+        cli_module._limit_malloc_arenas()
+        cli_module._limit_malloc_arenas()
+    finally:
+        cli_module._limit_malloc_arenas.cache_clear()
+    assert mallopt.call_count == expected
+    if expected:
+        mallopt.assert_called_once_with(-8, 2)
+    assert os.environ.get("MALLOC_ARENA_MAX") == configured

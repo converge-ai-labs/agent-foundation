@@ -53,7 +53,7 @@ async def _target(
     lock: bool = False,
 ) -> tuple[ThreadRow, ToolExecutionRow, ExternalExecutionState]:
     await workspace_scope(session, actor, workspace_id, "run")
-    thread = await get_thread(session, workspace_id, thread_id, lock=lock, history=False)
+    thread = await get_thread(session, workspace_id, thread_id, lock=lock)
     if thread.archived_at is not None:
         raise conflict("thread", thread_id, "archived")
     row = await views.execution_row(session, thread.id, execution_id, lock=lock)
@@ -129,7 +129,7 @@ async def cancel(
 ) -> views.ExecutionView:
     async with transaction(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "run")
-        thread = await get_thread(session, workspace_id, thread_id, lock=True, history=False)
+        thread = await get_thread(session, workspace_id, thread_id, lock=True)
         row = await views.execution_row(session, thread_id, execution_id, lock=True)
         if (external := external_state(row)) is not None:
             _require_responder(actor, external)

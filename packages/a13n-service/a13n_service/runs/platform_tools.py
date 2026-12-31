@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import httpx2
 from a13n_harness import AgentContext
 from a13n_harness.mcp import MCPServer, ToolsetFactory
+from a13n_harness.models.transport import ContextFreeHTTPTransport
 from a13n_harness.tools.diagnostics import tool_error_text
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
 from pydantic import ValidationError
@@ -113,6 +114,7 @@ async def platform_capability(
         follow_redirects=False,
         timeout=60,
         trust_env=False,
+        transport=ContextFreeHTTPTransport(httpx2.AsyncHTTPTransport(trust_env=False)),
     )
     native = MCPToolset(
         url,

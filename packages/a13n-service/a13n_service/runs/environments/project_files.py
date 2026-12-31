@@ -188,7 +188,7 @@ async def selection(
     actions: Set[Action],
 ) -> tuple[WorkspaceScope, EnvironmentMount]:
     scope = await workspace_scope(session, actor, workspace_id, "run")
-    thread = await get_thread(session, workspace_id, thread_id, history=False)
+    thread = await get_thread(session, workspace_id, thread_id)
     require_open(thread)
     if environment.workspace_id != workspace_id:
         raise not_found("mount", name)
