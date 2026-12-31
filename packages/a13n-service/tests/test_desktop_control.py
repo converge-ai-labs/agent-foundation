@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
 
+import anyio
 import pytest
 from a13n_harness.environment.models import EnvironmentState
 from a13n_service.infra.db import lock, now, transaction
@@ -293,18 +294,25 @@ async def test_inline_control_owns_intent_before_maintenance_can_claim(service, 
         assert returned.control == "automation"
 
 
-async def test_inline_reconcile_error_releases_desktop_dispatch_reservation(service, desktop, monkeypatch):
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_inline_reconcile_error_releases_desktop_dispatch_reservation(service, desktop, monkeypatch, cancelled):
     _, environment_id, actor, _, _, _ = desktop
     runtime, workspace_id = service.runtime, service.tenant.workspace_id
     human = await begin(service, desktop)
 
+    scope = anyio.CancelScope()
+
     async def unavailable(*args, **kwargs):
+        if cancelled:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
         raise RuntimeError("reconcile interrupted before claiming guest I/O")
 
     with monkeypatch.context() as patch:
         patch.setattr(control, "reconcile", unavailable)
-        with pytest.raises(RuntimeError, match="before claiming"):
+        with scope if cancelled else pytest.raises(RuntimeError, match="before claiming"):
             await control.handback(runtime, actor, workspace_id, environment_id, if_match=etag(human.id, human.version))
+    assert scope.cancelled_caught == cancelled
     sweep = maintenance.Maintenance(runtime)
     await sweep()
     (work,) = [task for task in runtime.tasks.pending if task.get_name() == f"desktop-control-{human.id}"]

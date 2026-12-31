@@ -433,6 +433,9 @@ async def reconcile(
         row = await find(session, workspace_id, browser_id, lock=True)
         if row.claim_id != claim_id or row.status != phase:
             return
+        # Wake a pending control action parked on this claim, preserving other dispatch reservations.
+        if row.control in {"draining", "returning"} and row.control_due_at == row.claim_until:
+            row.control_due_at = await now(session)
         row.claim_id = row.claim_until = None
         if row.generation != selected.generation:
             return

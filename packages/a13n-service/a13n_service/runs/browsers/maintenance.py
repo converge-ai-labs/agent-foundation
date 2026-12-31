@@ -94,7 +94,7 @@ class ControlMaintenance:
             task.add_done_callback(self.inflight.discard)
 
     async def _bounded_one(self, workspace_id: str, browser_id: str, lease: datetime) -> None:
-        async with asyncio.timeout(control.claim_window(self.runtime).total_seconds() + 5):
+        with anyio.fail_after(control.claim_window(self.runtime).total_seconds() + 5):
             try:
                 with item("maintain_browser_control"):
                     await control.reconcile_reserved(self.runtime, workspace_id, browser_id, lease)

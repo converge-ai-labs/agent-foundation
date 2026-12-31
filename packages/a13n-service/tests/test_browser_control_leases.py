@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import pytest
 from a13n_harness.capabilities.browser import BrowserHumanControl, BrowserRuntimeChanged
 from a13n_service.distribution import OSS
@@ -160,8 +161,43 @@ async def test_inline_control_owns_intent_before_maintenance_can_claim(service, 
         assert response.status_code == 200 and response.json()["control"] == "automation"
 
 
-@pytest.mark.parametrize("step", ["prepare", "reconcile"])
-async def test_inline_failure_releases_browser_dispatch_reservation(service, runs_kit, replica, monkeypatch, step):
+async def test_ready_inspection_releases_waiting_takeover_before_claim_expires(service, runs_kit, replica, monkeypatch):
+    supplier, browser = await setup(service, runs_kit)
+    runtime, other = service.runtime, replica()
+    workspace_id, browser_id = browser["workspace_id"], browser["id"]
+    await control.lifecycle.prepare(runtime, workspace_id, browser_id)
+    entered, finish = asyncio.Event(), asyncio.Event()
+    original = supplier.inspect
+
+    async def inspect(*args):
+        entered.set()
+        await finish.wait()
+        return await original(*args)
+
+    monkeypatch.setattr(supplier, "inspect", inspect)
+    inspecting = asyncio.create_task(control.lifecycle.reconcile(other, workspace_id, browser_id, inspect_ready=True))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        taken = await command(service, runs_kit, browser_id, "takeover", lease_seconds=60)
+        pending = await read(runtime, browser)
+        assert taken["control"] == "draining" and not supplier.grants
+        assert pending.claim_until > pending.control_expires_at
+    finally:
+        finish.set()
+        await asyncio.wait_for(inspecting, 5)
+
+    dispatcher = maintenance.ControlMaintenance(other)
+    await dispatcher()
+    await asyncio.gather(*dispatcher.inflight)
+    assert (await read(runtime, browser)).control == "human"
+    response = await service.client.post(f"{service.api}/browsers/{browser_id}/viewer")
+    assert response.status_code == 200 and response.json()["episode"] == taken["episode"]
+
+
+@pytest.mark.parametrize(("step", "cancelled"), [("prepare", False), ("reconcile", False), ("reconcile", True)])
+async def test_inline_failure_releases_browser_dispatch_reservation(
+    service, runs_kit, replica, monkeypatch, step, cancelled
+):
     _, browser = await setup(service, runs_kit)
     runtime = service.runtime
     workspace_id, browser_id = browser["workspace_id"], browser["id"]
@@ -171,13 +207,19 @@ async def test_inline_failure_releases_browser_dispatch_reservation(service, run
         row = await session.get_one(BrowserRow, browser_id)
         match = etag(row.id, row.version)
 
+    scope = anyio.CancelScope()
+
     async def fail(*args, **kwargs):
+        if cancelled:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
         raise RuntimeError("dispatch interrupted before claiming provider I/O")
 
     with monkeypatch.context() as patch:
         patch.setattr(control.lifecycle if step == "prepare" else control, step, fail)
-        with pytest.raises(RuntimeError, match="before claiming"):
+        with scope if cancelled else pytest.raises(RuntimeError, match="before claiming"):
             await control.takeover(runtime, actor, workspace_id, browser_id, BrowserTakeover(), if_match=match)
+    assert scope.cancelled_caught == cancelled
     async with transaction(runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser_id)
         current = await now(session)

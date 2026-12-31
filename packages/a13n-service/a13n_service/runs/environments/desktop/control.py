@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
+import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -302,10 +303,11 @@ async def reconcile_reserved(runtime: Runtime, control_id: str, lease: datetime)
         await reconcile(runtime, control_id, lease=lease)
     finally:
         # If we did not reach a guest claim, release only our own dispatch reservation.
-        async with transaction(runtime.storage) as session:
-            row = await lock(session, DesktopControlRow, control_id)
-            if row is not None and row.due_at == lease:
-                row.due_at = None
+        with anyio.move_on_after(5, shield=True):
+            async with transaction(runtime.storage) as session:
+                row = await lock(session, DesktopControlRow, control_id)
+                if row is not None and row.due_at == lease:
+                    row.due_at = None
 
 
 async def reconcile(runtime: Runtime, control_id: str, *, lease: datetime | None = None) -> None:

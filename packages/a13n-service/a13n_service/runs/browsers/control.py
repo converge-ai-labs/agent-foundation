@@ -265,11 +265,12 @@ async def reconcile_reserved(
             await lifecycle.prepare(runtime, workspace_id, browser_id)
         await reconcile(runtime, workspace_id, browser_id, lease=lease)
     finally:
-        async with transaction(runtime.storage) as session:
-            row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
-            if row.control_due_at == lease:
-                current = await now(session)
-                row.control_due_at = next_control_due(runtime, row, current)
+        with anyio.move_on_after(5, shield=True):
+            async with transaction(runtime.storage) as session:
+                row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
+                if row.control_due_at == lease:
+                    current = await now(session)
+                    row.control_due_at = next_control_due(runtime, row, current)
 
 
 def next_control_due(runtime: Runtime, row: BrowserRow, current: datetime) -> datetime | None:
