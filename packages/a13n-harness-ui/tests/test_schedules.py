@@ -574,15 +574,22 @@ async def test_generated_retention_and_active_self_deletion(tmp_path: Path, monk
             if not deleting:
                 yield "Run retained"
                 return
-            if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+            if not returns:
+                yield {0: DeltaToolCall(name="list_schedules", json_args="{}", tool_call_id="self-list")}
+                return
+            if returns[-1].tool_name == "delete_schedule":
+                assert returns[-1].content == {"schedule_id": schedule_id, "deletion_requested": True}
                 requested.set()
                 await release.wait()
                 yield "Deleted the Schedule"
                 return
+            (definition,) = returns[-1].content["items"]
+            assert definition["schedule_id"] == schedule_id
             yield {
                 0: DeltaToolCall(
                     name="delete_schedule",
-                    json_args=json.dumps({"schedule_id": schedule_id}),
+                    json_args=json.dumps({"schedule_id": schedule_id, "expected_version": definition["version"]}),
                     tool_call_id="self-delete",
                 )
             }
@@ -1265,3 +1272,542 @@ async def test_graceful_restart_adopts_exact_scheduled_receipt(tmp_path: Path, m
         assert saved.last_execution.execution_id == finished.receipt_id
         assert saved.last_execution.schedule_origin == first.origin
         assert calls == 2
+
+
+_SCHEDULE_CALLS = {"list_schedules", "create_schedule", "update_schedule", "delete_schedule", "inspect_schedule_runs"}
+_SCHEDULE_DENIED = "schedule_mutation_disallowed_in_scheduled_run"
+
+
+def _schedule_tools(controller, thread, *, origin=None, spill=None):
+    from types import SimpleNamespace
+
+    from a13n_harness_ui.schedules.capability import ScheduleCapability
+    from a13n_harness_ui.schedules.controller import ScheduleActor
+
+    actor = ScheduleActor(thread.thread_id, thread.configuration.project_id, origin)
+    tools = ScheduleCapability(controller, actor).get_toolset().tools
+    ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=thread.thread_id, _spill_tool_result=spill))
+
+    async def call(tool_name, **arguments):
+        schema = tools[tool_name].function_schema
+        return await schema.call(schema.validator.validate_python(arguments), ctx)
+
+    return call
+
+
+async def test_interactive_schedule_targets_include_other_roots_and_bot(tmp_path: Path) -> None:
+    from a13n_harness_ui.bot_models import BOT_THREAD_ID
+    from a13n_harness_ui.surfaces import ThreadMetadataMutation, ThreadMetadataPatch
+
+    root = _write_configuration(tmp_path, allow_agent_creation=True)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        source = await app.create_thread()
+        other = await app.create_thread()
+        coordinator = await app.create_thread(coordinator=True)
+        worker = await app.create_thread(coordinator_thread_id=coordinator.thread_id)
+        archived = await app.create_thread()
+        await app.update_thread_metadata(
+            thread_id=archived.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=archived.metadata_version, patch=ThreadMetadataPatch(archived=True)
+            ),
+        )
+        live = await app._threads.live_thread(configuration_root=root.parent)
+        memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-primary")
+        app_chat = await app.create_thread(app_id="fixture")
+        hidden = await app.create_thread(hidden=True)
+        record = await app._threads.get(source.thread_id)
+        generated = await app._threads._create(
+            configuration=record.configuration,
+            title="Generated",
+            hidden=True,
+            schedule_id="sch_fixture",
+            schedule_occurrence_id="occ_fixture",
+        )
+        child = await app._store.threads.create(
+            thread_id="thread_" + "a" * 32,
+            configuration=record.configuration.model_copy(
+                update={"working_directory_mode": "custom", "local_roots": (str(tmp_path),)}
+            ),
+            initial_state=record.initial_state,
+            parent_thread_id=source.thread_id,
+        )
+        call = _schedule_tools(app.schedules(), source)
+        command = {"name": "Check", "prompt": "Summarize", "rule": {"kind": "once", "in_minutes": 60}}
+        for target, thread_id in (
+            ("self", source.thread_id),
+            (other.thread_id, other.thread_id),
+            (coordinator.thread_id, coordinator.thread_id),
+            (BOT_THREAD_ID, BOT_THREAD_ID),
+        ):
+            result = await call("create_schedule", **command, target=target)
+            assert result["target"] == {"mode": "thread", "thread_id": thread_id}
+        new = await call("create_schedule", **command, target="new")
+        assert new["target"] == {
+            "mode": "new_thread",
+            "project_id": "project-main",
+            "agent_id": "agent-assistant",
+            "model_id": "model-primary",
+        }
+        for target in (worker, live, memory, app_chat, child, generated, hidden):
+            assert (await call("create_schedule", **command, target=target.thread_id))[
+                "error_code"
+            ] == "schedule_target_ineligible"
+        assert (await call("create_schedule", **command, target=archived.thread_id))["error_code"] == "target_archived"
+        assert (await call("create_schedule", **command, target="thread_missing"))[
+            "error_code"
+        ] == "schedule_target_ineligible"
+        for override in ({"project_id": None}, {"agent_id": "agent-assistant"}, {"model_id": "model-primary"}):
+            assert (await call("create_schedule", **command, target=other.thread_id, **override))[
+                "error_code"
+            ] == "schedule_target_ineligible"
+        assert len((await call("list_schedules"))["items"]) == 5
+
+
+async def test_schedule_list_is_paginated_filtered_disclosed_and_occurrence_scoped(tmp_path: Path) -> None:
+    import json
+
+    from a13n_harness.toolsets.output import tool_output_size
+    from a13n_harness_ui.schedules.models import ScheduleUpdate
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    root = _write_configuration(tmp_path)
+    (root.parent / "projects" / "other.yaml").write_text(
+        f'schema_version: "1"\nkind: project\nid: project-other\nname: Other\nroots:\n  - path: {tmp_path}\n'
+    )
+    files = {}
+
+    async def spill(data: bytes, *, suffix: str):
+        files["/schedules.json"] = data
+        return {"alias": "fixture", "path": "/schedules.json"}
+
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        source = await app.create_thread()
+        target = await app.create_thread(defaults=RootThreadDefaults(project_id="project-other"))
+        controller = app.schedules()
+        call = _schedule_tools(controller, source, spill=spill)
+        command = ScheduleCreate(
+            name="Attached elsewhere",
+            prompt="Small",
+            target=ExistingThread(thread_id=target.thread_id),
+            rule=IntervalRule(kind="interval", interval_seconds=3600),
+        )
+        attached = await controller.create(command)
+        generated = await controller.create(
+            command.model_copy(
+                update={
+                    "name": "Generated elsewhere",
+                    "target": NewThread(project_id="project-other"),
+                    "status": "paused",
+                }
+            )
+        )
+        large = await controller.create(command.model_copy(update={"name": "Large", "prompt": "x" * 65_536}))
+        page = await call("list_schedules", limit=1)
+        assert page["next_cursor"] and tool_output_size(page) <= 12_000
+        assert not page["items"]
+        assert json.loads(files[page["disclosure"]["output_file"]["path"]])["items"][0]["prompt"] == large.prompt
+        older = await call("list_schedules", limit=2, cursor=page["next_cursor"])
+        assert [item["schedule_id"] for item in older["items"]] == [generated.schedule_id, attached.schedule_id]
+        assert older["next_cursor"] is None
+        await controller.update(large.schedule_id, ScheduleUpdate(expected_version=large.version, prompt="Short"))
+        for filters, expected in (
+            ({"status": "paused"}, [generated.schedule_id]),
+            ({"thread_id": target.thread_id}, [large.schedule_id, attached.schedule_id]),
+            ({"project_id": "project-other"}, [large.schedule_id, generated.schedule_id, attached.schedule_id]),
+            ({"project_id": "project-main"}, []),
+            (
+                {"project_id": "project-other", "status": "enabled", "thread_id": target.thread_id},
+                [large.schedule_id, attached.schedule_id],
+            ),
+        ):
+            items = (await call("list_schedules", **filters))["items"]
+            assert [item["schedule_id"] for item in items] == expected
+
+        app._root_runs._executor._agents = _CompletedReconstructor()
+        occurrence = await controller.run_now(attached.schedule_id)
+        assert (await app.wait_root_operation(occurrence.receipt_id)).status is RootOperationStatus.completed
+        scheduled = _schedule_tools(controller, target, origin=occurrence.origin)
+        page = await scheduled("list_schedules")
+        assert [item["schedule_id"] for item in page["items"]] == [attached.schedule_id]
+        assert page["next_cursor"] is None
+        for filter_ in (
+            {"status": "enabled"},
+            {"thread_id": target.thread_id},
+            {"project_id": "project-other"},
+            {"cursor": "next"},
+        ):
+            assert (await scheduled("list_schedules", **filter_))["error_code"] == _SCHEDULE_DENIED
+        assert (
+            await scheduled(
+                "update_schedule", schedule_id=large.schedule_id, expected_version=large.version, state="paused"
+            )
+        )["error_code"] == _SCHEDULE_DENIED
+        assert (
+            await scheduled(
+                "update_schedule",
+                schedule_id=attached.schedule_id,
+                expected_version=attached.version,
+                state="paused",
+                name="Rejected",
+            )
+        )["error_code"] == _SCHEDULE_DENIED
+        own = await scheduled(
+            "update_schedule", schedule_id=attached.schedule_id, expected_version=attached.version, state="paused"
+        )
+        assert own["status"] == "paused"
+        assert (await scheduled("inspect_schedule_runs", schedule_id=attached.schedule_id))[
+            "error_code"
+        ] == _SCHEDULE_DENIED
+        for other_id in (large.schedule_id, "sch_missing"):
+            assert (await scheduled("delete_schedule", schedule_id=other_id, expected_version=1))[
+                "error_code"
+            ] == _SCHEDULE_DENIED
+
+
+async def test_interactive_schedule_edit_and_delete_across_projects(tmp_path: Path) -> None:
+    from a13n_harness_ui.schedules.controller import ScheduleActor
+    from a13n_harness_ui.schedules.models import ScheduleError
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    root = _write_configuration(tmp_path, allow_agent_creation=True)
+    (root.parent / "projects" / "other.yaml").write_text(
+        f'schema_version: "1"\nkind: project\nid: project-other\nname: Other\nroots:\n  - path: {tmp_path}\n'
+    )
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        source = await app.create_thread(defaults=RootThreadDefaults(project_id="project-other"))
+        target = await app.create_thread()
+        controller = app.schedules()
+        call = _schedule_tools(controller, source)
+        command = ScheduleCreate(
+            name="Other Project",
+            prompt="Work",
+            target=ExistingThread(thread_id=target.thread_id),
+            rule=IntervalRule(kind="interval", interval_seconds=3600),
+        )
+        definition = await controller.create(command)
+        paused = await call(
+            "update_schedule", schedule_id=definition.schedule_id, expected_version=definition.version, state="paused"
+        )
+        assert paused["status"] == "paused" and paused["max_runs"] is None
+        for edit in ({"state": "enabled"}, {"name": "Edited"}):
+            denied = await call(
+                "update_schedule", schedule_id=definition.schedule_id, expected_version=paused["version"], **edit
+            )
+            assert denied["error_code"] == "schedule_interval_bound_required"
+        edited = await call(
+            "update_schedule",
+            schedule_id=definition.schedule_id,
+            expected_version=paused["version"],
+            state="enabled",
+            max_runs=1,
+        )
+        assert edited["status"] == "enabled" and edited["target"] == paused["target"]
+        stale = await call("delete_schedule", schedule_id=definition.schedule_id, expected_version=paused["version"])
+        assert stale["error_code"] == "schedule_version_conflict"
+        assert (await controller.repository.get(definition.schedule_id)).delete_requested_at is None
+        with pytest.raises(ScheduleError) as denied:
+            await controller.delete(
+                definition.schedule_id,
+                expected_version=edited["version"],
+                stop_active=True,
+                actor=ScheduleActor(source.thread_id, source.configuration.project_id),
+            )
+        assert denied.value.code == "schedule_stop_not_allowed"
+        assert (await call("delete_schedule", schedule_id=definition.schedule_id, expected_version=edited["version"]))[
+            "deletion_requested"
+        ]
+        assert await app._store.threads.get(target.thread_id) is not None
+        with pytest.raises(ScheduleError) as missing:
+            await controller.repository.get(definition.schedule_id)
+        assert missing.value.code == "schedule_not_found"
+
+        generated = await controller.create(
+            command.model_copy(update={"target": NewThread(project_id="project-main"), "max_runs": 5})
+        )
+        updated = await call(
+            "update_schedule", schedule_id=generated.schedule_id, expected_version=generated.version, name="Renamed"
+        )
+        assert updated["created_via"] == "webui" and updated["target"]["project_id"] == "project-main"
+        root.write_text(
+            root.read_text().replace(
+                "agent_creation: {allowed_models: [model-primary], default_model: model-primary}",
+                "agent_creation: {allowed_models: []}",
+            )
+        )
+        assert await app.reload_configuration() is not None
+        denied = await call(
+            "update_schedule", schedule_id=generated.schedule_id, expected_version=updated["version"], name="Blocked"
+        )
+        assert denied["error_code"] == "creation_model_not_allowed"
+        paused = await call(
+            "update_schedule", schedule_id=generated.schedule_id, expected_version=updated["version"], state="paused"
+        )
+        assert paused["status"] == "paused" and paused["created_via"] == "webui"
+        denied = await call(
+            "update_schedule", schedule_id=generated.schedule_id, expected_version=paused["version"], state="enabled"
+        )
+        assert denied["error_code"] == "creation_model_not_allowed"
+        assert (await controller.repository.get(generated.schedule_id)).status == "paused"
+
+
+async def test_schedule_run_inspection_projects_saved_history_without_marking_read(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from datetime import timedelta
+
+    from a13n_harness.toolsets.output import tool_output_size
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic import ValidationError
+    from pydantic_ai.models.function import FunctionModel
+
+    calls = []
+    files = {}
+    reply = "Follow-up result " * 6_000
+
+    async def spill(data: bytes, *, suffix: str):
+        files["/run-history.json"] = data
+        return {"alias": "fixture", "path": "/run-history.json"}
+
+    async def model(messages, info):
+        calls.append({tool.name for tool in info.function_tools})
+        yield reply if len(calls) == 3 else "Scheduled result"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path), host_mode="webui"
+    ) as app:
+        source = await app.create_thread()
+        controller = app.schedules()
+        call = _schedule_tools(controller, source, spill=spill)
+        command = ScheduleCreate(
+            name="Retained projection",
+            prompt="Check",
+            target=NewThread(),
+            rule=IntervalRule(kind="interval", interval_seconds=3600),
+        )
+        definition = await controller.create(command)
+        first = await controller.run_now(definition.schedule_id)
+        assert (await app.wait_root_operation(first.receipt_id)).status is RootOperationStatus.completed
+        latest = await controller.run_now(definition.schedule_id)
+        assert (await app.wait_root_operation(latest.receipt_id)).status is RootOperationStatus.completed
+        assert _SCHEDULE_CALLS <= calls[0] and _SCHEDULE_CALLS <= calls[1]
+
+        followup = await app.submit_thread(thread_id=latest.thread_id, prompt="Follow-up from operator")
+        assert (await app.wait_root_operation(followup.receipt_id)).status is RootOperationStatus.completed
+        assert not (_SCHEDULE_CALLS & calls[2])
+        generated = await app._threads.get(latest.thread_id)
+        no_authority = _schedule_tools(controller, generated)
+        assert (await no_authority("list_schedules"))["error_code"] == "schedule_target_ineligible"
+
+        page = await call("inspect_schedule_runs", schedule_id=definition.schedule_id, limit=1)
+        assert [item["occurrence_id"] for item in page["items"]] == [latest.occurrence_id]
+        assert page["next_cursor"] is not None
+        tail = await call("inspect_schedule_runs", schedule_id=definition.schedule_id, cursor=page["next_cursor"])
+        assert [item["occurrence_id"] for item in tail["items"]] == [first.occurrence_id]
+        assert tail["next_cursor"] is None
+        for invalid in ({"limit": 0}, {"limit": 101}):
+            with pytest.raises(ValidationError):
+                await call("inspect_schedule_runs", schedule_id=definition.schedule_id, **invalid)
+            with pytest.raises(ValidationError):
+                await call("list_schedules", **invalid)
+        with pytest.raises(ValidationError):
+            await call("list_schedules", cursor="x" * 181)
+        assert (await call("inspect_schedule_runs", schedule_id=definition.schedule_id, cursor="x" * 181))[
+            "error_code"
+        ] == "schedule_invalid_cursor"
+
+        detail = await call(
+            "inspect_schedule_runs", schedule_id=definition.schedule_id, occurrence_id=latest.occurrence_id, limit=1
+        )
+        assert detail["thread_id"] == latest.thread_id and detail["transcript_unavailable_reason"] is None
+        cursor = detail["transcript"]["next_cursor"]
+        assert cursor and len(cursor) > 180
+        assert tool_output_size(detail) <= 12_000 and not detail["disclosure"]["content_complete"]
+        saved = files[detail["disclosure"]["output_file"]["path"]]
+        assert reply[:10_000] in saved.decode()
+        older = await call(
+            "inspect_schedule_runs",
+            schedule_id=definition.schedule_id,
+            occurrence_id=latest.occurrence_id,
+            cursor=cursor,
+        )
+        assert "Follow-up from operator" in json.dumps(older["transcript"])
+        wrong_thread = await call(
+            "inspect_schedule_runs",
+            schedule_id=definition.schedule_id,
+            occurrence_id=first.occurrence_id,
+            cursor=cursor,
+        )
+        assert wrong_thread["error_code"] == "thread_history_cursor_mismatch"
+        malformed = await call(
+            "inspect_schedule_runs",
+            schedule_id=definition.schedule_id,
+            occurrence_id=latest.occurrence_id,
+            cursor="x" * 240,
+        )
+        assert malformed["error_code"] == "thread_history_cursor_invalid"
+        same = await controller.repository.occurrence(definition.schedule_id, latest.occurrence_id)
+        assert same.read_revision == page["items"][0]["read_revision"] < same.revision
+
+        attached = await controller.create(
+            command.model_copy(update={"target": ExistingThread(thread_id=source.thread_id)})
+        )
+        occurrence = await controller.run_now(attached.schedule_id)
+        assert (await app.wait_root_operation(occurrence.receipt_id)).status is RootOperationStatus.completed
+        link = await call(
+            "inspect_schedule_runs", schedule_id=attached.schedule_id, occurrence_id=occurrence.occurrence_id
+        )
+        assert link["thread_id"] == source.thread_id and link["transcript"] is None
+        assert link["transcript_unavailable_reason"] == "existing_thread"
+        mismatch = await call(
+            "inspect_schedule_runs", schedule_id=attached.schedule_id, occurrence_id=latest.occurrence_id
+        )
+        assert mismatch["error_code"] == "schedule_occurrence_not_found"
+
+        await controller._clean(definition.schedule_id, limit=1)
+        pruned = await call(
+            "inspect_schedule_runs", schedule_id=definition.schedule_id, occurrence_id=first.occurrence_id
+        )
+        assert pruned["thread_id"] is None and pruned["transcript"] is None
+        assert pruned["transcript_unavailable_reason"] == "thread_unavailable"
+        current = await controller.repository.get(definition.schedule_id)
+        assert current.next_at is not None
+        skipped = await controller.repository.claim_timer(current, current.next_at + timedelta(seconds=301))
+        assert skipped is not None and skipped.status == "skipped"
+        detail = await call(
+            "inspect_schedule_runs", schedule_id=definition.schedule_id, occurrence_id=skipped.occurrence_id
+        )
+        assert detail["transcript"] is None and detail["transcript_unavailable_reason"] == "skipped"
+
+
+async def test_schedule_tool_allowlist_respects_each_root_admission(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.models.function import FunctionModel
+
+    observed = []
+
+    async def model(messages, info):
+        observed.append({tool.name for tool in info.function_tools} & _SCHEDULE_CALLS)
+        yield "Completed"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    root = _write_configuration(tmp_path)
+    with (tmp_path / "agents" / "assistant.yaml").open("a") as resource:
+        resource.write(f"tools: [{', '.join(sorted(_SCHEDULE_CALLS))}]\n")
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        chat = await app.create_thread()
+        coordinator = await app.create_thread(coordinator=True)
+        worker = await app.create_thread(coordinator_thread_id=coordinator.thread_id)
+        for thread, ingress, expected in (
+            (chat, "owner_browser", _SCHEDULE_CALLS),
+            (chat, "guest_prompt", set()),
+            (chat, "app", set()),
+            (worker, "owner_browser", set()),
+        ):
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Check tool scope", ingress=ingress)
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert observed[-1] == expected
+        system = await app._root_runs.submit_prompt(thread_id=chat.thread_id, prompt="Automatic", ingress="system")
+        assert (await app.wait_root_operation(system.receipt_id)).status is RootOperationStatus.completed
+        assert observed[-1] == set()
+
+
+@pytest.mark.parametrize("schedule_origin", [False, True])
+async def test_guest_and_app_cannot_resume_pending_schedule_authority(tmp_path: Path, schedule_origin: bool) -> None:
+    from a13n_harness_ui.errors import HarnessUiError
+    from a13n_harness_ui.surfaces import DecisionResponseBatch
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
+
+    async def change() -> str:
+        pytest.fail("No approval was supplied")
+
+    async def model(messages, info):
+        assert _SCHEDULE_CALLS <= {tool.name for tool in info.function_tools}
+        if any(isinstance(part, ToolReturnPart) for message in messages for part in message.parts):
+            yield "Closed by owner"
+        else:
+            yield {0: DeltaToolCall(name="change", json_args="{}", tool_call_id="call_owner_only_decision")}
+
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path), host_mode="webui"
+    ) as app:
+        app._root_runs._executor._agents = _approval_agent(model, change)
+        chat = await app.create_thread()
+        if schedule_origin:
+            definition = await app.schedules().create(
+                ScheduleCreate(
+                    name="Owner-only scheduled approval",
+                    prompt="Needs approval",
+                    target=ExistingThread(thread_id=chat.thread_id),
+                    rule=IntervalRule(kind="interval", interval_seconds=3600),
+                )
+            )
+            occurrence = await app.schedules().run_now(definition.schedule_id)
+            receipt_id = occurrence.receipt_id
+        else:
+            receipt_id = (await app.submit_thread(thread_id=chat.thread_id, prompt="Needs approval")).receipt_id
+        assert (await app.wait_root_operation(receipt_id)).status is RootOperationStatus.suspended
+        pending = await app.thread_decisions(thread_id=chat.thread_id)
+        assert pending is not None
+        for ingress in ("guest_prompt", "app"):
+            with pytest.raises(HarnessUiError) as denied:
+                await app.submit_thread(thread_id=chat.thread_id, prompt="Try to continue", ingress=ingress)
+            assert denied.value.code == "thread_deferred_pending"
+            unchanged = await app.thread_decisions(thread_id=chat.thread_id)
+            assert unchanged is not None and unchanged.continuation_id == pending.continuation_id
+            assert [request.request_id for request in unchanged.requests] == [
+                request.request_id for request in pending.requests
+            ]
+        resumed = await app.respond_decisions(
+            thread_id=chat.thread_id,
+            response=DecisionResponseBatch(expected_continuation_id=pending.continuation_id, responses=()),
+        )
+        result = await app.wait_root_operation(resumed.receipt_id)
+        assert result.status is RootOperationStatus.completed
+        assert bool(result.schedule_origin) is schedule_origin
+
+
+async def test_schedule_inspection_keeps_historical_target_after_owner_rebinds(tmp_path: Path) -> None:
+    from a13n_harness_ui.schedules.models import ScheduleUpdate
+
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path), host_mode="webui"
+    ) as app:
+        app._root_runs._executor._agents = _CompletedReconstructor()
+        first = await app.create_thread()
+        second = await app.create_thread()
+        controller = app.schedules()
+        schedule = await controller.create(
+            ScheduleCreate(
+                name="Rebound Schedule",
+                prompt="Original target",
+                target=ExistingThread(thread_id=first.thread_id),
+                rule=IntervalRule(kind="interval", interval_seconds=3600),
+            )
+        )
+        run = await controller.run_now(schedule.schedule_id)
+        assert (await app.wait_root_operation(run.receipt_id)).status is RootOperationStatus.completed
+        await controller.update(
+            schedule.schedule_id,
+            ScheduleUpdate(
+                expected_version=schedule.version,
+                target=ExistingThread(thread_id=second.thread_id),
+            ),
+        )
+        call = _schedule_tools(controller, second)
+        selection = {"schedule_id": schedule.schedule_id, "occurrence_id": run.occurrence_id}
+        historic = await call("inspect_schedule_runs", **selection)
+        assert historic["thread_id"] == first.thread_id
+        assert historic["transcript_unavailable_reason"] == "existing_thread"
+        current = await app._threads.get(first.thread_id)
+        await app.delete_thread(thread_id=first.thread_id, expected_version=current.metadata_version)
+        historic = await call("inspect_schedule_runs", **selection)
+        assert historic["thread_id"] is None and historic["transcript"] is None
+        assert historic["transcript_unavailable_reason"] == "thread_unavailable"

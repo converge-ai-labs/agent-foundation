@@ -53,7 +53,7 @@ async def test_requests_share_transport_but_revalidate_owner_and_liveness(cloud,
             for request in requests:
                 await send(request)
         assert not cloud.clients[0].closed
-    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.await_count == 1
+    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.call_count == 1
     target = cloud.sandboxes[0]
     assert target.get_tags.aio.await_count == target.poll.aio.await_count == 2
     assert [request for _, request in cloud.calls] == [*REQUESTS, *HANDBACK]
@@ -90,7 +90,7 @@ async def test_account_and_fixed_target_boundaries_do_not_reuse_handles(cloud, p
             await describe(cloud)
     else:
         await describe(cloud)
-    assert len(cloud.clients) == cloud.lookup.await_count == 2
+    assert len(cloud.clients) == cloud.lookup.call_count == 2
     assert cloud.sandboxes[0] is not cloud.sandboxes[1]
 
 
@@ -105,12 +105,12 @@ async def test_failure_or_cancellation_retires_transport_without_command_replay(
                 for request in REQUESTS:
                     await send(request)
     assert [request.operation for _, request in cloud.calls] == ["describe", "describe", "renew"]
-    assert cloud.lookup.await_count == 1  # The failed operation was never repeated on a replacement.
+    assert cloud.lookup.call_count == 1  # The failed operation was never repeated on a replacement.
     cloud.sandboxes[0].detach.aio.assert_awaited_once()
     assert cloud.clients[0].closed
     cloud.failure = None
     await describe(cloud)
-    assert cloud.lookup.await_count == 2
+    assert cloud.lookup.call_count == 2
 
 
 @pytest.mark.anyio
@@ -125,7 +125,7 @@ async def test_cached_handle_does_not_bypass_current_target_checks(cloud, pooled
     with pytest.raises(EnvironmentProviderError):
         await describe(cloud)
     assert len(cloud.calls) == 1  # No guest command after a failed ownership/liveness check.
-    assert cloud.lookup.await_count == 1
+    assert cloud.lookup.call_count == 1
     target.detach.aio.assert_awaited_once()
     assert cloud.clients[0].closed
 
@@ -194,7 +194,7 @@ async def test_busy_capacity_fails_without_closing_active_borrower(cloud, pooled
         with pytest.raises(EnvironmentProviderError):
             await describe(cloud)
         assert not cloud.clients[0].closed
-    assert cloud.lookup.await_count == 1
+    assert cloud.lookup.call_count == 1
 
 
 @pytest.mark.anyio
@@ -296,7 +296,7 @@ async def test_independent_desktop_revoke_dispatch_also_borrows_cached_transport
         )
     finally:
         await resource.close()
-    assert cloud.lookup.await_count == 1
+    assert cloud.lookup.call_count == 1
     assert cloud.sandboxes[0].get_tags.aio.await_count == 2
     assert not cloud.clients[0].closed
 

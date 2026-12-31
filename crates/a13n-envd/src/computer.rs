@@ -3,17 +3,6 @@
     clippy::result_large_err,
     reason = "EIP error values are the protocol boundary"
 )]
-#![cfg_attr(
-    not(any(
-        all(feature = "desktop", target_os = "macos"),
-        all(feature = "desktop", target_os = "linux"),
-        all(feature = "desktop", target_os = "windows")
-    )),
-    allow(
-        dead_code,
-        reason = "native backend requires macOS, Linux X11 or Windows"
-    )
-)]
 
 use crate::{eip::*, operation::ShortIdAllocator};
 use std::{

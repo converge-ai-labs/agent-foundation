@@ -52,6 +52,8 @@ Placez les consignes permanentes de l’espace de travail dans `bot/AGENTS.md`. 
 
 Le Bot gère les vérifications récurrentes dans `bot/HEARTBEAT.md`. À chaque Heartbeat, il lit `bot/HEARTBEAT.md` à la demande si le fichier existe et suit sa liste de vérification. Le Bot peut créer et modifier le fichier pour suivre les vérifications, les priorités et les critères de suivi, puis retirer les éléments obsolètes. Vous pouvez également l’éditer. Son absence ne bloque pas le Heartbeat. Les modifications prennent effet aux prochains Heartbeats selon la fréquence configurée.
 
+Pour programmer l’exécution d’un prompt précis dans le Bot, ouvrez **Planifications** dans la WebUI et choisissez le Bot comme cible, ou demandez à un Agent dans une conversation racine interactive de créer la planification avec `target="thread_bot"`. Demandez-lui de lister les planifications correspondantes ou de consulter l’historique de leurs Runs. Les Runs qui ciblent le Bot renvoient à sa conversation, où vous pouvez lire les échanges.
+
 Quand un outil d’arrière-plan ou un sous-agent asynchrone se termine pendant un Run actif du Bot, l’hôte transmet un avis d’état à ce Run. Si le Bot est au repos, il n’est pas réveillé ; il pourra consulter le résultat conservé lors de son prochain Run autorisé.
 
 Le Bot peut appeler `create_project` pour enregistrer un Project, et `create_thread` pour lancer une conversation de travail indépendante selon la politique commune de choix des modèles à la création d’agents (**Settings → Agents**). Le Bot suit séparément la création du Project, la création du Thread, l’admission du Run et la fin de la tâche. Il vérifie le résultat enregistré du Thread avant d’annoncer la fin du travail.

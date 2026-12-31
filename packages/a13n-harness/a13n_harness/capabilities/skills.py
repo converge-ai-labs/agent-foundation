@@ -808,7 +808,8 @@ class SkillsCapability(AbstractCapability[AgentContext]):
             raise DefinitionError(
                 "SkillsCapability must originate from the Agent definition.", code="capability_scope_invalid"
             )
-        replacement = _SkillsRunCapability(self, context=ctx.deps)
+        owner_type = _SkillsRunCapability if ctx.realtime else _GraphSkillsRun
+        replacement = owner_type(self, context=ctx.deps)
         # Live and ACP prepare capabilities outside the native request/response wrap_run lifecycle.
         attempt = ctx.deps._model_recovery.attempt_id
         eager = self.manager.policy.preparation == "eager" or ctx.realtime or attempt is None or ctx.run_id != attempt
@@ -1112,16 +1113,6 @@ class _SkillsRunCapability(SkillsCapability):
         lines.append("</available-skills>")
         return InstructionCatalog("skills", "\n".join(lines), sizes)
 
-    async def before_model_request(
-        self,
-        ctx: RunContext[AgentContext],
-        request_context: ModelRequestContext,
-    ) -> ModelRequestContext:
-        if ctx.run_id == ctx.deps._model_recovery.attempt_id:
-            self._clear_step()
-        self._require_current(ctx)
-        return request_context
-
     def _clear_step(self) -> None:
         self._checkpoints.clear()
         self._decisions.clear()
@@ -1130,20 +1121,6 @@ class _SkillsRunCapability(SkillsCapability):
     def _new_decision(self, visible: frozenset[str] = frozenset()) -> _SkillDecision:
         exhausted = frozenset(name for name, count in self._blocks.items() if count >= self._gate.max_blocks_per_skill)
         return _SkillDecision(visible, exhausted)
-
-    async def after_model_request(
-        self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, response: ModelResponse
-    ) -> ModelResponse:
-        attempt_id = ctx.deps._model_recovery.attempt_id
-        if not ctx.realtime and attempt_id is not None and ctx.run_id == attempt_id:
-            calls = [part.tool_call_id for part in response.parts if isinstance(part, ToolCallPart)]
-            if calls:
-                await self._ensure_resolved(ctx)
-                if self._trigger_index.names:
-                    visible = visible_read_skills(request_context.messages, self._documents)
-                    decision = self._new_decision(visible)
-                    self._decisions.update((call_id, decision) for call_id in calls)
-        return response
 
     def _local_document(self, item: BoundSkillCatalogItem, revision: str | None) -> tuple[str, str]:
         target = self._context.environment.select_files(item.path, alias=item.alias)
@@ -1423,6 +1400,32 @@ class _SkillsRunCapability(SkillsCapability):
             raise DefinitionError("A frozen skill catalog cannot cross logical runs.", code="capability_scope_invalid")
         if self._resolved:
             self._catalog.require_current(ctx.deps.environment)
+
+
+class _GraphSkillsRun(_SkillsRunCapability):
+    async def before_model_request(
+        self,
+        ctx: RunContext[AgentContext],
+        request_context: ModelRequestContext,
+    ) -> ModelRequestContext:
+        if ctx.run_id == ctx.deps._model_recovery.attempt_id:
+            self._clear_step()
+        self._require_current(ctx)
+        return request_context
+
+    async def after_model_request(
+        self, ctx: RunContext[AgentContext], *, request_context: ModelRequestContext, response: ModelResponse
+    ) -> ModelResponse:
+        attempt_id = ctx.deps._model_recovery.attempt_id
+        if not ctx.realtime and attempt_id is not None and ctx.run_id == attempt_id:
+            calls = [part.tool_call_id for part in response.parts if isinstance(part, ToolCallPart)]
+            if calls:
+                await self._ensure_resolved(ctx)
+                if self._trigger_index.names:
+                    visible = visible_read_skills(request_context.messages, self._documents)
+                    decision = self._new_decision(visible)
+                    self._decisions.update((call_id, decision) for call_id in calls)
+        return response
 
 
 async def _read_environment_skill_document(

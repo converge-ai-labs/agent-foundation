@@ -12,7 +12,7 @@ from importlib.resources import files
 from typing import Literal, Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
-from pydantic_ai import Agent, RunContext, ToolOutput, UseEnumMemberDocstrings
+from pydantic_ai import Agent, RunContext, ToolOutput, UseAsRubric
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import AgentStreamEvent
@@ -133,7 +133,7 @@ class ToolReviewAssessment(BaseModel):
         return value
 
 
-class _RiskGrade(UseEnumMemberDocstrings, IntEnum):
+class _RiskGrade(UseAsRubric, IntEnum):
     """Severity of the proposed invocation, using the supplied risk criteria."""
 
     low = 0

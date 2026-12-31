@@ -55,7 +55,7 @@ jobs:
           echo "Teardown verified: no containers, volumes, or networks remain for $project"
       - name: Retain redacted diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sdk-env-diagnostics
           path: ${{ runner.temp }}/sdk-env/

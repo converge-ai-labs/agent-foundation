@@ -2,8 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import Field
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, Field
 
 from a13n_service.infra.http import PageLimit
 from a13n_service.platform_tools import ToolContext as PlatformContext

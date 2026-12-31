@@ -96,7 +96,9 @@ Each tool carries Harness tool metadata: its tool ID, the effects above, `read_o
 
 The Capability tracks file observations per conversation and memory identity (`cursor_key`, falling back to the mount name). Hosts keep that identity stable for the same memory and visible scope. Observations include viewed files and explicit absence, individual files returned by a listing or grep, and files individually represented in automatic context. Always-loaded text uses the version of the actual content read. Collapsed directory counts, omitted entries and unmatched search results introduce no file dependencies.
 
-In native execution, read results become dependencies after a successful primary model response, before its tools execute. A reread in the same tool batch cannot refresh the guard for a write already chosen by that model response.
+In graph Runs, read results become dependencies after a successful primary model response, before its tools execute. A reread in the same tool batch cannot refresh the guard for a write already chosen by that model response.
+
+In Live, the connected session confirms selected opening memory and advances its cursors after sending the context. WebRTC signaling and a failed connection leave cursors and dependencies unchanged. Streaming dispatch can start before the model finishes a response. A first tool read guards its path immediately; a reread stays pending until the next confirmed opening or graph response, so it cannot authorize a sibling write.
 
 In outbound ACP, the first admitted Host tool call or observed prompt progress confirms the projected versions and prior pending reads. Catalog discovery does not confirm delivery. The bridge guards a path newly observed by a tool read immediately. ACP supplies no model response boundaries within a prompt, so a tool reread cannot replace an existing guard until the next confirmed prompt.
 

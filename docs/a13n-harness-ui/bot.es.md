@@ -52,6 +52,8 @@ Guarda las instrucciones que siempre se aplican al espacio de trabajo en `bot/AG
 
 Bot administra las comprobaciones periódicas en `bot/HEARTBEAT.md`. Cada comprobación le pide que lea el archivo, si existe, y siga su lista. Bot puede crearlo y editarlo para registrar comprobaciones, prioridades y criterios de seguimiento, y quitar entradas obsoletas. También puedes editarlo. Si falta el archivo, Heartbeat sigue funcionando. Los cambios se aplican en las comprobaciones futuras según el intervalo configurado.
 
+Para programar la ejecución de un prompt concreto en Bot, abre **Programaciones** en la WebUI y elige Bot como destino, o pide a un Agente en un chat raíz interactivo que cree la programación con `target="thread_bot"`. Puedes pedirle que liste las programaciones que coincidan o consulte su historial de Ejecuciones. Las Ejecuciones con destino a Bot enlazan al chat de Bot, donde puedes leer la conversación.
+
 Si una herramienta en segundo plano o un subagente asíncrono termina durante una Ejecución activa de Bot, el anfitrión entrega un aviso de estado a esa Ejecución. Si Bot está en espera, el aviso no lo activa. Puede consultar el resultado guardado la próxima vez que se le permita ejecutar.
 
 Bot puede llamar a `create_project` para registrar un Proyecto y a `create_thread` para iniciar una conversación de trabajo independiente. Usa la política compartida de Modelos para creación de Agentes (**Settings → Agents**). Crear el Proyecto, crear el Hilo, admitir la Ejecución y completar la tarea son hitos separados. Bot consulta el resultado guardado en el Hilo antes de informar que la tarea terminó.

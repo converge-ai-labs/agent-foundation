@@ -157,11 +157,11 @@ def test_catalog_uses_real_provider_preparation_and_serialization(route):
     if route == "openai-chat":
         model = OpenAIChatModel("gpt-4.1", provider=OpenAIProvider(api_key="fixture"))
     elif route == "openai-responses":
-        model = OpenAIResponsesModel("gpt-5", provider=OpenAIProvider(api_key="fixture"))
+        model = OpenAIResponsesModel("gpt-6.1-sol", provider=OpenAIProvider(api_key="fixture"))
     elif route == "anthropic":
-        model = AnthropicModel("claude-sonnet-4-5", provider=AnthropicProvider(api_key="fixture"))
+        model = AnthropicModel("claude-sonnet-5-5", provider=AnthropicProvider(api_key="fixture"))
     else:
-        model = GoogleModel("gemini-2.5-pro", provider=GoogleProvider(api_key="fixture"))
+        model = GoogleModel("gemini-3.8-flash", provider=GoogleProvider(api_key="fixture"))
     for contract in catalog():
         tool = ToolDefinition(
             name=contract.name,

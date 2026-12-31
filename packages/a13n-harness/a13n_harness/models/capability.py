@@ -7,11 +7,12 @@ from copy import copy
 from dataclasses import dataclass
 
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import CapabilityOrdering
 from pydantic_ai.capabilities.model_fallback import ModelFallback
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.models.wrapper import WrapperModel
 
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.models.self_healing import (
     DEFAULT_MODEL_RECOVERY_RULES,
@@ -23,7 +24,7 @@ SELF_HEALING_MODEL_CAPABILITY_ID = "a13n.model.self-healing"
 
 
 @dataclass(init=False)
-class SelfHealingModelCapability(AbstractCapability[AgentContext]):
+class SelfHealingModelCapability(GraphOnlyCapability[AgentContext]):
     """Install self-healing around the model serving each request attempt."""
 
     id = SELF_HEALING_MODEL_CAPABILITY_ID

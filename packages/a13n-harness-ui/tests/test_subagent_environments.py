@@ -74,6 +74,7 @@ async def delegation_app(tmp_path, monkeypatch, request):
     monkeypatch.setenv("TEST_KEY", "test-model-key")
     monkeypatch.setattr("pydantic_ai.models.ALLOW_MODEL_REQUESTS", False)
     calls = {"parent": 0, "child": 0}
+    parent_saw_result = Event()
 
     async def build(self, recipe, authentication):
         async def stream(messages, info):
@@ -82,6 +83,8 @@ async def delegation_app(tmp_path, monkeypatch, request):
                 yield "Child completed."
                 return
             calls["parent"] += 1
+            if "Child completed." in str(messages):
+                parent_saw_result.set()
             if calls["parent"] == 1:
                 yield {
                     0: DeltaToolCall(
@@ -135,7 +138,7 @@ async def delegation_app(tmp_path, monkeypatch, request):
                 default_environment="workspace",
             )
         )
-        yield app, thread, calls
+        yield app, thread, calls, parent_saw_result
 
 
 async def _assert_retained_binding(app, parent, child_id):
@@ -159,23 +162,27 @@ async def _assert_retained_binding(app, parent, child_id):
     indirect=True,
 )
 async def test_delegation_with_inherited_remote_binding_completes(delegation_app):
-    app, parent, calls = delegation_app
+    app, parent, calls, parent_saw_result = delegation_app
     receipt = await app.submit_thread(thread_id=parent.thread_id, prompt="Delegate a bounded task")
     result = await app.wait_root_operation(receipt.receipt_id)
     assert result.status is RootOperationStatus.completed, result
+    # Fan-in can wake on a progress checkpoint. The final result can reach
+    # the parent in the wait response, via steering, or in a follow-up Run.
+    with fail_after(10):
+        await parent_saw_result.wait()
     page = await app.query_child_executions(parent_thread_id=parent.thread_id)
     assert len(page.executions) == 1
     execution = page.executions[0]
     assert execution.persisted_status == "succeeded"
     await _assert_retained_binding(app, parent, execution.child_thread_id)
-    assert calls == {"parent": 3, "child": 1}
+    assert calls["child"] == 1
 
 
 @pytest.mark.parametrize("stop", ["failure", "cancellation"])
 async def test_unsuccessful_child_preparation_retains_state_without_starting_execution(
     delegation_app, monkeypatch, stop
 ):
-    app, parent, calls = delegation_app
+    app, parent, calls, _ = delegation_app
     service = app._subagent_operator._environments
     prepare = service.prepare
     prepared = Event()

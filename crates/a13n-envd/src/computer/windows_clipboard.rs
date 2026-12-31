@@ -3,7 +3,14 @@
     unsafe_code,
     reason = "Win32 clipboard APIs transfer ownership of movable memory"
 )]
-use super::{clipboard::*, *};
+use super::{
+    clipboard::{
+        MAX_NATIVE_BYTES, check,
+        native::{effect, empty},
+        read::{invalid_text, oversize, text},
+    },
+    *,
+};
 use std::{
     mem::size_of,
     ptr::{null, null_mut},
@@ -210,6 +217,7 @@ fn write_with_readiness(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computer::clipboard::MAX_TEXT_BYTES;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,

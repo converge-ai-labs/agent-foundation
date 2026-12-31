@@ -293,18 +293,17 @@ async def test_voice_delegation_once_and_stop_does_not_cancel_executor(tmp_path,
 
 
 @pytest.mark.anyio
-async def test_live_callbacks_allow_coordinator_reports_without_broadening_read_or_worker_access(tmp_path):
+async def test_live_callbacks_allow_independent_roots_but_reject_managed_workers(tmp_path):
     from .test_app import _CompletedReconstructor
     from .test_coordinators import create_coordinator
-    from .test_thread_collaboration import controller
 
     root = live_configuration(tmp_path)
     fake = FakeVoiceModel()
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         voice = app.voice()
         voice._model = fake.build
-        tools = controller(app)
-        tools._voice = voice
+        tools = app._thread_tools
+        assert tools is not None
         lead = await create_coordinator(app)
         worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
         ordinary = await app.create_thread()
@@ -322,12 +321,31 @@ async def test_live_callbacks_allow_coordinator_reports_without_broadening_read_
                         source_thread_id=source.thread_id, thread_id=target, message="Done", kind="report"
                     )
                     assert result["mode"] == "voice_context"
-                with pytest.raises(ThreadError, match="independent"):
+                with pytest.raises(ThreadError) as denied:
                     await tools.send_thread_message(
                         source_thread_id=worker.thread_id, thread_id=target, message="Forbidden", kind="report"
                     )
-            with pytest.raises(ThreadError, match="not accessible"):
-                await tools._require_target(lead.thread_id, started.thread_id)
+                assert denied.value.code == "thread_access_denied"
+            for source in (lead, ordinary):
+                for thread_id in (started.thread_id, worker.thread_id):
+                    inspected = await tools.get_thread(
+                        source_thread_id=source.thread_id, thread_id=thread_id, history_cursor=None, history_limit=20
+                    )
+                    assert inspected["thread"]["thread"]["thread_id"] == thread_id
+            with pytest.raises(ThreadError) as denied:
+                await tools.get_thread(
+                    source_thread_id=worker.thread_id,
+                    thread_id=started.thread_id,
+                    history_cursor=None,
+                    history_limit=20,
+                )
+            assert denied.value.code == "thread_access_denied"
+            reported = await tools.send_thread_message(
+                source_thread_id=started.thread_id, thread_id="bot", message="Report from Live", kind="report"
+            )
+            assert reported["ok"] and reported["mode"] == "inbox"
+            (queued,) = await app._store.bot_inbox.pending()
+            assert queued.source_thread_id == started.thread_id
             assert await app._root_runs.latest(started.thread_id) is None
 
             app._root_runs._executor._agents = _CompletedReconstructor()

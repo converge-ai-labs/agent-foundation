@@ -1,20 +1,23 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Dictation } from "./dictation";
 import { TransportContext } from "../transport/context";
 import type { Transport } from "../transport/client";
-import { recordAudio } from "./dictation-audio";
+import { recordAudio, recordChunkedAudio } from "./dictation-audio";
 import { i18n } from "../i18n";
 vi.mock("./dictation-audio", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./dictation-audio")>()),
   recordAudio: vi.fn(),
+  recordChunkedAudio: vi.fn(),
 }));
 afterEach(() => {
   cleanup();
@@ -77,7 +80,11 @@ it("retries with the original audio and reading context and inserts the response
   expect(finish).toHaveBeenCalledTimes(1);
 });
 
-function setup(post: ReturnType<typeof vi.fn>, insert = vi.fn()) {
+function setup(
+  post: ReturnType<typeof vi.fn>,
+  insert = vi.fn(),
+  streaming = false,
+) {
   vi.mocked(recordAudio).mockResolvedValue(
     vi.fn(async () => new Blob(["sample"])),
   );
@@ -87,7 +94,7 @@ function setup(post: ReturnType<typeof vi.fn>, insert = vi.fn()) {
       value={{ client: { POST: post } } as unknown as Transport}
     >
       <Dictation
-        target={{ words: 4 }}
+        target={{ words: 4, streaming }}
         onActive={onActive}
         captureDraft={() => ({
           draft: { before: "Please ", selected: "old", after: "." },
@@ -235,4 +242,317 @@ it("cleans up if the mic opens after visibility changes but before its event", a
   } finally {
     visibility.mockRestore();
   }
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+type Reply = { data: { text: string } };
+
+function chunked(
+  post: ReturnType<typeof vi.fn>,
+  tail?: string,
+  flushReady?: Promise<void>,
+) {
+  let emit!: (wav: Blob) => void;
+  const stop = vi.fn(async () => {
+    if (flushReady) await flushReady;
+    if (tail) emit(new Blob([tail]));
+    return undefined;
+  });
+  vi.mocked(recordChunkedAudio).mockImplementation(
+    async (_signal, _level, _error, flush) => {
+      emit = flush;
+      return stop;
+    },
+  );
+  return {
+    ...setup(post, vi.fn(), true),
+    stop,
+    speak: (...pieces: (string | Blob)[]) =>
+      act(() =>
+        pieces.forEach((piece) =>
+          emit(typeof piece === "string" ? new Blob([piece]) : piece),
+        ),
+      ),
+  };
+}
+
+it("uses the existing one-shot endpoint for a short Codex recording", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValue({ data: { text: "A short transcript." } });
+  const { insert } = setup(post, vi.fn(), true);
+  vi.mocked(recordChunkedAudio).mockResolvedValueOnce(
+    async () => new Blob(["short"]),
+  );
+  await record();
+  await waitFor(() =>
+    expect(insert).toHaveBeenCalledExactlyOnceWith("A short transcript.", true),
+  );
+  expect(
+    post.mock.calls.map(([route, { body }]) => [route, atob(body.audio)]),
+  ).toEqual([["/api/dictation", "short"]]);
+  expect(recordAudio).not.toHaveBeenCalled();
+});
+
+it("bounds uploads, retries failed audio, and preserves the ordered preview until Use raw", async () => {
+  const first = deferred<Reply>();
+  const second = deferred<Reply>();
+  const third = deferred<Reply>();
+  const retry = deferred<Reply>();
+  const tail = deferred<Reply>();
+  const polish = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise)
+    .mockReturnValueOnce(retry.promise)
+    .mockReturnValueOnce(tail.promise)
+    .mockReturnValueOnce(polish.promise);
+  const { insert, speak, stop } = chunked(post, "tail");
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  expect(screen.queryByRole("log")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("Listening…");
+  speak("one", "two", "three");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("status").textContent).toBe("Transcribing…");
+  const preview = screen.getByRole("log", { name: "Live transcript" });
+  await act(async () => second.resolve({ data: { text: "Second." } }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+  expect(preview.textContent).toBe("");
+  await act(async () => first.reject(new Error("Network unavailable")));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Some audio could not be transcribed.",
+  );
+  expect(screen.getByRole("button", { name: "Stop recording" })).toBeTruthy();
+  screen.getByRole("button", { name: "Retry" }).focus();
+  await userEvent.setup().keyboard("{Enter}");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(4));
+  expect(stop).not.toHaveBeenCalled();
+  expect(post.mock.calls[3][1].body.audio).toEqual(
+    post.mock.calls[0][1].body.audio,
+  );
+  expect(insert).not.toHaveBeenCalled();
+  await act(async () => retry.resolve({ data: { text: "First." } }));
+  expect(preview.textContent).toBe("First. Second.");
+  preview.focus();
+  expect(fireEvent.keyDown(preview, { key: "Enter", isComposing: true })).toBe(
+    true,
+  );
+  expect(stop).not.toHaveBeenCalled();
+  await userEvent.setup().keyboard("{Enter}");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(5));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(screen.getByRole("status").textContent).toBe("Transcribing…");
+  await act(async () => tail.resolve({ data: { text: "Tail." } }));
+  expect(preview.textContent).toBe("First. Second.");
+  await act(async () => third.resolve({ data: { text: "Third." } }));
+  await screen.findByText("Polishing…");
+  const expected = "First. Second. Third. Tail.";
+  expect(preview.textContent).toBe(expected);
+  expect(post.mock.calls[5][0]).toBe("/api/dictation/finalize");
+  expect(post.mock.calls[5][1].body).toMatchObject({
+    transcript: expected,
+    draft: { selected: "old" },
+  });
+  const signal = post.mock.calls[5][1].signal as AbortSignal;
+  fireEvent.click(screen.getByRole("button", { name: "Use raw" }));
+  expect(signal.aborted).toBe(true);
+  expect(insert).toHaveBeenCalledExactlyOnceWith(expected, true);
+  await act(async () => polish.resolve({ data: { text: "Late cleanup" } }));
+  expect(insert).toHaveBeenCalledTimes(1);
+});
+
+it("inserts the raw transcript with a notice when finalization fails", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "Raw segment." } })
+    .mockRejectedValueOnce(new Error("Unavailable"));
+  const { insert, speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  const stop = await screen.findByRole("button", { name: "Stop recording" });
+  speak("first");
+  await screen.findByText("Raw segment.");
+  fireEvent.click(stop);
+  expect(
+    await screen.findByText(
+      "Cleanup unavailable; using the original transcript.",
+    ),
+  ).toBeTruthy();
+  expect(insert).toHaveBeenCalledExactlyOnceWith("Raw segment.", true);
+});
+
+it("cancels live preview with Escape and ignores an outstanding chunk", async () => {
+  const late = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "A preview" } })
+    .mockReturnValueOnce(late.promise);
+  const { insert, speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak("first", "second");
+  await screen.findByText("A preview");
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(fireEvent.keyDown(document.activeElement!, { key: "Escape" })).toBe(
+    false,
+  );
+  expect(screen.queryByRole("log")).toBeNull();
+  expect(post.mock.calls[1][1].signal.aborted).toBe(true);
+  await act(async () => late.resolve({ data: { text: "Late audio" } }));
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it("activates the focused Cancel button with Enter without stopping or inserting", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "Never inserted." } });
+  const { insert, speak, stop } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak("first");
+  await screen.findByText("Never inserted.");
+  const signal = post.mock.calls[0][1].signal as AbortSignal;
+  screen.getByRole("button", { name: "Cancel voice input" }).focus();
+  await userEvent.setup().keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Voice input" })).toBeTruthy();
+  expect(stop).not.toHaveBeenCalled();
+  expect(signal.aborted).toBe(true);
+  expect(post).toHaveBeenCalledOnce();
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it("keeps the preview and waits for the tail when the page hides during Stop", async () => {
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const flush = deferred<void>();
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "First." } })
+    .mockResolvedValueOnce({ data: { text: "Tail." } })
+    .mockResolvedValueOnce({ data: { text: "First and tail." } });
+  const { insert, speak, stop } = chunked(post, "tail", flush.promise);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    await screen.findByRole("button", { name: "Stop recording" });
+    speak("first");
+    await screen.findByText("First.");
+    expect(fireEvent.keyDown(document.activeElement!, { key: "Enter" })).toBe(
+      false,
+    );
+    expect(stop).toHaveBeenCalledOnce();
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.getByRole("log").textContent).toBe("First.");
+    expect(post.mock.calls[0][1].signal.aborted).toBe(false);
+    expect(post).toHaveBeenCalledOnce();
+    await act(async () => flush.resolve());
+    await waitFor(() =>
+      expect(insert).toHaveBeenCalledExactlyOnceWith("First and tail.", true),
+    );
+    expect(post.mock.calls[2][1].body.transcript).toBe("First. Tail.");
+  } finally {
+    visibility.mockRestore();
+  }
+});
+
+it("stops capture at the unacknowledged audio limit and preserves the preview and Retry", async () => {
+  const recovered = deferred<Reply>();
+  const post = vi
+    .fn(
+      (
+        route: string,
+        _options: { body: { audio?: string; transcript?: string } },
+      ) =>
+        route === "/api/dictation/finalize"
+          ? Promise.resolve({ data: { text: "Recovered transcript." } })
+          : recovered.promise,
+    )
+    .mockResolvedValueOnce({ data: { text: "First." } })
+    .mockRejectedValueOnce(new Error("Network unavailable"));
+  const { insert, speak, stop } = chunked(post, "dropped tail");
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak(new Blob([new Uint8Array(1_500_000).fill(1)]));
+  await screen.findByText("First.");
+  const wav = new Blob([new Uint8Array(1_500_000)]);
+  speak(wav);
+  await screen.findByRole("button", { name: "Retry" });
+  speak(wav, wav, wav, wav, wav, wav, "later audio");
+  const warning =
+    "Recording stopped: too much audio was waiting to be transcribed.";
+  expect(screen.getByText(warning)).toBeTruthy();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "Stop recording" })).toBeNull();
+  expect(screen.getByRole("log").textContent).toBe("First.");
+  expect(insert).not.toHaveBeenCalled();
+  await act(async () => recovered.resolve({ data: { text: "Recovered." } }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(7));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(insert).toHaveBeenCalledExactlyOnceWith(
+      "Recovered transcript.",
+      true,
+    ),
+  );
+  expect(post).toHaveBeenCalledTimes(9);
+  expect(post.mock.calls[7][1].body.audio).toEqual(
+    post.mock.calls[1][1].body.audio,
+  );
+  expect(post.mock.calls[8][1].body.transcript).toBe(
+    `First.${" Recovered.".repeat(6)}`,
+  );
+  expect(screen.getByText(warning)).toBeTruthy();
+});
+
+it("pauses live preview auto-scroll when the user scrolls up and resumes near bottom", async () => {
+  const first = deferred<Reply>();
+  const second = deferred<Reply>();
+  const third = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise);
+  const { speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak("one");
+  await act(async () => first.resolve({ data: { text: "First segment." } }));
+  const log = await screen.findByRole("log", { name: "Live transcript" });
+  let height = 300;
+  Object.defineProperty(log, "clientHeight", {
+    configurable: true,
+    get: () => 100,
+  });
+  Object.defineProperty(log, "scrollHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  log.scrollTop = 40;
+  fireEvent.scroll(log);
+  height = 420;
+  speak("two");
+  await act(async () => second.resolve({ data: { text: "Second segment." } }));
+  await waitFor(() => expect(log.textContent).toContain("Second segment."));
+  expect(log.scrollTop).toBe(40);
+  log.scrollTop = 310;
+  fireEvent.scroll(log);
+  height = 540;
+  speak("three");
+  await act(async () => third.resolve({ data: { text: "Third segment." } }));
+  await waitFor(() => expect(log.textContent).toContain("Third segment."));
+  expect(log.scrollTop).toBe(540);
 });

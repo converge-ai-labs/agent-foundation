@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
 
+import anyio
 import pytest
 from a13n_harness.environment.models import EnvironmentState
 from a13n_service.infra.db import lock, now, transaction
@@ -20,7 +21,7 @@ from a13n_service.resources.providers.service import read_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.browsers.routes import router as browsers_router
 from a13n_service.runs.environments.adapters import provider_identity
-from a13n_service.runs.environments.desktop import access, control, viewer
+from a13n_service.runs.environments.desktop import access, control, maintenance, viewer
 from a13n_service.runs.environments.desktop.routes import router as desktop_router
 from a13n_service.runs.environments.desktop.schemas import DesktopTakeover, OpenViewer, Renew
 from a13n_service.runs.environments.desktop.tables import DesktopControlRow
@@ -234,6 +235,91 @@ async def begin(service, desktop):
     )
 
 
+@pytest.mark.parametrize("action", ["takeover", "handback"])
+async def test_inline_control_owns_intent_before_maintenance_can_claim(service, desktop, monkeypatch, action):
+    _, environment_id, actor, calls, _, _ = desktop
+    runtime, workspace_id = service.runtime, service.tenant.workspace_id
+    human = await begin(service, desktop) if action == "handback" else None
+    replica = replace(runtime)
+    inline_ready, resume_inline = asyncio.Event(), asyncio.Event()
+    sweep_io, resume_sweep = asyncio.Event(), asyncio.Event()
+    reconcile, connection = control.reconcile, access.connection
+
+    async def pause_inline(owner, control_id, **kwargs):
+        if owner is runtime:
+            inline_ready.set()
+            await resume_inline.wait()
+        await reconcile(owner, control_id, **kwargs)
+
+    @asynccontextmanager
+    async def pause_sweep(owner, selected, operation_id):
+        if owner is replica:
+            sweep_io.set()
+            await resume_sweep.wait()
+        async with connection(owner, selected, operation_id) as send:
+            yield send
+
+    with monkeypatch.context() as patch:
+        patch.setattr(control, "reconcile", pause_inline)
+        patch.setattr(access, "connection", pause_sweep)
+        command = (
+            begin(service, desktop)
+            if human is None
+            else control.handback(runtime, actor, workspace_id, environment_id, if_match=etag(human.id, human.version))
+        )
+        calls_before = len(calls)
+        task = asyncio.create_task(command)
+        sweep = maintenance.Maintenance(replica)
+        work = []
+        try:
+            await asyncio.wait_for(inline_ready.wait(), 5)
+            pending = await control.get(runtime, actor, workspace_id, environment_id)
+            assert pending.control == ("draining" if human is None else "returning")
+            await sweep()
+            work = [task for task in runtime.tasks.pending if task.get_name() == f"desktop-control-{pending.id}"]
+            if work:
+                await asyncio.wait_for(sweep_io.wait(), 5)
+            resume_inline.set()
+            result = await asyncio.wait_for(task, 5)
+            assert result.control == ("human" if human is None else "automation")
+            assert len(calls) > calls_before and not work
+        finally:
+            resume_inline.set()
+            resume_sweep.set()
+            await asyncio.gather(task, *work)
+    if action == "takeover":
+        returned = await control.handback(
+            runtime, actor, workspace_id, environment_id, if_match=etag(result.id, result.version)
+        )
+        assert returned.control == "automation"
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_inline_reconcile_error_releases_desktop_dispatch_reservation(service, desktop, monkeypatch, cancelled):
+    _, environment_id, actor, _, _, _ = desktop
+    runtime, workspace_id = service.runtime, service.tenant.workspace_id
+    human = await begin(service, desktop)
+
+    scope = anyio.CancelScope()
+
+    async def unavailable(*args, **kwargs):
+        if cancelled:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
+        raise RuntimeError("reconcile interrupted before claiming guest I/O")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(control, "reconcile", unavailable)
+        with scope if cancelled else pytest.raises(RuntimeError, match="before claiming"):
+            await control.handback(runtime, actor, workspace_id, environment_id, if_match=etag(human.id, human.version))
+    assert scope.cancelled_caught == cancelled
+    sweep = maintenance.Maintenance(runtime)
+    await sweep()
+    (work,) = [task for task in runtime.tasks.pending if task.get_name() == f"desktop-control-{human.id}"]
+    await asyncio.wait_for(work, 5)
+    assert (await control.get(runtime, actor, workspace_id, environment_id)).control == "automation"
+
+
 @pytest.mark.parametrize("failure", ["describe", "controller"])
 async def test_predispatch_failure_remains_visible_until_takeover_retry(service, desktop, monkeypatch, failure):
     from unittest.mock import AsyncMock
@@ -402,6 +488,18 @@ async def test_control_renewal_and_verified_return(service, desktop):
         OpenViewer(mode="control", generation=human.generation, episode=human.episode),
     )
     assert granted.password == "password"
+    async with transaction(other.storage) as session:
+        row = await session.get_one(DesktopControlRow, human.id)
+        before = row.viewer
+        row.due_at = None
+    sweep = maintenance.Maintenance(other)
+    await sweep()
+    (work,) = [task for task in other.tasks.pending if task.get_name() == f"desktop-control-{human.id}"]
+    await asyncio.wait_for(work, 5)
+    async with transaction(other.storage) as session:
+        row = await session.get_one(DesktopControlRow, human.id)
+        assert row.viewer != before and row.due_at > await now(session)
+    assert await control.get(other, actor, service.tenant.workspace_id, environment_id) == current
     returned = await control.handback(
         other, actor, service.tenant.workspace_id, environment_id, if_match=etag(current.id, current.version)
     )

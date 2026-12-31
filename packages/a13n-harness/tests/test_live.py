@@ -39,9 +39,9 @@ from a13n_harness.pricing import AbstractModelCostCapability, ModelCostInput, Mo
 from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness.usage import ModelUsageRecord, UsageSnapshot
-from pydantic_ai import CallDeferred, RunContext, Tool, ToolReturn
+from pydantic_ai import CallDeferred, PydanticAIDeprecationWarning, RunContext, Tool, ToolReturn
 from pydantic_ai.capabilities import MCP, AbstractCapability, Capability, HandleDeferredToolCalls, ProcessHistory
-from pydantic_ai.exceptions import ModelRetry, UserError
+from pydantic_ai.exceptions import CostNotFoundWarning, ModelRetry, UserError
 from pydantic_ai.messages import (
     BinaryAudio,
     BinaryContent,
@@ -99,7 +99,10 @@ from pydantic_ai.usage import RequestUsage, RunUsage, UsageLimits
 
 from .memory_helpers import FakeFileStore, FakeRecordStore
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 
 class _Connection(RealtimeConnection):
@@ -487,6 +490,7 @@ async def test_live_cancellation_unwinds_waiting_approval() -> None:
         live.cancel()
         events = await consume
     assert cleaned.is_set() and model.closed
+    assert not live.context._deferred_input.calls and not live.context._tool_pending_approvals
     assert isinstance(events[-1], HarnessRunResultEvent)
     assert events[-1].result.status == "cancelled"
 
@@ -636,10 +640,15 @@ async def test_live_external_result_refreshes_context_before_send() -> None:
     assert returns[0].metadata is not None and returns[0].metadata["source"] == "external"
 
 
-@pytest.mark.parametrize(
-    "retry", [RetryPromptPart(content="Try a different query"), ModelRetry("Try a different query")]
-)
-async def test_live_external_retry_preserves_native_control_signal(retry: RetryPromptPart | ModelRetry) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_live_external_retry_preserves_native_control_signal(legacy: bool) -> None:
+    retry: RetryPromptPart | ModelRetry
+    if legacy:
+        with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+            retry = RetryPromptPart(content="Try a different query")
+    else:
+        retry = ModelRetry("Try a different query")
+
     def lookup() -> str:
         raise CallDeferred()
 
@@ -786,28 +795,30 @@ async def test_live_active_export_does_not_consume_usage_limit_failure(monkeypat
                 response_handled.set()
 
     monkeypatch.setattr(model.connection, "_events", observe_events)
-    async with (
-        asyncio.timeout(5),
-        executable.live(model=model, usage_limits=UsageLimits(cost_limit=Decimal("0.1"))) as live,
-    ):
-        consume = asyncio.create_task(_collect(live))
-        await model.connection.events.put(OutputTranscript("Answer", is_final=True))
-        await model.connection.events.put(SessionUsage(RequestUsage(input_tokens=3, output_tokens=2)))
-        await model.connection.events.put(ResponseDone())
-        await pause.waiting.wait()
-        await response_handled.wait()
-        try:
-            assert live.native_usage.requests == 1
-            assert live.usage.requests == 0
-            first = await live.export_state()
-            second = await live.export_state()
-            assert UsageSnapshot.from_state(first) == UsageSnapshot.from_state(second)
-            assert live.usage.cost == Decimal("0.125")
-        finally:
-            pause.resume.set()
-        # Normal close must not turn an already exceeded limit into success.
-        await live.close()
-        events = await consume
+    # The synthetic model has no upstream price; Harness still enforces the injected price below.
+    with pytest.warns(CostNotFoundWarning, match=r"^A `cost_limit` is set but cannot be enforced"):
+        async with (
+            asyncio.timeout(5),
+            executable.live(model=model, usage_limits=UsageLimits(cost_limit=Decimal("0.1"))) as live,
+        ):
+            consume = asyncio.create_task(_collect(live))
+            await model.connection.events.put(OutputTranscript("Answer", is_final=True))
+            await model.connection.events.put(SessionUsage(RequestUsage(input_tokens=3, output_tokens=2)))
+            await model.connection.events.put(ResponseDone())
+            await pause.waiting.wait()
+            await response_handled.wait()
+            try:
+                assert live.native_usage.requests == 1
+                assert live.usage.requests == 0
+                first = await live.export_state()
+                second = await live.export_state()
+                assert UsageSnapshot.from_state(first) == UsageSnapshot.from_state(second)
+                assert live.usage.cost == Decimal("0.125")
+            finally:
+                pause.resume.set()
+            # Normal close must not turn an already exceeded limit into success.
+            await live.close()
+            events = await consume
     assert model.closed
     result = events[-1].result
     assert result.status == "failed"
@@ -1720,7 +1731,7 @@ async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(
         assert "second summary" in str(messages)
         yield "continued"
 
-    # WebSocket resumes a saved cursor; WebRTC signaling advances a fresh cursor before attachment.
+    # WebSocket resumes a saved cursor; WebRTC signaling must leave a fresh cursor untouched.
     cursors = MemoryCursors({} if webrtc else {"proof": "1"})
     memory = FileMemoryCapability(
         [FileMount("proof", FakeFileStore({"proof.txt": "winter juniper"}), "read", always_load=("proof.txt",))],
@@ -1737,6 +1748,7 @@ async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(
         return WebRTCAnswer(sdp="answer", session=WebRTCSession(provider_name="test", session_id="test"))
 
     async def delivered(sdp):
+        assert cursors.get("proof") is None
         assert not events
 
     async def hang_up(session):
@@ -1774,3 +1786,370 @@ async def test_live_compaction_restores_once_per_session_and_chains_to_ordinary(
     ordinary = await executable.run("continue", previous_state=saved, compaction_result=result)
     assert ordinary.output_or_raise() == "continued"
     assert events == ["compaction-test", result.basis.operation_id]
+
+
+@pytest.mark.parametrize(
+    "operation,mode,provider",
+    [
+        ("web.search", "ask", "static"),
+        ("web.scrape", "deny", "factory"),
+        ("web.search", "deny", "offer"),
+        ("web.scrape", "ask", "sideband"),
+        ("web.search", "allow", "factory"),
+    ],
+)
+async def test_live_native_web_admission(operation, mode, provider):
+    from a13n_harness.errors import DefinitionError
+    from a13n_harness.live import LiveWebRTC
+    from pydantic_ai.capabilities import NativeTool
+    from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
+
+    class WebModel(_Model):
+        @classmethod
+        def supported_native_tools(cls):
+            return frozenset({WebFetchTool, WebSearchTool})
+
+        async def answer_webrtc_offer(self, *args, **kwargs):
+            from pydantic_ai.realtime.model import WebRTCAnswer, WebRTCSession
+
+            assert provider == "sideband"
+            return WebRTCAnswer(sdp="answer", session=WebRTCSession(provider_name="test", session_id="call"))
+
+        async def hang_up(self, session):
+            assert session.session_id == "call"
+
+        def connect_webrtc(self, session, **kwargs):
+            pytest.fail("restricted native tools reached sideband attachment")
+
+    model = WebModel()
+    model._profile.update(supports_webrtc=True, supported_native_tools=model.supported_native_tools())
+    native = WebSearchTool() if operation == "web.search" else WebFetchTool()
+    evaluations = []
+
+    async def resolve(ctx):
+        evaluations.append(ctx.run_id)
+        if provider == "sideband" and len(evaluations) == 1:
+            return None
+        return native
+
+    async def deliver(sdp):
+        assert provider == "sideband" and sdp == "answer"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        capabilities=(
+            NativeTool(native if provider == "static" else resolve),
+            ToolPermissionsCapability(ToolPermissions(rules={operation: mode})),
+        ),
+    )
+    live = executable.live(
+        model=model, webrtc=LiveWebRTC("offer", deliver) if provider in ("offer", "sideband") else None
+    )
+    if mode == "allow":
+        async with live:
+            assert model.parameters.native_tools == [native]
+            await live.close()
+            await _collect(live)
+    else:
+        with pytest.raises(DefinitionError, match="require Host execution"):
+            async with live:
+                pytest.fail("restricted native tool reached connection")
+        assert not model.opened
+    assert len(evaluations) == {"static": 0, "sideband": 2}.get(provider, 1)
+
+
+@pytest.mark.parametrize("opening", [True, False])
+async def test_live_file_memory_fences_cross_file_writes(opening):
+    store = FakeFileStore({"guide.md": "first"})
+    memory = FileMemoryCapability([FileMount("notes", store, "write", always_load=("guide.md",) if opening else ())])
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(memory,))
+    model = _Model()
+    async with asyncio.timeout(5), executable.live(model=model) as live:
+        consume = asyncio.create_task(_collect(live))
+        if not opening:
+            viewed = await _call(model, "memory_file_view", '{"memory":"notes","path":"guide.md"}')
+            assert "first" in viewed.output
+        store.put("guide.md", "changed")
+        result = await _call(
+            model, "memory_file_create", '{"memory":"notes","path":"other.md","content":"derived"}', call_id="write"
+        )
+        assert "read_conflict" in result.output and "other.md" not in store.files
+        await live.close()
+        await consume
+
+
+async def test_live_failed_connection_does_not_commit_opening_memory():
+    cursors = MemoryCursors()
+    memory = FileMemoryCapability(
+        [FileMount("notes", FakeFileStore({"guide.md": "first"}), "write", always_load=("guide.md",))], cursors=cursors
+    )
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(memory,))
+    model = _Model()
+    model.connect_error = RuntimeError("no provider")
+    live = executable.live(model=model)
+    with pytest.raises(RuntimeError, match="no provider"):
+        async with live:
+            pytest.fail("unexpected connection")
+    assert cursors.get("notes") is None
+    assert (await live.export_state()).agent_context_state.get("a13n.memory.file") is None
+
+
+async def test_live_omits_handoff_and_preserves_pending_graph_summary():
+    from a13n_harness.capabilities import HandoffCapability
+    from a13n_harness.errors import DefinitionError
+    from a13n_harness.state import AgentContextStateSnapshot, CapabilityState
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(HandoffCapability(),))
+    model = _Model()
+    async with executable.live(model=model) as live:
+        assert all(t.name != "summarize" for t in model.parameters.function_tools)
+        assert "summarize" not in (model.messages[-1].instructions or "")
+        await live.close()
+        await _collect(live)
+    assert (await live.export_state()).agent_context_state.get("a13n.handoff") is None
+    pending = CapabilityState(version="1", data={"operation_id": "handoff-previous", "summary": "unsent"})
+    state = HarnessState.new(agent_context_state=AgentContextStateSnapshot(entries={"a13n.handoff": pending}))
+    model = _Model()
+    resumed = executable.live(model=model, previous_state=state)
+    with pytest.raises(DefinitionError, match="pending handoff"):
+        async with resumed:
+            pytest.fail("unexpected connection")
+    assert not model.opened
+    assert (await resumed.export_state()).agent_context_state.get("a13n.handoff") == pending
+
+
+@pytest.mark.parametrize("kind", ["search", "filter", "images"])
+async def test_live_rejects_graph_only_tool_and_media_contracts(kind):
+    from a13n_harness.capabilities import NativeImageGenerationCapability, ToolSearchCapability, ToolSearchGroup
+    from a13n_harness.errors import DefinitionError
+    from a13n_harness.filters.content import ContentFilterCapability
+
+    def lookup() -> str:
+        return "result"
+
+    async def save(ctx, part):
+        pytest.fail("unexpected image")
+
+    capability = {
+        "search": ToolSearchCapability(groups={"crm": ToolSearchGroup(FunctionToolset([lookup]), "CRM")}),
+        "filter": ContentFilterCapability(),
+        "images": NativeImageGenerationCapability(save),
+    }[kind]
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(capability,))
+    model = _Model(supports_tool_updates=True)
+    with pytest.raises(DefinitionError, match="requires a graph Run"):
+        async with executable.live(model=model):
+            pytest.fail("unexpected connection")
+    assert not model.opened
+
+
+async def test_live_checks_rewritten_seed_media_before_connecting():
+    from a13n_harness import RunConfiguration
+    from a13n_harness.errors import RunError
+    from pydantic_ai.messages import ImageUrl
+
+    def inject(messages):
+        return [*messages, ModelRequest(parts=[UserPromptPart([ImageUrl(url="https://example.com/image.jpg")])])]
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(ProcessHistory(inject),))
+    bindings = RunBindings.embedded(configuration=RunConfiguration(allowed_hosts={"example.com"}))
+    model = _Model()
+    state = HarnessState.new(message_history=[ModelRequest(parts=[UserPromptPart("original")])])
+    with pytest.raises(RunError, match="materialized media"):
+        async with executable.live(model=model, bindings=bindings, previous_state=state):
+            pytest.fail("unexpected connection")
+    assert not model.opened
+
+
+@pytest.mark.parametrize("external", [False, True])
+async def test_live_rejects_restricted_supplemental_media_before_send(external):
+    from a13n_harness import RunConfiguration
+    from a13n_harness.errors import RunError
+    from pydantic_ai.messages import ImageUrl
+
+    result = ToolReturn(return_value="original", content=[ImageUrl(url="https://example.com/image.jpg")])
+
+    def lookup() -> ToolReturn:
+        if external:
+            raise CallDeferred()
+        return result
+
+    async def resolve(ctx, requests):
+        return DeferredToolResults(calls={call.tool_call_id: result for call in requests.calls})
+
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, capabilities=(Capability(tools=[lookup]), HandleDeferredToolCalls(resolve))
+    )
+    bindings = RunBindings.embedded(configuration=RunConfiguration(allowed_hosts={"example.com"}))
+    model = _Model(supports_image_input=True)
+    async with asyncio.timeout(5):
+        with pytest.raises(RunError, match="materialized media"):
+            async with executable.live(model=model, bindings=bindings) as live:
+                await model.connection.events.put(
+                    ToolCall("call", tool_name="lookup", args="{}", response_usage_follows=True)
+                )
+                await model.connection.events.put(ResponseDone())
+                await _collect(live)
+    while not model.connection.sent.empty():
+        assert "example.com" not in str(model.connection.sent.get_nowait())
+
+
+async def test_live_codeact_forms_a_barrier_within_a_streaming_response():
+    started, release = asyncio.Event(), asyncio.Event()
+    order = []
+
+    async def first() -> str:
+        started.set()
+        await release.wait()
+        order.append("first")
+        return "first"
+
+    def nested() -> str:
+        order.append("nested")
+        return "nested"
+
+    def last() -> str:
+        order.append("last")
+        return "last"
+
+    tools = CodeActPolicyToolset(wrapped=FunctionToolset([nested]), policy=CodeActToolPolicy(tools={"nested": True}))
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        capabilities=(Capability(tools=[first, last], toolsets=[tools]), CodeActCapability()),
+    )
+    model = _Model()
+    async with asyncio.timeout(5), executable.live(model=model) as live:
+        consume = asyncio.create_task(_collect(live))
+        for name, args in [("first", {}), ("run_code", {"code": "await nested()"}), ("last", {})]:
+            await model.connection.events.put(
+                ToolCall(name, tool_name=name, args=json.dumps(args), response_usage_follows=True)
+            )
+        await model.connection.events.put(ResponseDone())
+        await started.wait()
+        assert not order
+        release.set()
+        sent = []
+        while len(sent) < 3:
+            result = await model.connection.sent.get()
+            if isinstance(result, ToolResult):
+                sent.append(result.tool_call_id)
+        assert sent == ["first", "run_code", "last"]
+        assert order == ["first", "nested", "last"]
+        await live.close()
+        await consume
+    assert not live.context._tool_permission_checks and not live.context._deferred_input.calls
+
+
+async def test_live_retires_only_the_settled_call_while_approval_is_pending():
+    waiting, release = asyncio.Event(), asyncio.Event()
+    executed = []
+
+    def change() -> str:
+        executed.append("changed")
+        return "changed"
+
+    def lookup() -> str:
+        return "found"
+
+    async def approve(ctx, requests):
+        waiting.set()
+        await release.wait()
+        return DeferredToolResults(approvals={requests.approvals[0].tool_call_id: True})
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        capabilities=(
+            Capability(tools=[Tool(change, requires_approval=True), lookup]),
+            ToolPermissionsCapability(),
+            HandleDeferredToolCalls(approve),
+        ),
+    )
+    model = _Model()
+    async with asyncio.timeout(5), executable.live(model=model) as live:
+        delivered = asyncio.Event()
+
+        async def observe():
+            async for event in live:
+                if isinstance(event, HarnessEvent) and isinstance(event.event, FunctionToolResultEvent):
+                    if event.event.part.tool_call_id == "done":
+                        delivered.set()
+
+        consume = asyncio.create_task(observe())
+        await model.connection.events.put(ToolCall("held", tool_name="change", args="{}", response_usage_follows=True))
+        await waiting.wait()
+        result = await _call(model, "lookup", call_id="done")
+        assert "found" in result.output
+        context = live.context
+        state = context._deferred_input
+        await delivered.wait()
+        assert set(state.calls) == {"held"} and "done" not in state.metadata
+        assert "done" not in context._tool_permission_checks and not executed
+        release.set()
+        while True:
+            sent = await model.connection.sent.get()
+            if isinstance(sent, ToolResult):
+                assert sent.tool_call_id == "held" and "changed" in sent.output
+                break
+        await live.close()
+        await consume
+    assert not state.calls and not state.metadata and not state.gate_calls
+    assert not context._tool_permission_checks and not context._tool_pending_approvals
+
+
+async def test_live_does_not_silence_third_party_graph_hooks():
+    class ThirdPartyGraphHook(AbstractCapability[AgentContext]):
+        async def before_model_request(self, ctx, request_context):
+            pytest.fail("Live has no graph model request")
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(ThirdPartyGraphHook(),))
+    with pytest.warns(
+        UserWarning, match="ThirdPartyGraphHook.*before_model_request.*realtime sessions never call"
+    ) as seen:
+        async with executable.live(model=_Model()) as live:
+            await live.close()
+            await _collect(live)
+    assert len(seen) == 1
+
+
+async def test_live_and_graph_resolve_distinct_tool_surfaces_on_one_agent():
+    from a13n_harness.capabilities import HandoffCapability
+    from pydantic_ai.models.function import FunctionModel
+
+    async def stream(messages, info):
+        assert "summarize" in {tool.name for tool in info.function_tools}
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        model=FunctionModel(stream_function=stream),
+        output_type=str,
+        capabilities=(HandoffCapability(), ToolPermissionsCapability(), CodeActCapability()),
+    )
+    for _ in range(2):
+        model = _Model()
+        async with executable.live(model=model) as live:
+            assert model.parameters is not None
+            names = {tool.name for tool in model.parameters.function_tools}
+            assert "summarize" not in names and "run_code" in names
+            await live.close()
+            await _collect(live)
+        assert (await executable.run("continue")).output == "done"
+
+
+async def test_live_rejects_a_run_replacement_claiming_a_graph_only_id_before_connect():
+    from a13n_harness.capabilities import HandoffCapability
+    from a13n_harness.errors import DefinitionError
+
+    class Replacement(AbstractCapability[AgentContext]):
+        async def for_run(self, ctx):
+            return Capability(id=HandoffCapability.id)
+
+    executable = HarnessBuilder().build(AgentSpec(), output_type=str, capabilities=(HandoffCapability(), Replacement()))
+    model = _Model()
+    with pytest.raises(DefinitionError, match="graph-only Capability"):
+        async with executable.live(model=model):
+            pytest.fail("untrusted run replacement reached connection")
+    assert not model.opened

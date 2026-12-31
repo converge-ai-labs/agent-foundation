@@ -705,6 +705,10 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 if deferred and record.outcome not in {"completed", "paused"}:
                     budget.failed_deferral = True
                 _NESTED_TOOL_EXECUTION.reset(nested_token)
+                if ctx.realtime:
+                    from a13n_harness.tools._deferred_dispatch import retire_tool_call
+
+                    retire_tool_call(ctx.deps, call_id)
                 if nested_started is not None:
                     record.duration_ms = max(0, round((time.monotonic() - nested_started) * 1000))
                     await _emit(

@@ -210,7 +210,8 @@ class FileMemoryCapability(_MemoryCatalogCapability):
                     "File memory has an incompatible run replacement.", code="capability_type_mismatch"
                 )
             return existing
-        replacement = _FileMemoryRun(self, ctx.deps)
+        owner_type = _FileMemoryRun if ctx.realtime else _GraphFileMemoryRun
+        replacement = owner_type(self, ctx.deps)
         ctx.deps._record_run_capability(FILE_MEMORY_CAPABILITY_ID, replacement)
         return replacement
 
@@ -239,6 +240,10 @@ class FileMemoryCapability(_MemoryCatalogCapability):
     @staticmethod
     def acp_prompt(ctx: RunContext[AgentContext]) -> AcpFileMemoryPrompt | None:
         """Return the ACP prompt lifecycle for the bound file memory, if present."""
+        return FileMemoryCapability._prompt(ctx)
+
+    @staticmethod
+    def _prompt(ctx: RunContext[AgentContext]) -> AcpFileMemoryPrompt | None:
         run = ctx.capabilities.get(FILE_MEMORY_CAPABILITY_ID)
         return run._acp_prompt if isinstance(run, _FileMemoryRun) else None
 
@@ -269,17 +274,6 @@ class _FileMemoryRun(FileMemoryCapability):
             raise DefinitionError("File memory cannot cross logical runs.", code="capability_scope_invalid")
         return self
 
-    async def after_model_request(
-        self,
-        ctx: RunContext[AgentContext],
-        *,
-        request_context: ModelRequestContext,
-        response: ModelResponse,
-    ) -> ModelResponse:
-        if self._first_input.is_own(ctx):
-            await self._reads.deliver()
-        return response
-
     async def wrap_model_context(
         self,
         ctx: RunContext[AgentContext],
@@ -287,15 +281,14 @@ class _FileMemoryRun(FileMemoryCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         if ctx.run_id == self._context.run_id:
-            if request.input_origin is ModelContextInputOrigin.ACP_PROMPT:
+            if request.input_origin in (ModelContextInputOrigin.ACP_PROMPT, ModelContextInputOrigin.REALTIME_SESSION):
                 projection = await handler(request)
                 delivery = _AcpMemoryDelivery()
                 delivery.blocks = await self._deliver(ctx, acp_delivery=delivery)
                 self._acp_prompt._prepare(request, delivery)
+                if request.input_origin is ModelContextInputOrigin.REALTIME_SESSION:
+                    return ModelContextProjection(blocks=(*projection.blocks, *delivery.blocks))
                 return ModelContextProjection(blocks=(*delivery.blocks, *projection.blocks))
-            if request.input_origin is ModelContextInputOrigin.REALTIME_SESSION:
-                projection = await handler(request)
-                return ModelContextProjection(blocks=(*projection.blocks, *await self._deliver(ctx)))
         return await self._first_input.project(ctx, request, handler)
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
@@ -377,6 +370,19 @@ class _FileMemoryRun(FileMemoryCapability):
         )
 
 
+class _GraphFileMemoryRun(_FileMemoryRun):
+    async def after_model_request(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        if self._first_input.is_own(ctx):
+            await self._reads.deliver()
+        return response
+
+
 @dataclass(slots=True)
 class _AcpMemoryDelivery:
     positions: dict[str, str] = field(default_factory=dict)
@@ -422,7 +428,7 @@ class AcpFileMemoryPrompt:
         """Commit once, before any admitted tools run, or discard an unconfirmed prompt."""
         async with self._delivery_lock:
             if delivered:
-                # ACP does not expose model-response or sibling-batch boundaries.
+                # Neither ACP nor streaming Live dispatch exposes an atomic sibling batch.
                 self._reads.guard_first_reads()
                 if (armed := self._armed) is not None:
                     await self._reads.deliver(armed.versions)

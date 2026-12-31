@@ -17,8 +17,9 @@ from pydantic_ai.toolsets import AbstractToolset, DynamicToolset
 from a13n_harness._tool_execution import INSPECT_ON_HANDOFF_KEY
 from a13n_harness.context import AgentContext
 from a13n_harness.errors import DefinitionError
-from a13n_harness.guidance import TOOL_GUIDANCE_KEY, GuidanceFragment, ToolGuidance
+from a13n_harness.guidance import TOOL_GUIDANCE_KEY, GuidanceFragment, ToolGuidance, _reference_root
 from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMetadata, ToolOutputPolicy
+from a13n_harness.tools.tool_search import proxy_membership
 from a13n_harness.toolsets._instructions import InstructionFunctionToolset, section, tool_guidance
 
 from .actions import Action, Clip, Condition, ElementCondition, Ref, Visual
@@ -291,9 +292,9 @@ class _BindingState:
 
 def _handle_unavailable(kind: Literal["reference", "screenshot", "tab"]) -> str:
     message = {
-        "reference": "Obtain a fresh browser_observe result for this browser.",
-        "screenshot": "Take a fresh browser_screenshot.",
-        "tab": "List browser_tabs again.",
+        "reference": "Observe this browser again to obtain fresh references.",
+        "screenshot": "Take a fresh screenshot.",
+        "tab": "List the browser's tabs again.",
     }[kind]
     return json.dumps(
         {
@@ -405,6 +406,37 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             reference_page=_BROWSER_GUIDANCE.reference_page,
         )
 
+    def get_instructions(self) -> Callable[[RunContext[AgentContext]], str | None]:
+        # The Toolset renders direct guidance; retain the same guidance when
+        # Tool Search hides the whole Toolset from the direct surface.
+        return self._grouped_instructions
+
+    def _grouped_instructions(self, ctx: RunContext[AgentContext]) -> str | None:
+        tools = ctx.tool_manager.tools if ctx.tool_manager is not None else None
+        names = set[str]()
+        for tool in (tools or {}).values():
+            metadata = (tool.tool_def.metadata or {}).get(HARNESS_TOOL_METADATA_KEY)
+            if not isinstance(metadata, HarnessToolMetadata):
+                continue
+            namespace, _, operation = metadata.tool_id.partition(".")
+            if namespace != "browser" or operation not in _BROWSER_TOOLS:
+                continue
+            member = proxy_membership(tool.tool_def)
+            if member is None:
+                # The source Toolset renders guidance when one of its operations stays direct.
+                return None
+            names.add(member.tool)
+        if not names:
+            return None
+        owner = ctx.capabilities[BROWSER_USE_CAPABILITY_ID]
+        if not isinstance(owner, BrowserUseCapability):
+            return None
+        guidance = owner._guidance()
+        if _reference_root(ctx) is None:
+            guidance = replace(guidance, fragments=tuple(part for part in guidance.fragments if not part.reference))
+        rendered = guidance._for_names(ctx, frozenset(names))
+        return rendered.content if rendered is not None else None
+
     async def _toolset_for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext]:
         owner = ctx.capabilities[BROWSER_USE_CAPABILITY_ID]
         if not isinstance(owner, BrowserUseCapability) or not owner.bindings:
@@ -439,7 +471,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
         async def failure(state: _BindingState, exc: BrowserError) -> str:
             if isinstance(exc, BrowserRuntimeChanged):
                 state.invalidate()
-                return f"{exc} The action was not dispatched. List browser_tabs or use browser_observe afresh."
+                return f"{exc} The action was not dispatched. List tabs or observe the browser again."
             if not isinstance(exc, BrowserHumanControl):
                 return str(exc)
             state.invalidate()
@@ -449,7 +481,9 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                 await state.binding.backend.wait_for_handback()
             except BrowserError as handback_error:
                 return str(handback_error)
-            return "Human control ended. Obtain a fresh browser_observe result before continuing. The pending action was not executed."
+            return (
+                "Human control ended. Observe the browser again before continuing. The pending action was not executed."
+            )
 
         async def guarded[T](state: _BindingState, operation: Awaitable[T]) -> T | str:
             try:
@@ -703,7 +737,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                     self._next_tab += 1
                 state.tabs[ref] = item.target
                 lines.append(f"[{ref}] {'selected · ' if item.selected else ''}{item.title[:240]} · {item.url[:2048]}")
-            return "\n".join(lines) or "No tabs remain. Open a tab with browser_tabs(action='new')."
+            return "\n".join(lines) or "No tabs remain. Open a new tab before continuing."
 
         @tools.tool_plain(metadata=metadata("dialog"))
         async def browser_dialog(

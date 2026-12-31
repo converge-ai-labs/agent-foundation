@@ -171,7 +171,12 @@ async def test_unnegotiated_calls_keep_the_receipt_and_are_not_tasks(tmp_path, m
         payload = first["structuredContent"]
         receipt = payload["receipt"]
         thread_id = payload["thread_id"]
-        assert payload == {"ok": True, "thread_id": thread_id, "receipt": receipt}
+        assert payload == {
+            "ok": True,
+            "thread_id": thread_id,
+            "thread_url": f"/threads/{thread_id}",
+            "receipt": receipt,
+        }
         assert set(receipt) == {"receipt_id", "thread_id", "submitted_at"}
         assert json.loads(first["content"][0]["text"]) == payload
         finished = await app.wait_root_operation(receipt["receipt_id"])

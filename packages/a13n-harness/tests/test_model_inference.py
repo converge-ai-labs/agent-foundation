@@ -238,7 +238,7 @@ async def test_google_request_settings_override_transport_and_carry_headers() ->
             http_client=client,
             base_url="https://example.test",
         )
-        model = GoogleModel("gemini-2.5-flash", provider=provider)
+        model = GoogleModel("gemini-3.8-flash", provider=provider)
 
         response = await model.request(
             [ModelRequest(parts=[UserPromptPart(content="hello")])],

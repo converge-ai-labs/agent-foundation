@@ -41,6 +41,7 @@ from pydantic_ai.messages import (
     ToolReturn,
     ToolReturnPart,
 )
+from pydantic_ai.native_tools import AbstractNativeTool
 from pydantic_ai.realtime import (
     AudioRetention,
     RealtimeError,
@@ -57,6 +58,7 @@ from a13n_harness._context_history import _static_system_prefix
 from a13n_harness._run_stream import HarnessRunStream, _reconcile_system_prompt, _usage_limit_details
 from a13n_harness._usage_pricing import _cost_source, price_response
 from a13n_harness.capabilities.context import _confirm_compaction
+from a13n_harness.capabilities.memory import FileMemoryCapability
 from a13n_harness.compaction import COMPACTION_CAPABILITY_ID, CompactionResult, _CompactionState
 from a13n_harness.content import replace_request_parts, request_parts
 from a13n_harness.context import AgentContext, RunBindings
@@ -74,6 +76,7 @@ from a13n_harness.model_context import (
     _project_model_context,
     _requires_exact_history,
 )
+from a13n_harness.models.configuration import validate_media_content, validate_model_media
 from a13n_harness.plugins import PluginRunExchange
 from a13n_harness.providers.model.realtime import (
     context_chunks,
@@ -85,9 +88,10 @@ from a13n_harness.providers.model.realtime import (
 )
 from a13n_harness.result import HarnessRunResult
 from a13n_harness.state import HarnessState
+from a13n_harness.tools._deferred_dispatch import retire_tool_call
 from a13n_harness.tools._output import _NESTED_TOOL_EXECUTION, _render_tool_return
 from a13n_harness.tools.identity import TOOL_IDENTITY_KEY, ToolIdentity
-from a13n_harness.tools.permissions import ToolPermissionsCapability
+from a13n_harness.tools.permissions import TOOL_PERMISSIONS_CAPABILITY_ID, ToolPermissionsCapability
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord, _stable_id
 
 if TYPE_CHECKING:
@@ -136,6 +140,54 @@ def _semantic_event(event: Any) -> Any | None:
     return event
 
 
+class _PermissionedRealtimeModel(RealtimeModel):
+    """Check supported native tools as the SDK resolves them, including signaling and updates.
+
+    Realtime has no before_model_request. The model sees the actual tools after
+    dynamic factories run, before any provider operation. Keep provider behavior
+    on the original object, including legacy WebRTC method signatures.
+    """
+
+    def __init__(self, model: RealtimeModel, context: AgentContext) -> None:
+        self._model = model
+        self._context = context
+        self.settings = model.settings
+        self.connect_webrtc = model.connect_webrtc
+        self.answer_webrtc_offer = model.answer_webrtc_offer
+        self.hang_up = model.hang_up
+        self._merge_model_settings = model._merge_model_settings
+        self._warn_unsupported_settings = model._warn_unsupported_settings
+        self._recorded_model_settings = model._recorded_model_settings
+        self._output_speech_timestamp_granularity = model._output_speech_timestamp_granularity
+
+    @property
+    def profile(self):
+        return self._model.profile
+
+    @property
+    def model_name(self) -> str:
+        return self._model.model_name
+
+    @property
+    def system(self) -> str:
+        return self._model.system
+
+    @property
+    def base_url(self) -> str | None:
+        return self._model.base_url
+
+    def connect(self, **kwargs: Any):
+        return self._model.connect(**kwargs)
+
+    def unsupported_native_tool_settings(self, native_tool: AbstractNativeTool) -> frozenset[str]:
+        unsupported = self._model.unsupported_native_tool_settings(native_tool)
+        if not unsupported:
+            owner = self._context._run_capability(TOOL_PERMISSIONS_CAPABILITY_ID)
+            if isinstance(owner, ToolPermissionsCapability):
+                owner.check_native_tool(native_tool)
+        return unsupported
+
+
 class _LiveCapability(AbstractCapability[AgentContext]):
     def __init__(self, stream: HarnessLiveStream) -> None:
         self.stream = stream
@@ -150,6 +202,7 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         self.pending: dict[str, ModelContextProjection] = {}
         self.ambiguous: set[tuple[str, str | None]] = set()
         self.unordered: set[tuple[str, str | None]] = set()
+        self.active_calls: set[str] = set()
         self._desktop_calls: dict[tuple[str | None, str], _ControlSnapshot] = {}
 
     def get_ordering(self) -> CapabilityOrdering:
@@ -211,6 +264,12 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         return self.instructions
 
     async def instructions(self, ctx: RunContext[AgentContext]) -> str:
+        # Signaling and attachment each resolve a capability tree. Validate both
+        # before provider I/O; the event-stream wrapper would run only after connect.
+        if self.prepare_dispatcher or self._initial_instructions is None:
+            from a13n_harness._capability_contract import _validate_finalized_capability_provenance
+
+            _validate_finalized_capability_provenance(ctx)
         self.stream._native_context = ctx
         if self.stream._cancel_event.is_set():
             ctx.cancel()
@@ -235,13 +294,13 @@ class _LiveCapability(AbstractCapability[AgentContext]):
                 self._initial_instructions = None
         if self._initial_instructions is not None:
             return self._initial_instructions
-        projection = await _project_model_context(
-            ctx,
-            ModelContextProjectionRequest(
-                kind=ModelContextRequestKind.INPUT,
-                input_origin=ModelContextInputOrigin.REALTIME_SESSION,
-            ),
+        request = ModelContextProjectionRequest(
+            kind=ModelContextRequestKind.INPUT,
+            input_origin=ModelContextInputOrigin.REALTIME_SESSION,
         )
+        projection = await _project_model_context(ctx, request)
+        if (memory := FileMemoryCapability._prompt(ctx)) is not None:
+            memory.arm(request, projection.blocks)
         self.initial = projection
         self._initial_instructions = "\n\n".join(
             block.content for block in projection.blocks if block.memory_mount is None
@@ -315,6 +374,10 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         args: str | dict[str, Any],
         handler: WrapToolValidateHandler,
     ) -> dict[str, Any]:
+        if not _NESTED_TOOL_EXECUTION.get():
+            # The provider can dispatch while opening memory is still being sent.
+            await self.stream._session_ready.wait()
+            self.active_calls.add(call.tool_call_id)
         metadata = tool_def.metadata or {}
         identity = metadata.get(TOOL_IDENTITY_KEY)
         desktop = self.stream.desktop
@@ -365,6 +428,11 @@ class _LiveCapability(AbstractCapability[AgentContext]):
         # Only the outer result is sent and receives a delivery confirmation.
         if _NESTED_TOOL_EXECUTION.get():
             return result
+        if isinstance(result, ToolReturn):
+            validate_media_content(result.return_value, ctx.deps.configuration)
+            validate_media_content(result.content, ctx.deps.configuration)
+        else:
+            validate_media_content(result, ctx.deps.configuration)
         projection = await _project_model_context(
             ctx,
             ModelContextProjectionRequest(
@@ -730,6 +798,11 @@ class HarnessLiveStream(HarnessRunStream[None]):
             self._capture_usage(check_limits=False)
         return await super().export_state()
 
+    def _prepare_seed(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
+        messages = self._restore_seed_prompt(ctx, messages)
+        validate_model_media(messages, ctx.deps.configuration)
+        return messages
+
     def _restore_seed_prompt(self, ctx: RunContext[AgentContext], messages: list[ModelMessage]) -> list[ModelMessage]:
         # Reconciliation already chose the definition. An assistant-only seed has no
         # opening to read it from, and a suspended response cannot adopt a new one.
@@ -785,16 +858,17 @@ class HarnessLiveStream(HarnessRunStream[None]):
         status = "completed"
         try:
             async with AsyncExitStack() as transport:
+                model = self._live_model
+                if TOOL_PERMISSIONS_CAPABILITY_ID in self._executable._definition_reserved_capability_ids:
+                    model = _PermissionedRealtimeModel(model, self.context)
                 native = self._executable._agent.realtime(
-                    self._live_model,
+                    model,
                     deps=self.context,
                     model_settings=self._live_model_settings,
                     capabilities=(
                         bridge,
                         *self._bindings.capabilities,
-                        Hooks(
-                            process_history=self._restore_seed_prompt, ordering=CapabilityOrdering(position="innermost")
-                        ),
+                        Hooks(process_history=self._prepare_seed, ordering=CapabilityOrdering(position="innermost")),
                     ),
                     usage=self._usage,
                     usage_limits=self._usage_limits,
@@ -850,6 +924,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
                 for block in bridge.initial.blocks:
                     if block.memory_mount is not None:
                         await self._send_context(block.content)
+                if self._native_context is not None and (memory := FileMemoryCapability._prompt(self._native_context)):
+                    await memory.settle(delivered=True)
                 bridge.connected()
                 self._session_ready.set()
                 if initial_input is not None:
@@ -882,6 +958,8 @@ class HarnessLiveStream(HarnessRunStream[None]):
                             await self.desktop.on_reconnected(state_restored=event.state_restored)
                     if isinstance(event, FunctionToolResultEvent):
                         bridge.settled(event)
+                        bridge.active_calls.discard(event.part.tool_call_id)
+                        retire_tool_call(self.context, event.part.tool_call_id)
                     if isinstance(event, EnqueuedMessagesEvent):
                         await self.context._steering.mark_applied(event.enqueue_id)
                     self._refresh_live_messages()
@@ -897,6 +975,10 @@ class HarnessLiveStream(HarnessRunStream[None]):
         except UsageLimitExceeded:
             status = "failed"
         finally:
+            # Cancellation can settle calls without a consumer-visible result event.
+            for call_id in bridge.active_calls:
+                retire_tool_call(self.context, call_id)
+            bridge.active_calls.clear()
             for task in bridge.spoken:
                 task.cancel()
             await asyncio.gather(*bridge.spoken, return_exceptions=True)

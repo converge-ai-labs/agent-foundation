@@ -9,10 +9,10 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolReturnPart
 from pydantic_ai.models import ModelRequestContext
 
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness.context import AgentContext
 
 COLD_START_FILTER_CAPABILITY_ID = "a13n.filter.cold-start"
@@ -38,7 +38,7 @@ class ColdStartFilterConfiguration(BaseModel):
 
 
 @dataclass(init=False)
-class ColdStartFilterCapability(AbstractCapability[AgentContext]):
+class ColdStartFilterCapability(GraphOnlyCapability[AgentContext]):
     """Trim old textual tool-return leaves only after provider cache expiry is likely."""
 
     id = COLD_START_FILTER_CAPABILITY_ID

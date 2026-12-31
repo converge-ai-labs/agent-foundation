@@ -46,7 +46,7 @@ class BrowserRow(AppOwned, Stamped, Base):
         rules(
             identity_guarded("browsers"),
             guard_app_provenance("browsers", "app_id", "app_context"),
-            unversioned=("control_due_at",),
+            unversioned=("control_due_at", "claim_id", "claim_until", "viewer"),
         ),
     )
     id: Mapped[str] = mapped_column(String(72), primary_key=True)

@@ -8,8 +8,7 @@ from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
 from a13n_harness.providers.model.headers import ExtraHeaders
 from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, model_validator
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field, HttpUrl, JsonValue, model_validator
 
 from a13n_service.infra.ids import Key, ObjectId
 from a13n_service.providers.model_settings import JsonSettings

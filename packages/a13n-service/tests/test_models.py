@@ -419,7 +419,10 @@ async def test_calls_are_attributed_to_the_model_they_select_whatever_upstream_m
         await post(
             executing,
             "/models",
-            {**manual(account["id"], key, model_name="gpt-5"), "pricing": price("gpt-5", input_mtok=input_mtok)},
+            {
+                **manual(account["id"], key, model_name="gpt-5.4"),
+                "pricing": price("gpt-5.4", input_mtok=input_mtok),
+            },
         )
     child = await runs_kit.add_agent(executing, "child", "child", instructions="Role: child")
     parent = await runs_kit.add_agent(
@@ -457,13 +460,15 @@ async def test_a_tool_review_is_a_call_of_the_reviewer_model(skill_executing, sc
     endpoint = {"config": {"base_url": scripted_model.url}, "credential": {"api_key": "sk-scripted"}}
     for key in ("agent", "reviewer"):
         account = await provider(executing, name=key, **endpoint)
-        override = {"pricing": price("gpt-5", input_mtok="10")} if key == "reviewer" else {}
-        await post(executing, "/models", {**manual(account["id"], key, model_name="gpt-5"), **override})
+        override = {"pricing": price("gpt-5.4", input_mtok="10")} if key == "reviewer" else {}
+        await post(executing, "/models", {**manual(account["id"], key, model_name="gpt-5.4"), **override})
     revision, input_rate, snapshots = "r1", "5", []
 
     def capture():
         snapshots.append(revision)
-        rate = ModelPricingEntry.model_validate({**price("gpt-5", input_mtok=input_rate), "source_revision": revision})
+        rate = ModelPricingEntry.model_validate(
+            {**price("gpt-5.4", input_mtok=input_rate), "source_revision": revision}
+        )
         return PricingCatalog({rate.key: rate})
 
     monkeypatch.setattr(model_pricing, "get_current_pricing_catalog", capture)
@@ -536,7 +541,7 @@ async def test_a_compaction_is_a_call_of_the_agent_model(skill_executing, script
     await post(
         executing,
         "/models",
-        {**manual(account["id"], "compacting", model_name="gpt-5"), "pricing": price("gpt-5")},
+        {**manual(account["id"], "compacting", model_name="gpt-5.4"), "pricing": price("gpt-5.4")},
     )
     # The 17 tokens of the first answer pass half of a 20-token window, so the next request compacts first.
     characteristics = {"context_window_tokens": 20, "compact_threshold": 0.5}

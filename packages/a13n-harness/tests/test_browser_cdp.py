@@ -1354,7 +1354,7 @@ async def test_observe_bounds_pending_dialog_but_inspect_keeps_full_text(browser
     report = await browser.observe(page)
     assert len(report.text) <= 24000 and len(report.text.splitlines()) == 1
     assert r"Example\u2028notice\n" in report.text
-    assert "…" in report.text and "browser_dialog(action='inspect')" in report.text
+    assert "…" in report.text and "browser_dialog operation with action='inspect'" in report.text
     assert report.elements == ()
     full = await browser.dialog(page, "inspect")
     assert json.loads(full.removeprefix("JavaScript dialog: ")) == {
@@ -1363,6 +1363,78 @@ async def test_observe_bounds_pending_dialog_but_inspect_keeps_full_text(browser
         "defaultPrompt": prompt,
     }
     browser.client.send_raw.assert_not_awaited()
+
+
+async def test_grouped_cdp_responses_use_dialog_and_upload_operation_ids(browser):
+    import json
+
+    from a13n_harness import AgentSpec, HarnessBuilder
+    from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    page = Page("one", "session")
+    browser.pages[page.target] = page
+
+    async def send(method, params, _session):
+        if method == "Target.getTargets":
+            return {"targetInfos": []}
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "root", "url": page.url}}}
+        if method == "DOMSnapshot.captureSnapshot":
+            return {"strings": [], "documents": []}
+        if method == "Accessibility.getFullAXTree":
+            return {"nodes": [{"role": {"value": "button"}, "name": {"value": "Attach"}, "backendDOMNodeId": 11}]}
+        if method == "DOM.resolveNode":
+            return {"object": {"objectId": "field"}}
+        if method == "Runtime.callFunctionOn" and "this.type==='file'" in params["functionDeclaration"]:
+            return {"result": {"value": "file"}}
+        return {}
+
+    browser.client.send_raw.side_effect = send
+    step = 0
+    responses = []
+
+    async def model(messages, info):
+        nonlocal step
+        assert not {"browser_observe", "browser_dialog", "browser_files"} & {tool.name for tool in info.function_tools}
+        step += 1
+        tool, arguments = "browser_observe", {}
+        if step > 1:
+            [returned] = [part for part in messages[-1].parts if isinstance(part, ToolReturnPart)]
+            responses.append(returned.content)
+        if step == 2:
+            tool = "browser_act"
+            arguments = {"action": {"kind": "fill", "target": {"kind": "ref", "ref": "e1"}, "text": "name"}}
+        elif step == 3:
+            browser._dialog_opened({"type": "alert", "message": "Example notice"}, page.session)
+        elif step == 4:
+            yield "done"
+            return
+        yield {
+            0: DeltaToolCall(
+                name="call_tool",
+                json_args=json.dumps({"group": "web", "tool": tool, "arguments": arguments}),
+                tool_call_id=f"step-{step}",
+            )
+        }
+
+    capability = BrowserUseCapability(CdpBrowserBackend(browser, page))
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        model=FunctionModel(stream_function=model),
+        output_type=str,
+        capabilities=(capability,),
+        tool_search=ToolSearchPlan(groups={"web": ToolSearchSelection("Browser", capabilities=(capability,))}),
+    )
+    result = await executable.run("Observe the file input and dialog")
+    assert result.output_or_raise() == "done"
+    observation, upload_hint, dialog_hint = responses
+    assert "[e1]" in observation
+    assert "browser_files operation with action='upload'" in upload_hint
+    assert "browser_files(" not in upload_hint
+    assert "browser_dialog operation with action='inspect'" in dialog_hint
+    assert "browser_dialog(" not in dialog_hint
 
 
 @pytest.mark.parametrize(("limit", "expected"), [(-1, ""), (0, ""), (1, "…")])

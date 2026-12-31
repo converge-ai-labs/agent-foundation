@@ -1,5 +1,13 @@
 //! Session-owned CLIPBOARD selection service with an independently revocable X connection.
-use super::{clipboard::*, x11::*, *};
+use super::{
+    clipboard::{
+        MAX_NATIVE_BYTES,
+        native::{effect, empty},
+        read::{invalid_text, oversize, text},
+    },
+    x11::*,
+    *,
+};
 use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd},
     sync::{

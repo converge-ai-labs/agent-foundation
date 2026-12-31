@@ -150,20 +150,6 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
     def get_wrapper_toolset(self, toolset: AbstractToolset[AgentContext]) -> AbstractToolset[AgentContext]:
         return ToolExecutionBoundaryToolset(toolset)
 
-    async def before_node_run(
-        self, ctx: RunContext[AgentContext], *, node: AgentNode[AgentContext]
-    ) -> AgentNode[AgentContext]:
-        if ctx.run_id != ctx.deps._model_recovery.attempt_id:
-            return node
-        accepted = ctx.deps._deferred_input
-        resume = accepted.pending if accepted is not None else None
-        if isinstance(node, CallToolsNode) and resume is not None and not resume.recovery:
-            await record_approval_denials(resume.requests.target_requests(), resume.results, context=ctx.deps)
-        recovery = ctx.deps._tool_recovery
-        if recovery is not None and recovery.pending and isinstance(node, CallToolsNode):
-            recovery.native_results = node.tool_call_results
-        return node
-
     async def on_event(self, ctx: RunContext[AgentContext], *, event: Any) -> None:
         if isinstance(event, DeferredToolResultsEvent):
             await record_approval_denials(None, event.results, context=ctx.deps)
@@ -172,27 +158,6 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
             for call_id, result in event.results.calls.items():
                 if isinstance(result, ToolReturn):
                     event.results.calls[call_id] = _render_tool_return(result)
-
-    async def before_model_request(
-        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        if ctx.run_id != ctx.deps._model_recovery.attempt_id:
-            return request_context
-        # Native results are now in canonical history. Retire accepted facts
-        # before any context Capability can replace that history.
-        if ctx.deps._deferred_input is not None:
-            ctx.deps._deferred_input.reconcile(ctx.messages)
-            ctx.deps._deferred_input.calls.clear()
-            ctx.deps._deferred_input.gate_calls.clear()
-            ctx.deps._deferred_input.metadata.clear()
-        await ctx.deps._tool_executions.reconcile(ctx.deps.tool_execution, ctx.deps.thread_id, ctx.messages)
-        ctx.deps._tool_permission_checks.clear()
-        ctx.deps._tool_pending_approvals.clear()
-        # Recovery applies only before the model makes its next decision.
-        if (recovery := ctx.deps._tool_recovery) is not None:
-            recovery.pending.clear()
-            recovery.native_results = None
-        return request_context
 
     async def before_tool_validate(
         self,
@@ -378,6 +343,11 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
             approvals={request.tool_call_id: ToolDenied(message) for request in requests.approvals},
         )
 
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        return self if ctx.realtime else _GraphToolExecutionBoundary()
+
+
+class _GraphToolExecutionBoundary(ToolExecutionBoundaryCapability):
     async def wrap_run_event_stream(
         self,
         ctx: RunContext[AgentContext],
@@ -398,6 +368,41 @@ class ToolExecutionBoundaryCapability(AbstractCapability[AgentContext]):
             if ctx.run_id == recovery.attempt_id:
                 recovery.output_limit_error = error
             raise
+
+    async def before_node_run(
+        self, ctx: RunContext[AgentContext], *, node: AgentNode[AgentContext]
+    ) -> AgentNode[AgentContext]:
+        if ctx.run_id != ctx.deps._model_recovery.attempt_id:
+            return node
+        accepted = ctx.deps._deferred_input
+        resume = accepted.pending if accepted is not None else None
+        if isinstance(node, CallToolsNode) and resume is not None and not resume.recovery:
+            await record_approval_denials(resume.requests.target_requests(), resume.results, context=ctx.deps)
+        recovery = ctx.deps._tool_recovery
+        if recovery is not None and recovery.pending and isinstance(node, CallToolsNode):
+            recovery.native_results = node.tool_call_results
+        return node
+
+    async def before_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        if ctx.run_id != ctx.deps._model_recovery.attempt_id:
+            return request_context
+        # Native results are now in canonical history. Retire accepted facts
+        # before any context Capability can replace that history.
+        if ctx.deps._deferred_input is not None:
+            ctx.deps._deferred_input.reconcile(ctx.messages)
+            ctx.deps._deferred_input.calls.clear()
+            ctx.deps._deferred_input.gate_calls.clear()
+            ctx.deps._deferred_input.metadata.clear()
+        await ctx.deps._tool_executions.reconcile(ctx.deps.tool_execution, ctx.deps.thread_id, ctx.messages)
+        ctx.deps._tool_permission_checks.clear()
+        ctx.deps._tool_pending_approvals.clear()
+        # Recovery applies only before the model makes its next decision.
+        if (recovery := ctx.deps._tool_recovery) is not None:
+            recovery.pending.clear()
+            recovery.native_results = None
+        return request_context
 
 
 class _SilentInstructionsToolset(WrapperToolset[AgentContext]):

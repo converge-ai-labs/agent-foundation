@@ -1,8 +1,11 @@
 import json
+from base64 import b64decode, b64encode
+from contextlib import asynccontextmanager
 from math import inf
 from pathlib import Path
 
 import anyio
+import httpx
 import pytest
 from a13n_harness_ui import dictation_workspace
 from a13n_harness_ui.app import open_harness_ui_app
@@ -12,6 +15,7 @@ from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.surfaces import NewThreadDefaults
+from a13n_harness_ui.webui import create_webui
 
 from .test_app import _settings, _write_configuration
 from .test_device_configuration import device
@@ -320,3 +324,185 @@ async def test_shielded_thread_lookup_can_finish_after_dictation_budget(tmp_path
             release.set()
         with anyio.fail_after(1):
             await finished.wait()
+
+
+@asynccontextmanager
+async def dictation_server(tmp_path: Path, *, backend: str, context_words: int = 2000):
+    data = tmp_path / "data"
+    _, accounts, _ = await _accounts(data)
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "dictation": {"backend": backend, "context_words": context_words, "codex": {"account": accounts[0].id}},
+            }
+        )
+    )
+    server = create_webui(
+        lambda: open_harness_ui_app(_settings(data), configuration_path=config, instrumentation=None),
+        api_key="dictation-test-key",
+    )
+    async with server.router.lifespan_context(server):
+        yield server, accounts[0].id
+
+
+@pytest.mark.parametrize("context_words", [0, 20])
+async def test_codex_incremental_http_separates_recognition_and_cleanup(tmp_path, monkeypatch, context_words):
+    audio = recording().audio
+    calls = []
+
+    async def recognize(wav, credentials, *, configuration, response_headers):
+        assert wav == b64decode(audio)
+        calls.append(("asr", (await credentials.load()).account_id))
+        return ""
+
+    async def workspace(self, request, source):
+        calls.append(("workspace", request.thread_id, request.project_id))
+        return "workspace reference"
+
+    async def clean(request, transcript, model, *, workspace):
+        calls.append(("cleanup", transcript, request.focus_names, workspace))
+        if transcript == "keep the original":
+            raise RuntimeError("Provider unavailable")
+        assert request.title == "Checkout"
+        assert request.context == "Nearby message"
+        assert request.draft.selected == "Current selection"
+        return DictationResult(text="Cleaned text")
+
+    monkeypatch.setattr("a13n_harness.models.codex_dictation.transcribe", recognize)
+    monkeypatch.setattr("a13n_harness_ui.app.HarnessUiApp._dictation_reference", workspace)
+    monkeypatch.setattr("a13n_harness_ui.dictation.clean_transcript", clean)
+    async with (
+        dictation_server(tmp_path, backend="codex", context_words=context_words) as (server, account),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://localhost") as client,
+    ):
+        chunk = "/api/dictation/chunk"
+        finalize = "/api/dictation/finalize"
+        for route, body in ((chunk, {"audio": audio}), (finalize, {"transcript": "some words"})):
+            assert (await client.post(route, json=body)).status_code == 401
+        client.headers["Authorization"] = "Bearer dictation-test-key"
+        for invalid_audio in ("invalid-encoding!!!", "YXNkZg==", "A" * 2_500_004):
+            invalid = await client.post(chunk, json={"audio": invalid_audio})
+            assert invalid.json()["error"]["code"] == "request_invalid"
+        result = await client.post(chunk, json={"audio": audio})
+        assert result.json() == {"text": ""}
+        assert calls == [("asr", account)]
+        calls.clear()
+
+        empty = await client.post(finalize, json={"transcript": "  "})
+        assert empty.json() == {"text": "", "warning": None}
+        invalid = await client.post(finalize, json={"transcript": "hello", "focus_names": ["file.txt"] * 9})
+        assert invalid.json()["error"]["code"] == "request_invalid"
+        assert calls == []
+        payload = {
+            "transcript": " first segment. second segment. ",
+            "thread_id": "thread-fixture",
+            "project_id": "project-fixture",
+            "focus_names": ["/private/checkout.ts"],
+            "title": "Checkout",
+            "context": "Nearby message",
+            "draft": {"selected": "Current selection"},
+        }
+        result = await client.post(finalize, json=payload)
+        assert result.json() == {"text": "Cleaned text", "warning": None}
+        assert calls == (
+            [
+                ("workspace", "thread-fixture", "project-fixture"),
+                ("cleanup", "first segment. second segment.", ["checkout.ts"], "workspace reference"),
+            ]
+            if context_words
+            else [("cleanup", "first segment. second segment.", [], "")]
+        )
+        result = await client.post(finalize, json={"transcript": "keep the original"})
+        assert result.json() == {"text": "keep the original", "warning": "cleanup_failed"}
+
+
+async def test_incremental_http_rejects_model_backend(tmp_path):
+    async with (
+        dictation_server(tmp_path, backend="model") as (server, _),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer dictation-test-key"},
+        ) as client,
+    ):
+        for path, payload in (
+            ("/api/dictation/chunk", {"audio": recording().audio}),
+            ("/api/dictation/finalize", {"transcript": "some words"}),
+        ):
+            result = await client.post(path, json=payload)
+            assert not result.is_success
+            assert result.json()["error"]["code"] == "dictation_unconfigured"
+
+
+async def test_finalize_http_disconnect_cancels_cleanup(tmp_path, monkeypatch):
+    started = anyio.Event()
+    cancelled = anyio.Event()
+
+    async def cleanup(*args, **kwargs):
+        started.set()
+        try:
+            await anyio.sleep_forever()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr("a13n_harness_ui.dictation.clean_transcript", cleanup)
+    body_sent = False
+
+    async def receive():
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": b'{"transcript":"some words"}'}
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_event):
+        pass
+
+    async with dictation_server(tmp_path, backend="codex", context_words=0) as (server, _):
+        with anyio.fail_after(5):
+            await server(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": "/api/dictation/finalize",
+                    "query_string": b"",
+                    "headers": [(b"authorization", b"Bearer dictation-test-key")],
+                    "client": ("127.0.0.1", 1234),
+                    "server": ("localhost", 80),
+                },
+                receive,
+                send,
+            )
+    assert cancelled.is_set()
+
+
+async def test_dictation_chunk_accepts_full_audio_limit_and_bounds_request(tmp_path, monkeypatch):
+    wav = b64decode(recording().audio).ljust(1_875_000, b"\0")
+    audio = b64encode(wav).decode()
+    assert len(audio) == 2_500_000
+    recognized = []
+
+    async def recognize(body, *args, **kwargs):
+        recognized.append(body)
+        return "Recognized."
+
+    monkeypatch.setattr("a13n_harness_ui.app.recognize_subscription", recognize)
+    async with (
+        dictation_server(tmp_path, backend="codex") as (server, _),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer dictation-test-key"},
+        ) as client,
+    ):
+        path = "/api/dictation/chunk"
+        accepted = await client.post(path, json={"audio": audio})
+        assert accepted.json() == {"text": "Recognized."}
+        rejected = await client.post(path, json={"audio": "A" * (3 * 1024 * 1024)})
+        assert rejected.json()["error"]["code"] == "request_too_large"
+    assert recognized == [wav]

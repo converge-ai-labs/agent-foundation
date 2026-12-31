@@ -2,9 +2,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { cossLicense, mermaidFrame } from "a13n-ui/vite";
 import { defineConfig, normalizePath, type Plugin } from "vite";
 import { resolve } from "node:path";
-import { novncLicense } from "./novnc-license";
-
-import { pdfResources } from "./pdf-resources";
+import { novncLicense } from "./novnc-license.ts";
+import { pdfResources } from "./pdf-resources.ts";
 
 const bridgeEntry = resolve(import.meta.dirname, "src/app-plugins/bridge.ts");
 const bridgeModuleId = normalizePath(bridgeEntry);

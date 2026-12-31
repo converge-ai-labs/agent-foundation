@@ -1847,6 +1847,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dictation/chunk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dictate Chunk */
+        post: operations["dictate_chunk_api_dictation_chunk_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dictation/finalize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finalize Dictation */
+        post: operations["finalize_dictation_api_dictation_finalize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/title-suggestion": {
         parameters: {
             query?: never;
@@ -7371,6 +7405,11 @@ export interface components {
              * @enum {string}
              */
             registration?: "configured" | "paired" | "revoked";
+        };
+        /** DictationChunkResult */
+        DictationChunkResult: {
+            /** Text */
+            text: string;
         };
         /** DictationConfiguration */
         DictationConfiguration: {
@@ -15001,8 +15040,6 @@ export interface components {
         };
         /** DictationInput */
         DictationInput: {
-            /** Audio */
-            audio: string;
             /** Thread Id */
             thread_id?: string | null;
             /** Project Id */
@@ -15020,6 +15057,35 @@ export interface components {
              */
             context?: string;
             draft?: components["schemas"]["DictationDraft"];
+            /** Audio */
+            audio: string;
+        };
+        /** DictationChunkInput */
+        DictationChunkInput: {
+            /** Audio */
+            audio: string;
+        };
+        /** DictationFinalizeInput */
+        DictationFinalizeInput: {
+            /** Thread Id */
+            thread_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Focus Names */
+            focus_names?: string[];
+            /**
+             * Title
+             * @default
+             */
+            title?: string;
+            /**
+             * Context
+             * @default
+             */
+            context?: string;
+            draft?: components["schemas"]["DictationDraft"];
+            /** Transcript */
+            transcript: string;
         };
         /** ModelOptionsRequest */
         ModelOptionsRequest: {
@@ -19263,6 +19329,54 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DictationInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationResult"];
+                };
+            };
+        };
+    };
+    dictate_chunk_api_dictation_chunk_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictationChunkInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DictationChunkResult"];
+                };
+            };
+        };
+    };
+    finalize_dictation_api_dictation_finalize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DictationFinalizeInput"];
             };
         };
         responses: {

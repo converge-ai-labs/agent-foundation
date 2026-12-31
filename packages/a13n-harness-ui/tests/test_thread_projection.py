@@ -13,6 +13,7 @@ from a13n_harness_ui.terminal_projection import TerminalProjectionService
 from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import ThreadService
 from a13n_harness_ui.transcript_entries import _request_parts
+from pydantic_ai import PydanticAIDeprecationWarning
 from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 
 
@@ -40,7 +41,9 @@ def test_saved_tool_result_preserves_native_outcome(
 
 
 def test_retry_remains_distinct_and_older_projection_accepts_missing_outcome() -> None:
-    (part,) = _request_parts(RetryPromptPart(content="Invalid input", tool_name="edit", tool_call_id="call-one"))
+    with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+        retry = RetryPromptPart(content="Invalid input", tool_name="edit", tool_call_id="call-one")
+    (part,) = _request_parts(retry)
     assert part.kind == "retry"
     assert part.text == "Invalid input"
     assert part.outcome is None
@@ -50,7 +53,7 @@ def test_retry_remains_distinct_and_older_projection_accepts_missing_outcome() -
 @pytest.mark.anyio
 @pytest.mark.parametrize("length", [4097, 128 * 1024])
 async def test_retained_review_accepts_transcript_text_and_preserves_truncation(length: int) -> None:
-    (part,) = _request_parts(RetryPromptPart(tool_name="view", tool_call_id="call-one", content="审" * length))
+    (part,) = _request_parts(ToolReturnPart("view", "审" * length, "call-one", outcome="retried"))
     threads = Mock(spec=ThreadProjectionService)
     threads.transcript_entry = AsyncMock(
         return_value=TranscriptEntry(position=0, message_kind="request", parts=(part,))

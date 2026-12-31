@@ -216,14 +216,15 @@ async def test_native_streaming_collector_dialect_tools_and_usage(streaming):
             function_tools=[ToolDefinition(name="test", parameters_json_schema={"type": "object"})]
         )
         settings = {"openai_store": True, "temperature": 0.4, "max_tokens": 10, "top_p": 1.0}
-        async with model:
-            if streaming:
-                async with model.request_stream(messages, settings, parameters) as stream:
-                    async for _ in stream:
-                        pass
-                    response = stream.get()
-            else:
-                response = await model.request(messages, settings, parameters)
+        with pytest.warns(UserWarning, match=r"^Sampling parameters \['temperature', 'top_p'\] are not supported"):
+            async with model:
+                if streaming:
+                    async with model.request_stream(messages, settings, parameters) as stream:
+                        async for _ in stream:
+                            pass
+                        response = stream.get()
+                else:
+                    response = await model.request(messages, settings, parameters)
         assert response.parts[0].content == "Hello"
         assert response.usage.input_tokens == 3 and response.usage.output_tokens == 2
         assert not client.is_closed

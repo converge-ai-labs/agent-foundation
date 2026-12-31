@@ -102,7 +102,7 @@ async def test_output_budget_reaches_native_request_payload(provider, model_id) 
     import json
 
     import httpx2 as httpx
-    from pydantic_ai import Agent
+    from pydantic_ai import Agent, DeprecatedModelWarning
     from pydantic_ai.models.google import GoogleModel
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.models.openrouter import OpenRouterModel
@@ -129,7 +129,7 @@ async def test_output_budget_reaches_native_request_payload(provider, model_id) 
         )
         return httpx.Response(200, json=body)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+    async with httpx.AsyncClient(timeout=30, transport=httpx.MockTransport(respond)) as client:
         if provider == "google":
             model = GoogleModel(model_id, provider=GoogleProvider(api_key="fixture", http_client=client))
         elif provider == "openrouter":
@@ -137,7 +137,13 @@ async def test_output_budget_reaches_native_request_payload(provider, model_id) 
         else:
             model = OpenAIChatModel(model_id, provider=OpenAIProvider(api_key="fixture", http_client=client))
         settings = settings_presets(provider, model_id)[0].settings
-        result = await Agent(model, model_settings=cast(ModelSettings, settings)).run("Hello")
+        agent = Agent(model, model_settings=cast(ModelSettings, settings))
+        if provider == "google":
+            # The legacy Google preset uses a token budget instead of a thinking level.
+            with pytest.warns(DeprecatedModelWarning, match=r"^Model 'google:gemini-2\.5-pro' is deprecated"):
+                result = await agent.run("Hello")
+        else:
+            result = await agent.run("Hello")
     assert result.output == "Done"
     assert len(payloads) == 1
     if provider == "google":

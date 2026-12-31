@@ -1,7 +1,7 @@
 """Bounded rotating lifecycle/control reconciliation in the existing control role."""
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import anyio
 from a13n_logging import exception_details, get_logger
@@ -11,7 +11,6 @@ from a13n_service.infra.audit import record
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.sweeps import Sweep, item
 from a13n_service.runs.browsers import control, lifecycle
-from a13n_service.runs.browsers.schemas import BrowserViewer
 from a13n_service.runs.browsers.tables import BrowserRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.authorize import WorkspaceScope
@@ -63,7 +62,6 @@ class ControlMaintenance:
         self.inflight: set[asyncio.Task[None]] = set()
 
     async def __call__(self) -> None:
-        settings = self.runtime.settings.providers
         capacity = self.runtime.settings.control.sweep_batch - len(self.inflight)
         if capacity <= 0 or self.runtime.tasks.stopping:
             return
@@ -83,48 +81,28 @@ class ControlMaintenance:
                 )
             )
             # A reservation covers one provider claim budget, not an entire batch.
-            lease = current + timedelta(seconds=2 * settings.operation_seconds + 25)
-            work = [(row.workspace_id, row.id, row.generation, row.episode) for row in rows]
+            lease = current + control.claim_window(self.runtime)
+            work = [(row.workspace_id, row.id) for row in rows]
             for row in rows:
                 row.control_due_at = lease
-        for workspace_id, browser_id, generation, episode in work:
+        for workspace_id, browser_id in work:
             task = self.runtime.tasks.start(
-                self._bounded_one(workspace_id, browser_id, generation, episode, lease),
+                self._bounded_one(workspace_id, browser_id, lease),
                 name=f"browser-control-{browser_id}",
             )
             self.inflight.add(task)
             task.add_done_callback(self.inflight.discard)
 
-    async def _bounded_one(self, workspace_id: str, browser_id: str, generation: int, episode: int, lease) -> None:
-        async with asyncio.timeout(2 * self.runtime.settings.providers.operation_seconds + 30):
-            await self._one(workspace_id, browser_id, generation, episode, lease)
-
-    async def _one(self, workspace_id: str, browser_id: str, generation: int, episode: int, lease) -> None:
-        try:
-            with item("maintain_browser_control"):
-                await control.reconcile(self.runtime, workspace_id, browser_id, lease)
-        except Exception as error:
-            logger.warning(
-                "Browser control maintenance failed",
-                extra={"browser_id": browser_id, "exception_details": exception_details(error)},
-            )
-        finally:
-            async with transaction(self.runtime.storage) as session:
-                row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
-                if row.generation == generation and row.episode == episode and row.control_due_at == lease:
-                    current = await now(session)
-                    retry = timedelta(seconds=control.maintenance_interval(self.runtime))
-                    due = current + retry
-                    if row.claim_until is not None and row.claim_until > current:
-                        due = row.claim_until
-                    elif row.control == "human" and row.viewer and row.control_expires_at:
-                        grant = BrowserViewer.model_validate(lifecycle.reveal(self.runtime, row, "viewer", row.viewer))
-                        due = min(current + timedelta(seconds=30), row.control_expires_at)
-                        if grant.expires_at < row.control_expires_at:
-                            due = min(
-                                due, max(current + retry, grant.expires_at - control.recovery_window(self.runtime))
-                            )
-                    row.control_due_at = due
+    async def _bounded_one(self, workspace_id: str, browser_id: str, lease: datetime) -> None:
+        with anyio.fail_after(control.claim_window(self.runtime).total_seconds() + 5):
+            try:
+                with item("maintain_browser_control"):
+                    await control.reconcile_reserved(self.runtime, workspace_id, browser_id, lease)
+            except Exception as error:
+                logger.warning(
+                    "Browser control maintenance failed",
+                    extra={"browser_id": browser_id, "exception_details": exception_details(error)},
+                )
 
 
 class Maintenance:

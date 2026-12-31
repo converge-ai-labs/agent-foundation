@@ -4,7 +4,7 @@ and the thread resource's reads and settings."""
 from collections.abc import Sequence
 from typing import Literal
 
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only

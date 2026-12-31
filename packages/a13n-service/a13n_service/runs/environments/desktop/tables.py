@@ -17,7 +17,7 @@ class DesktopControlRow(Stamped, Base):
         CheckConstraint("generation > 0 AND episode >= 0", name="generation"),
         CheckConstraint("(claim_id IS NULL) = (claim_until IS NULL)", name="claim"),
         Index("ix_desktop_controls_due", "due_at", postgresql_where=text("control <> 'automation'")),
-        rules(unversioned=("due_at", "claim_id", "claim_until")),
+        rules(unversioned=("due_at", "claim_id", "claim_until", "viewer")),
     )
     id: Mapped[str] = mapped_column(String(72), primary_key=True)
     # Native identity, shared even across Environment/provider-account aliases.

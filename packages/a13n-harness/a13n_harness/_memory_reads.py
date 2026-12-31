@@ -51,7 +51,7 @@ class FileMemoryReads:
         await self._state.write(FILE_MEMORY_STATE_ID, reads, version="1")
 
     def guard_first_reads(self) -> None:
-        """Fence first-seen ACP tool paths without refreshing any existing guard mid-prompt."""
+        """Fence first-seen tool paths without refreshing any existing guard mid-prompt."""
         self._guard_first_reads = True
 
     async def observe(self, key: str, versions: Mapping[str, str | None]) -> None:

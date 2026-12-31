@@ -1,8 +1,7 @@
 """Thread memory mounts as the API accepts and returns them; a mount itself is `MemoryMount`."""
 
 from a13n_harness.providers.memory import MemoryAccess
-from pydantic import BaseModel, ConfigDict
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict
 
 from a13n_service.resources.memories.schemas import MemoryMount
 

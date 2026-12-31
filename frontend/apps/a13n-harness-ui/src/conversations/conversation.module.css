@@ -1421,6 +1421,7 @@ summary:is(:hover, :focus-visible) > .logCaret {
   --harness-control-height: 32px;
   display: grid;
   --composer-text-inset: 8px;
+  --composer-text-block-inset: 4px;
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
     "editor editor editor"
@@ -1565,19 +1566,25 @@ a.workerIdentity:focus-visible {
   max-width: 100%;
 }
 .composerEditor {
-  /* Match CodeMirror's padded line at every configured composer font size. */
+  /* Match CodeMirror's padded line at the effective composer font size. */
+  --composer-editor-font-size: var(--composer-font-size, 16px);
   --composer-line-height: 1.5;
-  --composer-text-block-inset: 4px;
   --composer-content-height: max(
     32px,
     calc(
-      var(--composer-font-size, 16px) * var(--composer-line-height) + 2 *
+      var(--composer-editor-font-size) * var(--composer-line-height) + 2 *
         var(--composer-text-block-inset)
     )
   );
   grid-area: editor;
   flex: 1;
   min-width: 0;
+}
+@media (max-width: 640px) and (pointer: coarse) {
+  .composerEditor {
+    /* The inherited value also reaches CodeMirror inside its shadow root. */
+    --composer-editor-font-size: max(16px, var(--composer-font-size, 16px));
+  }
 }
 .readOnlyInput {
   grid-area: editor;
@@ -2742,6 +2749,8 @@ div:has(+ .execution) > .assistantMessage {
 }
 
 .composerInput[data-dictating] {
+  --dictation-text-inline-inset: var(--composer-text-inset);
+  --dictation-text-block-inset: var(--composer-text-block-inset);
   grid-template-areas: "actions";
   grid-template-columns: minmax(0, 1fr);
 }

@@ -9,7 +9,7 @@ The WebUI listener exposes a JSON HTTP API, WebSocket channels, and a Management
 
 Connect a Streamable HTTP MCP client to `$HUI_URL/api/automation/mcp` with `Authorization: Bearer <instance-key>`:
 
-- **Projects & Threads:** Call `list_projects`, `get_project`, and `create_project` to manage Projects; `list_threads` and `get_thread(thread_id)` to inspect conversations; `create_thread(prompt, project_id?)` to start one; and `send_thread_message(thread_id, message)` to start a Run (when idle) or steer the active Run.
+- **Projects & Threads:** Call `list_projects`, `get_project`, and `create_project` to manage Projects; `list_threads` and `get_thread(thread_id)` to inspect conversations; `create_thread(prompt, project_id?)` to start one; and `send_thread_message(thread_id, message)` to start a Run (when idle) or steer the active Run. Filter `list_threads` by `project_id` or `projectless`, `coordinator_thread_id`, or `active_only` (`true` for active, `false` for idle). Pass `coordinator: true` with a Project ID to create a Coordinator. To stop a Run, read its active `receipt_id` with `get_thread` and call `stop_thread(thread_id, expected_receipt_id)`. Check `get_thread` again for settlement.
 - **Post to Inbox:** Call `post_to_inbox(thread_id, kind, title, message)` using an existing ordinary, Coordinator, or Bot `thread_id`, `kind` (`result`, `needs_human`, or `milestone`), and standalone Markdown `message` to return an `item_id` in [Inbox](webui.md#read-your-inbox) without adding a chat turn or starting a Run (requires `inbox.enabled`; see [HTTP Inbox routes](#inbox)).
 
 ## Create a Thread and submit input

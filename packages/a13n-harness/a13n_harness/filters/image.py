@@ -16,7 +16,7 @@ import anyio.to_thread
 from PIL import ExifTags, Image, ImageOps
 from pydantic_ai import BinaryContent, BinaryImage, ImageUrl, RunContext
 from pydantic_ai._run_context import set_current_run_context
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ModelFallback
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, CombinedCapability, ModelFallback
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models import Model, ModelRequestContext
 
@@ -81,6 +81,8 @@ class ImageFilterCapability(AbstractCapability[AgentContext]):
         self._preparation_cache = _ImagePreparationCache(self.configuration) if self.configuration is not None else None
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            return CombinedCapability([])
         if isinstance(ctx.deps, AgentContext):
             existing = ctx.deps._run_capability(IMAGE_FILTER_CAPABILITY_ID)
             if existing is not None:

@@ -95,11 +95,9 @@ const composerTheme = EditorView.theme({
   "&": {
     backgroundColor: "transparent",
     color: "var(--a13n-text)",
-    fontSize: "var(--composer-font-size, 16px)",
+    fontSize:
+      "var(--composer-editor-font-size, var(--composer-font-size, 16px))",
     minHeight: "var(--composer-content-height, 28px)",
-  },
-  "@media (max-width: 640px) and (pointer: coarse)": {
-    "&": { fontSize: "max(16px, var(--composer-font-size, 16px))" },
   },
   ".cm-content": {
     fontFamily: "inherit",

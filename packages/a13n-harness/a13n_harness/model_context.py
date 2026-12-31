@@ -11,7 +11,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from pydantic_ai import ModelRetry, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapModelRequestHandler
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, CombinedCapability, WrapModelRequestHandler
 from pydantic_ai.messages import (
     BaseToolCallPart,
     BaseToolReturnPart,
@@ -323,7 +323,9 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         self._sent_request_tail: _PromptPart | None = None
         self._attempt_responded = False
 
-    async def for_run(self, ctx: RunContext[AgentContext]) -> ModelContextCoordinatorCapability:
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            return CombinedCapability([])
         return ModelContextCoordinatorCapability()
 
     def get_ordering(self) -> CapabilityOrdering:

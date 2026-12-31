@@ -17,8 +17,7 @@ from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
 from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.providers.model.definition import ModelProviderDefinition
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
-from pydantic import BaseModel, JsonValue
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, JsonValue
 from pydantic_ai.profiles import ModelProfile
 from pydantic_ai.settings import ModelSettings
 from sqlalchemy import select

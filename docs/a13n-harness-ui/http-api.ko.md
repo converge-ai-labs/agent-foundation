@@ -9,7 +9,7 @@ WebUI 리스너는 자동화를 위한 JSON HTTP API, WebSocket 채널, 관리 M
 
 Streamable HTTP MCP 클라이언트를 `Authorization: Bearer <instance-key>`와 함께 `$HUI_URL/api/automation/mcp`에 연결합니다.
 
-- **프로젝트와 스레드:** `list_projects`, `get_project`, `create_project`로 프로젝트를 관리하고 `list_threads`, `get_thread(thread_id)`로 대화를 확인합니다. `create_thread(prompt, project_id?)`로 대화를 시작합니다. `send_thread_message(thread_id, message)`는 스레드가 대기 중이면 실행을 시작하고 진행 중이면 실행 방향을 조정합니다.
+- **프로젝트와 스레드:** `list_projects`, `get_project`, `create_project`로 프로젝트를 관리하고 `list_threads`, `get_thread(thread_id)`로 대화를 확인합니다. `create_thread(prompt, project_id?)`로 대화를 시작합니다. `send_thread_message(thread_id, message)`는 스레드가 대기 중이면 실행을 시작하고 진행 중이면 실행 방향을 조정합니다. `list_threads`는 프로젝트(`project_id` 또는 `projectless`), 담당 코디네이터(`coordinator_thread_id`), 실행 여부(`active_only`: 실행 중은 `true`, 대기 중은 `false`)로 필터링할 수 있습니다. 코디네이터를 만들려면 프로젝트 ID와 `coordinator: true`를 전달합니다. 실행을 중지하려면 `get_thread`로 실행 중인 `receipt_id`를 읽고 `stop_thread(thread_id, expected_receipt_id)`를 호출한 다음 `get_thread`로 종료를 확인합니다.
 - **수신함에 게시:** `post_to_inbox(thread_id, kind, title, message)`에 기존 일반 스레드, 코디네이터 스레드, Bot의 `thread_id`와 `kind`(`result`, `needs_human`, `milestone`), 독립적인 Markdown `message`를 전달합니다. 대화 턴을 추가하거나 실행을 시작하지 않고 [수신함](webui.md#read-your-inbox)의 `item_id`를 반환합니다. `inbox.enabled`가 필요합니다. [HTTP 수신함 라우트](#inbox)를 참고합니다.
 
 ## 스레드 생성 및 입력 제출

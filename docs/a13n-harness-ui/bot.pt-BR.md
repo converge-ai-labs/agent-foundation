@@ -52,6 +52,8 @@ Guarde as orientações permanentes do workspace em `bot/AGENTS.md`. Quando pres
 
 O Bot gerencia verificações recorrentes em `bot/HEARTBEAT.md`. A cada disparo do Heartbeat, o Bot recebe instruções para ler `bot/HEARTBEAT.md` sob demanda, caso exista, e seguir a lista de verificação. O Bot pode criar e editar o arquivo para acompanhar verificações, prioridades e critérios de acompanhamento, além de remover itens obsoletos. Você também pode editá-lo. Sem o arquivo, o Heartbeat continua funcionando. As alterações valem nos próximos disparos, conforme o agendamento configurado.
 
+Para programar a execução de um prompt específico no Bot, abra **Agendamentos** na WebUI e selecione o Bot como destino. Você também pode pedir a um agente em uma conversa raiz interativa que crie o agendamento com `target="thread_bot"`. Peça a esse agente para listar os agendamentos correspondentes ou consultar o histórico de execuções. As execuções que têm o Bot como destino incluem um link para o chat do Bot, onde você pode ler a conversa.
+
 Se uma ferramenta em segundo plano ou um subagente assíncrono terminar durante uma execução ativa do Bot, o host envia um aviso de estado a essa execução. Se o Bot estiver ocioso, o resultado fica retido para inspeção na próxima execução permitida.
 
 O Bot pode chamar `create_project` para registrar a configuração de um projeto e `create_thread` para iniciar uma conversa de trabalho independente, seguindo a política compartilhada de seleção de modelos para criar agentes (**Configurações → Agentes**). O Bot acompanha separadamente a criação do projeto e da thread, a aceitação da execução e a conclusão da tarefa. Antes de informar que a tarefa terminou, confere o resultado salvo na thread.

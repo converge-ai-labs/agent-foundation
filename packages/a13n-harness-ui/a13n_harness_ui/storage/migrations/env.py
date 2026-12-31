@@ -1,9 +1,11 @@
 """Thin Alembic environment using a runner-owned SQLite connection."""
 
+import warnings
 from typing import Any, Literal
 
 from alembic import context
 from sqlalchemy import Connection
+from sqlalchemy.exc import SAWarning
 
 from a13n_harness_ui.storage.metadata import harness_ui_metadata
 from a13n_harness_ui.storage.utc_datetime import UtcDateTime
@@ -32,7 +34,15 @@ def run_migrations_online() -> None:
         render_item=render_item,
         transaction_per_migration=True,
     )
-    with context.begin_transaction():
+    with warnings.catch_warnings(), context.begin_transaction():
+        # SQLite cannot reflect this expression index. Its owning revisions
+        # manage it explicitly and the schema parity test checks its DDL.
+        if connection.dialect.name == "sqlite":
+            warnings.filterwarnings(
+                "ignore",
+                message=r"^Skipped unsupported reflection of expression-based index ix_thread_root_touched$",
+                category=SAWarning,
+            )
         context.run_migrations()
 
 

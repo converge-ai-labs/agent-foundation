@@ -36,7 +36,8 @@ from pydantic_ai.messages import (
     NativeToolReturnPart,
     PartEndEvent,
     PartStartEvent,
-    RetryPromptPart,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -1205,7 +1206,7 @@ async def test_upstream_history_cleanup_removes_stale_tool_results_before_retry(
     stale_id = "stale-1"
     history = (
         ModelResponse(parts=[ToolCallPart(tool_name="search", args={}, tool_call_id=stale_id)]),
-        ModelRequest(parts=[RetryPromptPart(content="retry response")]),
+        ModelRequest(parts=[RetryFeedbackPart("retry response", retry=RetryInfo(cause="model_retry"))]),
         ModelResponse(parts=[TextPart(content="corrected")]),
         ModelRequest(
             parts=[
@@ -1339,7 +1340,8 @@ def test_retry_prompt_counts_as_a_real_tool_result_and_deferred_frontier_is_pres
         ModelResponse(parts=[call]),
         ModelRequest(
             parts=[
-                RetryPromptPart(
+                ToolReturnPart(
+                    outcome="retried",
                     content="use corrected arguments",
                     tool_name="shell_exec",
                     tool_call_id="call-1",

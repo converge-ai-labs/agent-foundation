@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import CapabilityOrdering
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
 
 from a13n_harness._context_recovery import mark_input
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness.content import annotate_prompt
 from a13n_harness.context import AgentContext
 from a13n_harness.events import input_events
@@ -21,7 +22,7 @@ INPUT_CAPABILITY_ID = "a13n.input"
 
 
 @dataclass(init=False)
-class InputCapability(AbstractCapability[AgentContext]):
+class InputCapability(GraphOnlyCapability[AgentContext]):
     """Keep primary input handling independent of active-run steering."""
 
     id = INPUT_CAPABILITY_ID

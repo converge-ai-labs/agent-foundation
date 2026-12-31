@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
+import anyio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -143,14 +144,16 @@ async def takeover(
         row.control = "draining"
         row.environment_id, row.provider_identity = environment.id, environment.provider_identity
         row.controller_id, row.controller_thread_id = actor.id, thread.id
-        row.expires_at = await now(session) + timedelta(seconds=lease_seconds(runtime, body.lease_seconds))
+        current = await now(session)
+        row.expires_at = current + timedelta(seconds=lease_seconds(runtime, body.lease_seconds))
         row.grant_id = new_object_id("dgrant")
         row.grant_dispatched = False
         row.guest_generation = row.viewer = row.failure = None
-        row.claim_id = row.claim_until = row.due_at = None
+        row.claim_id = row.claim_until = None
+        lease = row.due_at = current + timedelta(seconds=access.CLAIM_SECONDS)
         audit(session, actor, environment, row, "takeover")
         control_id = row.id
-    await reconcile(runtime, control_id)
+    await reconcile_reserved(runtime, control_id, lease)
     return await get(runtime, actor, workspace_id, environment_id)
 
 
@@ -174,9 +177,14 @@ async def handback(
         if not matches:
             raise conflict("environment", environment_id, "desktop_control_changed")
         await return_control(session, runtime, row)
+        current = await now(session)
+        lease = None
+        if row.control == "returning" and (row.due_at is None or row.due_at <= current):
+            lease = row.due_at = current + timedelta(seconds=access.CLAIM_SECONDS)
         audit(session, actor, environment, row, "handback")
         control_id = row.id
-    await reconcile(runtime, control_id)
+    if lease is not None:
+        await reconcile_reserved(runtime, control_id, lease)
     return await get(runtime, actor, workspace_id, environment_id)
 
 
@@ -290,13 +298,29 @@ async def reopen(session: AsyncSession, runtime: Runtime, row: DesktopControlRow
         )
 
 
-async def reconcile(runtime: Runtime, control_id: str) -> None:
+async def reconcile_reserved(runtime: Runtime, control_id: str, lease: datetime) -> None:
+    try:
+        await reconcile(runtime, control_id, lease=lease)
+    finally:
+        # If we did not reach a guest claim, release only our own dispatch reservation.
+        with anyio.move_on_after(5, shield=True):
+            async with transaction(runtime.storage) as session:
+                row = await lock(session, DesktopControlRow, control_id)
+                if row is not None and row.due_at == lease:
+                    row.due_at = None
+
+
+async def reconcile(runtime: Runtime, control_id: str, *, lease: datetime | None = None) -> None:
     claim = new_object_id("dclaim")
     async with transaction(runtime.storage) as session:
         if (target := await locked(session, control_id)) is None:
             return
         environment, row = target
         current = await now(session)
+        if lease is not None and (row.due_at != lease or lease <= current):
+            return
+        if row.control != "human" and row.due_at is not None and row.due_at > current and row.due_at != lease:
+            return
         if row.control == "automation":
             return
         if row.control in {"draining", "human"}:
@@ -314,7 +338,7 @@ async def reconcile(runtime: Runtime, control_id: str) -> None:
                     row.failure = reason
         if row.control == "automation" or (row.claim_until is not None and row.claim_until > current):
             return
-        if row.due_at is not None and row.due_at > current:
+        if row.due_at is not None and row.due_at > current and row.due_at != lease:
             return
         try:
             selected = await access.target(session, runtime, environment)
@@ -333,6 +357,7 @@ async def reconcile(runtime: Runtime, control_id: str) -> None:
         grant_id, guest_generation, deadline = row.grant_id, row.guest_generation, row.expires_at
         assert grant_id is not None
         row.claim_id, row.claim_until = claim, current + timedelta(seconds=access.CLAIM_SECONDS)
+        row.due_at = None
     granted = None
     failure = None
     try:

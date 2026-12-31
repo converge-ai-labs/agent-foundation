@@ -1,70 +1,174 @@
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.panel {
   width: 100%;
   min-width: 0;
-  color: var(--a13n-text);
+  --dictation-icon-size: var(--dictation-primary-size, 32px);
 }
-.bar:focus {
+.panel:focus {
   outline: none;
 }
-.wave {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  height: var(--dictation-wave-height, 28px);
-  overflow: hidden;
+.preview {
+  padding: var(--dictation-text-block-inset, 4px)
+    var(--dictation-text-inline-inset, 8px);
+  color: var(--a13n-text);
+  font-size: var(--dictation-preview-font-size, var(--composer-font-size));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
-.samples {
-  position: absolute;
-  inset-block: 0;
-  left: 100%;
-  width: 100%;
-  display: flex;
-  align-items: center;
+.transcript {
+  max-block-size: var(--dictation-preview-max-height, min(144px, 28dvh));
+  overflow: auto;
+  white-space: pre-wrap;
 }
-.samples::before {
-  content: "";
-  position: absolute;
-  right: 100%;
-  width: 100%;
-  height: 3px;
-  background: radial-gradient(
-      circle at 1.5px center,
-      color-mix(in srgb, var(--a13n-secondary) 42%, transparent) 0 0.9px,
-      transparent 1.5px
-    )
-    right center / 6px 3px repeat-x;
+.transcript:focus-visible {
+  outline: 1px solid var(--ring);
+  outline-offset: 2px;
 }
-.samples i {
-  position: absolute;
-  width: 3px;
-  flex: none;
-  background: color-mix(in srgb, var(--a13n-secondary) 80%, transparent);
-  border-radius: 999px;
+.placeholder {
+  color: var(--a13n-tertiary);
 }
-.bar button[data-size="icon-sm"] {
-  border-radius: 50%;
-}
-.spin {
-  width: 20px;
-  height: 20px;
-  margin-inline: 6px;
-  animation: rotate 0.9s linear infinite;
-}
-@keyframes rotate {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.error {
+.error,
+.chunkError {
   font-size: var(--a13n-text-xs);
   color: var(--destructive);
+}
+.chunkError {
+  margin-block-start: 4px;
 }
 .failed {
   flex: 1;
   min-width: 0;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-sm);
+}
+.activity {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-inline-start: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--a13n-secondary);
+  animation: activity 1.3s ease-in-out infinite alternate;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block-start: var(--dictation-action-inset, 8px);
+}
+.equalizer {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--dictation-equalizer-gap, 2px);
+  height: 14px;
+}
+.equalizer i {
+  width: 2px;
+  min-height: 3px;
+  max-height: 13px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--a13n-canvas) 52%, transparent);
+  transition: height 90ms ease-out;
+}
+.equalizer i[data-active] {
+  background: var(--a13n-canvas);
+}
+.timer {
+  font-size: var(--a13n-text-xs);
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.84;
+}
+.processing {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  overflow-wrap: anywhere;
+}
+.spin {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  animation: rotate 0.9s linear infinite;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+}
+.panel .actions .cancel {
+  inline-size: var(--dictation-icon-size);
+  block-size: var(--dictation-icon-size);
+  border-radius: 50%;
+  padding: 0;
+}
+.panel .actions .recording {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dictation-pill-gap, 7px);
+  height: var(--dictation-primary-size, 32px);
+  min-height: var(--dictation-primary-size, 32px);
+  padding-inline: var(--dictation-pill-padding, 11px);
+  border: 0;
+  border-radius: 999px;
+  background: var(--a13n-text);
+  color: var(--a13n-canvas);
+  box-shadow: none;
+}
+.panel .actions .recording:hover {
+  opacity: 0.86;
+}
+.panel .actions .recording:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.panel .actions .stopIcon {
+  width: var(--dictation-stop-size, 11px);
+  height: var(--dictation-stop-size, 11px);
+  flex: none;
+}
+.panel .actions .raw {
+  border-radius: 999px;
+}
+@keyframes rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes activity {
+  to {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity,
+  .spin {
+    animation: none;
+  }
+  .equalizer i {
+    transition: none;
+  }
+}
+@media (pointer: coarse) {
+  .panel {
+    --dictation-icon-size: 44px;
+  }
+  .panel .actions .recording::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+  .panel .actions button:not(.recording) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
 }

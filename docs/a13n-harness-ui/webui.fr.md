@@ -137,6 +137,8 @@ Ouvrez **Activity** dans l’en-tête de la conversation. Des icônes de worktre
 2. Cliquez sur le microphone dans la zone de saisie ou dans un commentaire **Add to chat**, parlez, puis sélectionnez **Stop**.
 3. La transcription finale est insérée au curseur sans être envoyée. La capture du microphone exige `localhost` ou HTTPS.
 
+Avec un **abonnement Codex**, le texte des enregistrements longs s’affiche pendant que vous parlez. Si un segment audio échoue, sélectionnez **Réessayer**. Après l’arrêt, sélectionnez **Utiliser le texte brut** pour insérer la transcription sans attendre la correction. Lorsque les commandes de dictée ont le focus, **Entrée** arrête l’enregistrement et **Échap** annule la dictée.
+
 ## Consulter la boîte de réception
 
 La boîte **Inbox** rassemble les livrables demandés, les jalons importants et les alertes de décision de vos conversations. Si un élément est marqué **Needs you**, ouvrez sa conversation d’origine pour répondre à la question structurée ou écrire une réponse.
@@ -171,16 +173,18 @@ Pour présélectionner **Coordinate agents** dans les nouvelles conversations d�
 
 ## Collaboration entre Agents
 
-Selon leur rôle, les Agents peuvent consulter des conversations associées, lancer de nouvelles tâches et écrire dans des conversations existantes :
+Les conversations racines indépendantes, dont les coordinateurs, Bot et Live, peuvent rechercher et consulter les conversations racines visibles dans tous les Projects. Les workers gérés ne voient que leur propre conversation et celle de leur coordinateur, et écrivent uniquement à ce dernier.
 
-| Outil                 | Création ou destination                                         | Qui peut l’appeler                                                                 |
-| --------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `create_thread`       | Nouvelle conversation racine indépendante                       | Conversations racines ordinaires, Bot et coordinateurs (Project actuel uniquement) |
-| `create_worker`       | Conversation de worker gérée dans le Project du coordinateur    | Coordinateurs uniquement                                                           |
-| `spawn_subagent`      | Exécution enfant dans la conversation courante                  | Conversations racines autorisées à créer des sous-agents dynamiques                |
-| `send_thread_message` | Message de suivi ou de pilotage vers une conversation existante | Racines autorisées dans le périmètre de collaboration                              |
+| Outil                        | Création ou destination                                                                                                                                    | Qui peut l’appeler                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `list_threads`, `get_thread` | Rechercher les conversations visibles ou consulter leur historique et leur Run en cours                                                                    | Conversations racines indépendantes et workers, dans le périmètre décrit ci-dessus        |
+| `create_thread`              | Créer une conversation indépendante dans un Project quelconque ou sans Project ; `coordinator=true` crée un coordinateur dans un Project                   | Conversations racines indépendantes                                                       |
+| `create_worker`              | Conversation de worker gérée dans le Project du coordinateur                                                                                               | Coordinateurs uniquement                                                                  |
+| `spawn_subagent`             | Exécution enfant dans la conversation courante                                                                                                             | Conversations racines autorisées à créer des sous-agents dynamiques                       |
+| `send_thread_message`        | Envoyer un message de suivi ou réorienter un Run en cours                                                                                                  | Conversations racines indépendantes ; les workers écrivent uniquement à leur coordinateur |
+| `stop_thread`                | Demander l’arrêt du Run en cours d’une autre conversation à partir du reçu obtenu avec `get_thread` ; pour Live, utiliser les commandes de la session Live | Conversations racines indépendantes                                                       |
 
-Demandez au coordinateur d’ouvrir une conversation séparée dans le Project actuel. Elle apparaît au même niveau que le coordinateur, qui vous fournit son lien. La fin de cette conversation ne réveille pas le coordinateur. Pour déléguer une tâche et recevoir un compte rendu, demandez un worker. Si la création par les agents est désactivée, ouvrez la conversation avec le bouton **+** à côté du Project.
+Demandez par exemple à un coordinateur d’ouvrir une conversation distincte pour préparer une sortie dans le Project QA. Le coordinateur vous envoie le lien. Pour déléguer du travail et recevoir les comptes rendus par son intermédiaire, demandez-lui un worker. Si la création par les Agents est désactivée, utilisez le bouton **+** à côté du Project.
 
 Ouvrez **Settings → Agents** pour régler la politique de création :
 

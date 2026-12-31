@@ -164,7 +164,10 @@ The runners' native batch declarations do not join unrelated retained executions
 
 ## Runner Isolation
 
-Both runner definitions are sequential parent tools within their native model-response batch. A model response containing either runner must contain exactly one executable tool call. A pre-execution Capability hook rejects a runner with any sibling function/output call or a second runner before any tool body begins. Nested calls inside that sole runner may execute concurrently within the configured and parent limits.
+Both runner definitions are sequential parent tools. Nested calls inside a runner may execute concurrently within the configured and parent limits.
+
+- **Graph Runs:** A model response containing either runner must contain exactly one executable tool call. Harness rejects a runner with any sibling function/output call or a second runner before any tool body begins.
+- **Live Runs:** The provider streams calls before the full response is available. Each runner forms a sequential dispatch barrier: earlier calls settle before the runner starts and later calls wait for it to settle. Siblings in the same response are allowed. Permission checks, desktop interruption, and the inline-session busy rule still apply.
 
 Only one `run_code` call can own its inline session at a time. An overlapping entry, including one from a later model response while the first feed is retained, returns a normal result with `codeact: {status: "busy", inline_state: "unchanged", executed: false}` and guidance to wait for and inspect the active execution. Its completion event has status `busy`, zero nested calls, no error type, and `side_effect_uncertain: false`. The request evaluates no source and preserves the active feed even with `restart=True`. `run_program` always uses a fresh session. Independent retained programs from successive model responses, or a program and an inline feed, may overlap under ordinary parallel policy. Each execution retains its original catalog, budget, result and cancellation ownership; cancelling one does not cancel its sibling. Shared external effects and stored keys still require Agent-chosen ordering.
 

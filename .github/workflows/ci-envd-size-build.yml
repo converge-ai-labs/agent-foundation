@@ -74,7 +74,7 @@ jobs:
 
       - name: Download the exact-source slim guest worker
         if: inputs.variant == 'vm'
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           # Default download scope is this run. A retry can reuse a successful producer in this run.
           name: envd-size-guest-${{ inputs.target }}-${{ github.sha }}
@@ -115,7 +115,7 @@ jobs:
       - name: Upload the exact-source slim guest worker
         id: upload-guest
         if: inputs.upload_guest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: envd-size-guest-${{ inputs.target }}-${{ github.sha }}
           path: ${{ runner.temp }}/envd-guest
@@ -135,7 +135,7 @@ jobs:
 
       - name: Retain size report even on budget failure
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: envd-size-${{ inputs.cache_key }}-attempt-${{ github.run_attempt }}
           path: test-results/size/report.json

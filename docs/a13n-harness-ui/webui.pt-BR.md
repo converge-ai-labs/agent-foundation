@@ -137,6 +137,8 @@ Abra **Atividade** no cabeçalho da conversa. Quando houver referências, o cabe
 2. Clique no microfone no campo de mensagem ou em um comentário de **Adicionar à conversa**, fale e clique em **Parar**.
 3. A transcrição final entra na posição do cursor sem envio automático. A captura pelo microfone exige `localhost` ou HTTPS.
 
+Com uma **assinatura Codex**, o texto das gravações mais longas aparece enquanto você fala. Se um trecho do áudio falhar, selecione **Tentar novamente**. Após parar a gravação, selecione **Usar original** para inserir a transcrição sem esperar pela revisão. Quando os controles de ditado estão em foco, **Enter** encerra a gravação e **Esc** cancela o ditado.
+
 ## Leia sua caixa de entrada
 
 A **Caixa de entrada** reúne entregas solicitadas, marcos importantes e avisos de decisão de várias conversas. Para um item em **Precisa de você**, abra a conversa de origem e responda à pergunta estruturada ou envie uma mensagem lá.
@@ -171,16 +173,18 @@ Para pré-selecionar **Coordenar agentes** em novas conversas de projeto, ative 
 
 ## Colaboração entre agentes
 
-Dentro do escopo de suas funções, agentes podem consultar conversas relacionadas, iniciar novos trabalhos e enviar mensagens a conversas existentes:
+Threads principais independentes, incluindo coordenadores, Bot e Live, podem encontrar e consultar threads principais visíveis em diferentes projetos. Workers gerenciados veem apenas a própria conversa e a do seu coordenador; só podem enviar mensagens ao coordenador responsável.
 
-| Ferramenta            | Cria ou aciona                                                    | Quem pode chamar                                                         |
-| --------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `create_thread`       | Nova conversa principal independente                              | Threads principais comuns, Bot e coordenadores (apenas no projeto atual) |
-| `create_worker`       | Conversa de worker gerenciado no projeto do coordenador           | Somente coordenadores                                                    |
-| `spawn_subagent`      | Execução subordinada na conversa atual                            | Conversas principais com subagentes dinâmicos ativados                   |
-| `send_thread_message` | Mensagem de acompanhamento ou orientação a uma conversa existente | Threads principais autorizadas no escopo de colaboração                  |
+| Ferramenta                   | Cria ou aciona                                                                                                                       | Quem pode chamar                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `list_threads`, `get_thread` | Encontrar conversas visíveis ou consultar seu histórico e a execução ativa                                                           | Threads principais independentes e workers, no escopo descrito acima           |
+| `create_thread`              | Criar uma conversa independente em qualquer projeto ou sem projeto; use `coordinator=true` para criar um coordenador em um projeto   | Threads principais independentes                                               |
+| `create_worker`              | Conversa de worker gerenciado no projeto do coordenador                                                                              | Somente coordenadores                                                          |
+| `spawn_subagent`             | Execução subordinada na conversa atual                                                                                               | Conversas principais com subagentes dinâmicos ativados                         |
+| `send_thread_message`        | Enviar uma mensagem de acompanhamento ou orientar uma execução ativa                                                                 | Threads principais independentes; workers só podem escrever ao seu coordenador |
+| `stop_thread`                | Solicitar a interrupção da execução ativa de outra conversa com o recibo obtido em `get_thread`; para Live, usar os controles de voz | Threads principais independentes                                               |
 
-Peça ao coordenador para abrir uma conversa separada no projeto atual. Ela aparece no mesmo nível do coordenador, que retorna um link. A conclusão dessa conversa não desperta o coordenador. Para delegar uma tarefa e receber um relatório, peça um worker. Se a criação por agentes estiver desativada, abra a conversa manualmente com o botão **+** ao lado do projeto.
+Peça a um coordenador para abrir uma conversa separada sobre o planejamento da versão no projeto de QA. Ele enviará o link. Para delegar trabalho e receber relatórios por meio do coordenador, peça um worker. Se a criação por agentes estiver desativada, abra a conversa com o botão **+** ao lado do projeto.
 
 Abra **Configurações → Agentes** para ajustar a política de criação:
 

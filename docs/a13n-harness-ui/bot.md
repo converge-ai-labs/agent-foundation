@@ -52,6 +52,8 @@ Keep always-applicable workspace guidance in `bot/AGENTS.md`. When present, its 
 
 Bot manages recurring checks in `bot/HEARTBEAT.md`. Each heartbeat prompts Bot to read `bot/HEARTBEAT.md` on demand when the file exists and follow its checklist. Bot can create and edit the file to track checks, priorities, and follow-up criteria, and remove obsolete items. You can edit it too. A missing file leaves the heartbeat unblocked. File edits apply on future heartbeats according to the configured schedule.
 
+To run a specific prompt in Bot on a schedule, open **Schedules** in WebUI and select Bot as the target, or ask an Agent in an interactive root chat to create it with `target="thread_bot"`. Ask that Agent to list matching Schedules or inspect their Run history. Runs attached to Bot link back to the Bot chat; open it to read the conversation.
+
 When a background tool or an async subagent finishes during an active Bot Run, the Host delivers a status notice to that Run. If Bot is idle, nothing wakes it; it can inspect the retained result on its next permitted Run.
 
 Bot can call `create_project` to register a Project configuration and `create_thread` to launch an independent working conversation using the shared agent-creation model policy (**Settings → Agents**). Bot tracks project creation, thread creation, run admission, and task completion as distinct milestones, inspecting saved thread results before reporting completion.

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { i18n } from "../i18n";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectWarning } from "../../tests/expected-warnings";
 import {
   act,
   cleanup,
@@ -753,6 +754,7 @@ it("locates a deep-linked selected row without fetching preceding pages and pres
 });
 
 it("keeps failed pagination local, retries it, and queries projectless and unavailable groups explicitly", async () => {
+  expectWarning("Sidebar read failed");
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "One" }));
   await screen.findByText("Recent 5");
@@ -985,6 +987,7 @@ it("does not cancel an in-flight Show more when a summary event refreshes naviga
 });
 
 it("keeps rows, title and DOM identity across a failed background refresh", async () => {
+  expectWarning("Sidebar read failed");
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "One" }));
   const original = await screen.findByRole("link", { name: "Recent 1" });
@@ -1235,6 +1238,7 @@ it.each([false, true])(
 );
 
 it("keeps loaded workers mounted and retries their failed refresh at the top of navigation", async () => {
+  expectWarning("Sidebar read failed");
   coordinators = [
     { ...thread("coordinator-one"), role: "coordinator", auto_followup: true },
   ];
@@ -1703,6 +1707,7 @@ it("moves a starred row only after its save and restores ordinary recency withou
 });
 
 it("retains Coordinator summaries during delayed refresh and failed worker discovery without resetting expansion", async () => {
+  expectWarning("Sidebar read failed");
   coordinators = [
     {
       ...thread("owner"),
@@ -2055,6 +2060,7 @@ it("version-checks cross-project drops and leaves the original chat in place on 
 });
 
 it("switches between project groups and recent chats, retains pages, and changes the plus action", async () => {
+  expectWarning("Sidebar read failed");
   const user = userEvent.setup({ pointerEventsCheck: 0 });
   const view = mount();
   await user.click(await screen.findByRole("button", { name: "One" }));
@@ -2250,6 +2256,7 @@ it("hides an archived pinned chat immediately from Pinned without waiting for li
 });
 
 it("preserves sidebar rows and focus, aggregating only currently visible failed refreshes", async () => {
+  expectWarning("Sidebar read failed");
   const fixture = fetch;
   const traffic: string[] = [];
   let fail = false;
@@ -2339,6 +2346,7 @@ it("preserves sidebar rows and focus, aggregating only currently visible failed 
 });
 
 it("retries a failed worker page using its existing cursor", async () => {
+  expectWarning("Sidebar read failed");
   coordinators = [{ ...thread("Lead"), role: "coordinator" }];
   workerThreads = Array.from({ length: 6 }, (_, index) => ({
     ...thread(`Worker ${index + 1}`),

@@ -760,7 +760,13 @@ class AgentReconstructor:
                     {
                         "create_thread",
                         "create_worker",
+                        "stop_thread",
                         "post_to_inbox",
+                        "list_schedules",
+                        "create_schedule",
+                        "update_schedule",
+                        "delete_schedule",
+                        "inspect_schedule_runs",
                         "read_bot_note",
                         "write_bot_note",
                         "clear_bot_note",
