@@ -171,16 +171,18 @@ Para preseleccionar **Coordinate agents** en chats nuevos de un Proyecto, activa
 
 ## Colaboración entre Agentes
 
-Los Agentes pueden inspeccionar chats relacionados, abrir nuevos trabajos y enviar mensajes a conversaciones existentes según su rol:
+Los hilos raíz independientes, incluidos los coordinadores, Bot y Live, pueden encontrar y consultar hilos raíz visibles de distintos proyectos. Los workers gestionados solo pueden verse a sí mismos y a su coordinador, y solo pueden enviar mensajes a su coordinador.
 
-| Herramienta           | Qué crea o a qué se dirige                                    | Quién puede llamarla                                                    |
-| --------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `create_thread`       | Nuevo chat raíz independiente                                 | Hilos raíz ordinarios, Bot y Coordinadores (solo en el Proyecto actual) |
-| `create_worker`       | Chat de Agente supervisado en el Proyecto del Coordinador     | Solo Coordinadores                                                      |
-| `spawn_subagent`      | Ejecución secundaria en la conversación actual                | Chats raíz con subagentes dinámicos habilitados                         |
-| `send_thread_message` | Envía un seguimiento o indicación en vivo a un chat existente | Hilos raíz autorizados dentro del ámbito de colaboración                |
+| Herramienta                  | Qué crea o a qué se dirige                                                                                                          | Quién puede llamarla                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `list_threads`, `get_thread` | Encuentra chats visibles o consulta su historial y su ejecución activa                                                              | Hilos raíz independientes y workers, dentro del ámbito descrito arriba       |
+| `create_thread`              | Crea un chat independiente en cualquier proyecto o sin proyecto; usa `coordinator=true` para crear un coordinador en un proyecto    | Hilos raíz independientes                                                    |
+| `create_worker`              | Chat de Agente supervisado en el Proyecto del Coordinador                                                                           | Solo Coordinadores                                                           |
+| `spawn_subagent`             | Ejecución secundaria en la conversación actual                                                                                      | Chats raíz con subagentes dinámicos habilitados                              |
+| `send_thread_message`        | Envía un mensaje de seguimiento u orienta una ejecución activa                                                                      | Hilos raíz independientes; los workers solo pueden escribir a su coordinador |
+| `stop_thread`                | Solicita detener la ejecución activa de otro chat con el recibo obtenido mediante `get_thread`; para Live, usa los controles de voz | Hilos raíz independientes                                                    |
 
-Pide al Coordinador que abra un chat separado en el Proyecto actual. El nuevo chat aparece al mismo nivel que el Coordinador, que te devuelve el enlace. Al terminar, el chat no despierta al Coordinador. Para delegar una tarea y recibir un informe, pide un worker. Si la creación por agentes está desactivada, usa el botón **+** junto al Proyecto para abrir el chat manualmente.
+Pídele a un coordinador que abra un chat separado para planificar el lanzamiento en el proyecto de QA. El coordinador te enviará el enlace. Si quieres delegar trabajo y recibir informes a través del coordinador, pídele un worker. Si la creación por agentes está desactivada, usa el botón **+** junto al proyecto para abrir un chat.
 
 Abre **Settings → Agents** para ajustar la política de creación:
 

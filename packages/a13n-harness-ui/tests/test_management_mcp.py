@@ -6,7 +6,7 @@ import httpx
 import pytest
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.share_models import ShareCreate
-from a13n_harness_ui.surfaces import RootControlResult, RootOperationStatus
+from a13n_harness_ui.surfaces import NewThreadDefaults, RootControlResult, RootOperationStatus
 from anyio import Event, fail_after
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
@@ -38,11 +38,13 @@ async def test_mcp_manages_projects_and_threads_on_the_webui_listener(tmp_path: 
                 "get_thread",
                 "create_thread",
                 "send_thread_message",
+                "stop_thread",
                 "post_to_inbox",
             }
             assert tools["get_thread"]["required"] == ["thread_id"]
             assert tools["create_thread"]["required"] == ["prompt"]
             assert set(tools["send_thread_message"]["required"]) == {"thread_id", "message"}
+            assert set(tools["stop_thread"]["required"]) == {"thread_id", "expected_receipt_id"}
 
             async def call(tool_name, **arguments):
                 result = await mcp.call_tool(tool_name, arguments)
@@ -56,10 +58,15 @@ async def test_mcp_manages_projects_and_threads_on_the_webui_listener(tmp_path: 
             assert project_id in str(await call("list_projects", query="MCP project"))
             assert project_id in str((await http.get("/api/projects")).json())
 
-            created = await call("create_thread", prompt="Initial MCP prompt", project_id=project_id, title="MCP work")
+            missing_project = await call("create_thread", prompt="Coordinate", coordinator=True)
+            assert missing_project["error"]["code"] == "thread_project_missing"
+            created = await call(
+                "create_thread", prompt="Initial MCP prompt", project_id=project_id, title="MCP work", coordinator=True
+            )
             assert created["ok"] is True
             thread_id = created["thread_id"]
             assert created["receipt"]["thread_id"] == thread_id
+            assert created["thread_url"] == f"/threads/{thread_id}"
             guest = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id))
             denied = await http.post(
                 _PATH,
@@ -75,7 +82,19 @@ async def test_mcp_manages_projects_and_threads_on_the_webui_listener(tmp_path: 
             assert "root complete" in str(thread["transcript"])
             assert "Initial MCP prompt" in str(thread["transcript"])
             assert (await http.get(f"/api/threads/{thread_id}")).json() == thread["thread"]
-            assert thread_id in str(await call("list_threads", project_id=project_id))
+            assert thread["thread"]["thread"]["role"] == "coordinator"
+            worker = await app.create_thread(coordinator_thread_id=thread_id)
+            projectless = await app.create_thread(defaults=NewThreadDefaults(project_id=None))
+            assert {item["thread_id"] for item in (await call("list_threads", project_id=project_id))["threads"]} == {
+                thread_id,
+                worker.thread_id,
+            }
+            assert [
+                item["thread_id"] for item in (await call("list_threads", coordinator_thread_id=thread_id))["threads"]
+            ] == [worker.thread_id]
+            assert [item["thread_id"] for item in (await call("list_threads", projectless=True))["threads"]] == [
+                projectless.thread_id
+            ]
 
             started = Event()
             app._root_runs._executor._agents = _SlowReconstructor(started)
@@ -95,8 +114,19 @@ async def test_mcp_manages_projects_and_threads_on_the_webui_listener(tmp_path: 
             monkeypatch.setattr(app._root_runs, "steer", reject_steer)
             rejected = await call("send_thread_message", thread_id=thread_id, message="Do not start another Run")
             assert rejected["ok"] is False and rejected["mode"] == "steer" and rejected["receipt_id"] == receipt_id
-            await app.cancel_root_operation(receipt_id)
-            await app.wait_root_operation(receipt_id, timeout_seconds=5)
+            active_page = await call("list_threads", active_only=True)
+            assert [item["thread_id"] for item in active_page["threads"]] == [thread_id]
+            idle_page = await call("list_threads", active_only=False)
+            assert thread_id not in {item["thread_id"] for item in idle_page["threads"]}
+            mismatch = await call("stop_thread", thread_id=thread_id, expected_receipt_id="receipt_stale")
+            assert mismatch["error"]["code"] == "thread_receipt_mismatch"
+            stopped = await call("stop_thread", thread_id=thread_id, expected_receipt_id=receipt_id)
+            assert stopped == {"ok": True, "thread_id": thread_id, "receipt_id": receipt_id, "accepted": True}
+            assert (
+                await app.wait_root_operation(receipt_id, timeout_seconds=5)
+            ).status is RootOperationStatus.cancelled
+            idle = await call("stop_thread", thread_id=thread_id, expected_receipt_id=receipt_id)
+            assert idle["error"]["code"] == "thread_not_active"
 
             async def reject_admission(**kwargs):
                 raise HarnessUiError("admission rejected", code="run_rejected")
@@ -104,6 +134,7 @@ async def test_mcp_manages_projects_and_threads_on_the_webui_listener(tmp_path: 
             monkeypatch.setattr(app._root_runs, "submit_prompt", reject_admission)
             partial = await call("create_thread", prompt="First prompt fails")
             assert partial["ok"] is False and partial["error"]["code"] == "run_rejected"
+            assert partial["thread_url"] == f"/threads/{partial['thread_id']}"
             created_thread = await call("get_thread", thread_id=partial["thread_id"])
             assert created_thread["ok"] and created_thread["thread"]["thread"]["configuration"]["project_id"] is None
 

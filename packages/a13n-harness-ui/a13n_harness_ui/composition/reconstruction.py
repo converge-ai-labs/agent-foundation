@@ -756,6 +756,7 @@ class AgentReconstructor:
                     {
                         "create_thread",
                         "create_worker",
+                        "stop_thread",
                         "post_to_inbox",
                         "read_bot_note",
                         "write_bot_note",

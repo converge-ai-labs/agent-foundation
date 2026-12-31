@@ -370,6 +370,7 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             if auto_followup:
                 assert "Multiple managed worker operations updated" in blocks[-1]
                 assert second.thread_id in blocks[-1]
+                assert f"list_threads(coordinator_thread_id={lead.thread_id!r})" in blocks[-1]
                 assert "[FINISH_SILENTLY]" in blocks[-1]
             else:
                 assert not any("Host notification:" in block for block in blocks)

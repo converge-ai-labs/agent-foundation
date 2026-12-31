@@ -9,7 +9,7 @@ WebUI 监听服务提供 JSON HTTP API、WebSocket 通道与管理 MCP 端点用
 
 在支持 Streamable HTTP 的 MCP 客户端中连接 `$HUI_URL/api/automation/mcp`，并携带 `Authorization: Bearer <instance-key>`：
 
-- **项目与会话：** 使用 `list_projects`、`get_project` 与 `create_project` 查找或创建项目；使用 `list_threads`、`get_thread(thread_id)` 查询进度与结果；调用 `create_thread(prompt, project_id?)` 启动新对话；调用 `send_thread_message(thread_id, message)` 在空闲时启动新运行或在运行中实时注入引导（Steering）。
+- **项目与会话：** 使用 `list_projects`、`get_project` 与 `create_project` 查找或创建项目；使用 `list_threads`、`get_thread(thread_id)` 查询进度与结果；调用 `create_thread(prompt, project_id?)` 启动新对话；调用 `send_thread_message(thread_id, message)` 在空闲时启动新运行或在运行中实时注入引导（Steering）。 `list_threads` 支持按项目（`project_id` 或 `projectless`）、所属协调者（`coordinator_thread_id`）和运行状态（`active_only`，`true` 为运行中，`false` 为空闲）筛选。创建协调者时传入项目 ID 和 `coordinator: true`。停止运行前，用 `get_thread` 读取活动运行的 `receipt_id`，再调用 `stop_thread(thread_id, expected_receipt_id)`；随后用 `get_thread` 确认运行已结束。
 - **推送收件箱条目：** 调用 `post_to_inbox(thread_id, kind, title, message)`（`thread_id` 取已有普通对话、Coordinator 或 Bot 会话 ID，`kind` 取 `result`、`needs_human` 或 `milestone`，`message` 为独立可读的 Markdown），成功返回 `item_id` 并投递到[收件箱](webui.md#read-your-inbox)，不会新增对话轮次或启动运行（受 `inbox.enabled` 控制；见下方[收件箱 HTTP 路由](#inbox)）。
 
 ## 创建线程并提交输入
