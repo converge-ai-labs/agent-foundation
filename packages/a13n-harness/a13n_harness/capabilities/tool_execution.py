@@ -99,6 +99,7 @@ class ToolExecutionCapability(AbstractModelContextCapability):
             and isinstance(p.content.get("execution_id"), str)
             and isinstance(p.content.get("status"), str)
         }
+        receipts.update(notices.receipt_statuses)
         reported = {
             ctx.deps._tool_executions.result_origins[call_id].execution_id
             for call_id in notices.result_call_ids
@@ -132,7 +133,7 @@ class ToolExecutionCapability(AbstractModelContextCapability):
                     f"- {key} | {final.tool_name} | {_attention_status(final)}; inspect with tool_execution_info"
                 )
         block = None
-        if previous is None or rows or (overflow and not previous[1]):
+        if rows or (previous is None and not records) or (overflow and (previous is None or not previous[1])):
             header = "Tool executions requiring attention" if previous is None else "Tool execution changes"
             lines = [f"{header} ({min(len(rows), 20)}{'+' if overflow or len(rows) > 20 else ''})", *rows[:20]]
             if previous is None and not records:
@@ -213,7 +214,7 @@ async def _result(ctx: RunContext[AgentContext], execution: StoredToolExecution 
             result = replace(result, content=[header, *content])
         else:
             result = ToolReturn(return_value=result, content=[header])
-        return ctx.deps._tool_executions.delivered_result(ctx.tool_call_id, execution.record, result)
+        return ctx.deps._tool_executions.delivered_result(_runtime(ctx), ctx.tool_call_id, execution.record, result)
     return {"header": header, **execution.record.model_dump(mode="json")}
 
 

@@ -17,6 +17,40 @@ from pydantic import JsonValue
 from .citations import TEXT_CITATIONS_EVENT, project_citations
 
 MAX_COMPACTION_SUMMARY_BYTES = 64 * 1024
+_RECEIPT_KEYS = {"type", "header", "execution_id", "tool_name", "status", "message"}
+_RECEIPT_STATUSES = {"queued", "running", "succeeded", "failed", "cancelled", "lost"}
+
+
+def _host_receipt(value: Any, *, host_tool: bool, failed: bool) -> Any:
+    """Unwrap the exact Host MCP receipt envelope; preserve all other peer output."""
+    if not host_tool or failed or not isinstance(value, dict) or value.keys() != {"content", "isError"}:
+        return value
+    blocks = value["content"]
+    if value["isError"] is not False or not isinstance(blocks, list) or len(blocks) != 1:
+        return value
+    block = blocks[0]
+    if (
+        not isinstance(block, dict)
+        or block.keys() != {"type", "text"}
+        or block["type"] != "text"
+        or not isinstance(block["text"], str)
+    ):
+        return value
+    try:
+        receipt = json.loads(block["text"])
+    except (ValueError, RecursionError):
+        return value
+    if (
+        isinstance(receipt, dict)
+        and receipt.keys() == _RECEIPT_KEYS
+        and all(isinstance(field, str) and field for field in receipt.values())
+        and receipt["type"] == "tool_execution_receipt"
+        and receipt["execution_id"].startswith("exec-")
+        and len(receipt["execution_id"]) > len("exec-")
+        and receipt["status"] in _RECEIPT_STATUSES
+    ):
+        return receipt
+    return value
 
 
 def _bound_utf8(text: str, limit: int = MAX_COMPACTION_SUMMARY_BYTES) -> str:
@@ -85,7 +119,7 @@ class AcpRunStream:
         self._sequence = 0
         self._tools: dict[str, _Tool] = {}
         self._host_tools: set[str] = set()
-        self._completed: set[str] = set()
+        self._completed: dict[str, bool] = {}  # call ID -> failed
         self._compactions: dict[str, _Compaction] = {}
         self._started = self._finished = False
 
@@ -392,18 +426,23 @@ class AcpRunStream:
             tool.metadata["rawInput"] = values["rawInput"]
         if display:
             tool.metadata.update(display)
-        if completed:
-            tool.metadata.pop("status", None)
-            if update.raw_output is not None:
-                tool.metadata["rawOutput"] = values["rawOutput"]
-            if tool.metadata:
-                self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
-            return
         title = update.title or "Tool"
         name = reported_name or fallback_name or title.removeprefix("Run ")
         canonical = acp_host_tool_name(name)
-        if canonical != name or call_id in self._host_tools:
+        if canonical != name or call_id in self._host_tools or tool.metadata.get("hostTool") is True:
+            self._host_tools.add(call_id)
             tool.metadata["hostTool"] = True
+        if completed:
+            tool.metadata.pop("status", None)
+            if update.raw_output is not None:
+                tool.metadata["rawOutput"] = _host_receipt(
+                    values["rawOutput"],
+                    host_tool=tool.metadata.get("hostTool") is True,
+                    failed=self._completed[call_id] or update.status == "failed",
+                )
+            if tool.metadata:
+                self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
+            return
         if new:
             self._event(
                 "TOOL_CALL_START",
@@ -422,9 +461,9 @@ class AcpRunStream:
 
     def _close_tool(self, call_id: str, tool: _Tool, *, failed: bool) -> None:
         del self._tools[call_id]
-        self._completed.add(call_id)
+        self._completed[call_id] = failed
         self._event("TOOL_CALL_END", toolCallId=call_id)
-        result = tool.result
+        result = _host_receipt(tool.result, host_tool=tool.metadata.get("hostTool") is True, failed=failed)
         if result is None:
             result = "\n".join(
                 entry["content"]["text"]

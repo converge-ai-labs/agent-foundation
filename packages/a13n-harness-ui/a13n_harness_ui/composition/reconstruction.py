@@ -386,12 +386,11 @@ class AgentReconstructor:
                 *(
                     CodeActCapability(
                         CodeActConfig(**cast(dict[str, Any], {**recipe.configuration, "allow_final_output": False})),
-                        allow_owned_handoff=False,
                     )
                     for recipe in composition.root.capabilities
                     if recipe.capability == "codeact"
                 ),
-                *((ToolExecutionCapability(composition.tool_execution),) if acp_turn.device_aliases else ()),
+                ToolExecutionCapability(composition.tool_execution),
                 *disambiguate_session_mcp_prefixes(
                     root_capabilities, (item.tool_prefix for item in composition.root.mcp_servers if item.tool_prefix)
                 ),

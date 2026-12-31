@@ -504,3 +504,43 @@ def test_peer_cost_survives_compaction_and_invalid_updates():
     fold.fold(events[-1:])
     usage = next(item for item in fold.export().items if item.content.get("name") == "a13n.acp.usage")
     assert usage.content["value"] == {"cleared": True, "cost": {"amount": 3, "currency": "credits"}}
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("case", ["receipt", "peer", "call-failed", "mcp-error", "multiple", "media", "invalid"])
+def test_acp_receipt_projection_normalizes_only_successful_host_mcp_receipts(late, case):
+    receipt = {
+        "type": "tool_execution_receipt",
+        "execution_id": "exec-background",
+        "tool_name": "run_code",
+        "status": "running",
+        "header": "Tool notification · run_code · execution_id=exec-background · running",
+        "message": "Running in the background.",
+    }
+    if case == "invalid":
+        receipt["status"] = "unrecognized"
+    raw = {"isError": case == "mcp-error", "content": [{"type": "text", "text": json.dumps(receipt)}]}
+    if case == "multiple":
+        raw["content"].append({"type": "text", "text": "additional data"})
+    if case == "media":
+        raw["content"] = [{"type": "image", "data": "AA==", "mimeType": "image/png"}]
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    stream.update(
+        schema.ToolCallStart(
+            tool_call_id="call", title="Runner", name="run_code" if case == "peer" else "mcp__harness-host__run_code"
+        )
+    )
+    stream.update(
+        schema.ToolCallProgress(
+            tool_call_id="call",
+            status="failed" if case == "call-failed" else "completed",
+            raw_output=None if late else raw,
+        )
+    )
+    if late:
+        stream.update(schema.ToolCallProgress(tool_call_id="call", raw_output=raw))
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    (row,) = [item for item in fold.export().items if item.kind == "tool_call"]
+    assert json.loads(row.content["result"]) == (receipt if case == "receipt" else raw)

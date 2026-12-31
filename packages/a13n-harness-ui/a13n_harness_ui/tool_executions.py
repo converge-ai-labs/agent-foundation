@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
+from contextvars import Context, copy_context
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -104,6 +105,7 @@ class ToolExecutions:
         self._delivering: set[str] = set()
         self._suppressed: set[str] = set()
         self._group: TaskGroup | None = None
+        self._startup_context: Context | None = None
         self.deliver: Callable[[str, str, tuple[str, ...]], Awaitable[bool | Literal["unknown"]]] | None = None
         if store is not None:
             store.external_admitted = self.external_admitted
@@ -211,6 +213,7 @@ class ToolExecutions:
         self._persisted_state_revisions.pop(thread_id, None)
 
     def start(self, group: TaskGroup) -> None:
+        self._startup_context = copy_context()
         self._group = group
 
     async def restore(self) -> None:
@@ -423,7 +426,8 @@ class ToolExecutions:
             self._retry.add(thread_id)
             return
         self._scheduled.add(thread_id)
-        self._group.start_soon(self._deliver, thread_id)
+        assert self._startup_context is not None
+        self._startup_context.copy().run(self._group.start_soon, self._deliver, thread_id)
 
     async def _completion_notices(
         self, thread_id: str, records: Iterable[ToolExecutionRecord | None]

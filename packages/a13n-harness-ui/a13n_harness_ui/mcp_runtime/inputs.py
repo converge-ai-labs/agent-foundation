@@ -164,14 +164,22 @@ class Inputs:
                 self._requests.pop(key)
         return len(self._requests) < 128
 
-    async def _await_request(self, request: _Request) -> McpInputResponse:
+    async def _await_request(self, request: _Request, *, revoked: asyncio.Event | None = None) -> McpInputResponse:
         view = request.view
         self._requests[view.request_id] = request
         try:
             await self._changed(view.thread_id)
             async with asyncio.timeout_at(request.timing.deadline) as timer:
                 request.timer = timer
-                return await asyncio.shield(request.future)
+                if revoked is None:
+                    return await asyncio.shield(request.future)
+                revocation = asyncio.create_task(revoked.wait())
+                try:
+                    await asyncio.wait((request.future, revocation), return_when=asyncio.FIRST_COMPLETED)
+                    request.require_active()
+                    return request.future.result()
+                finally:
+                    revocation.cancel()
         except TimeoutError:
             # An answer may have committed just as the waiting task was cancelled.
             if request.future.done() and not request.future.cancelled():
@@ -280,6 +288,7 @@ class Inputs:
         view_id: str | None = None,
         timeout_seconds: float | None = None,
         private_form_url: str | None = None,
+        revoked: asyncio.Event | None = None,
     ) -> ElicitResult[Any]:
         """Collect input for an in-flight operation without admitting another Run."""
         from fastmcp.client.elicitation import ElicitResult
@@ -287,7 +296,13 @@ class Inputs:
 
         if self._closed:
             return ElicitResult(action="cancel")
-        require_active()
+
+        def require_current() -> None:
+            if revoked is not None and revoked.is_set():
+                raise HarnessUiError("The ACP prompt is unavailable.", code="mcp_input_stale")
+            require_active()
+
+        require_current()
         if not self._evict_completed():
             return ElicitResult(action="decline")
         timeout = self._timeout if timeout_seconds is None else timeout_seconds
@@ -394,8 +409,12 @@ class Inputs:
 
             validator = validate_prompt_response
 
-        request = _Request(view, require_active, validator, loop.create_future(), timing, extendable=run_id is not None)
-        response = await self._await_request(request)
+        request = _Request(
+            view, require_current, validator, loop.create_future(), timing, extendable=run_id is not None
+        )
+        response = await self._await_request(request, revoked=revoked)
+        if revoked is not None:
+            require_current()
         return ElicitResult(action=response.action, content=response.content)
 
     def thread_ids(self) -> set[str]:

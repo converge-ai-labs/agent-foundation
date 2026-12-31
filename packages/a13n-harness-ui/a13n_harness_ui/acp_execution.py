@@ -129,6 +129,10 @@ _NATIVE_STEER_SETTLEMENT_SECONDS = 5.0
 _EXCLUDED_ACP_CONTEXT_SOURCES = frozenset({"a13n.environment", "a13n.environment-mounts"})
 _GOAL_GUIDANCE_SOURCE = "a13n-harness-ui.goal-guidance"
 _HOST_TOOLS_SOURCE = "a13n.acp.host_tools"
+_TOOL_EXECUTION_GUIDANCE_SOURCE = "a13n.acp.tool_execution"
+_TOOL_EXECUTION_CONTROLS = frozenset(
+    {"tool_execution_info", "tool_execution_wait", "tool_execution_result", "tool_execution_cancel"}
+)
 _CODEACT_RUNNERS = ("run_code", "run_program")
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INPUT_SURFACE_SOURCE = "a13n-harness-ui.input-surface"
@@ -718,6 +722,7 @@ class _AcpPromptAttempt:
     started_at: datetime | None = None
     model: str | None = None
     may_have_run: bool = False
+    context_blocks: tuple[ModelContextBlock, ...] = ()
 
     @property
     def dispatched(self) -> bool:
@@ -1445,7 +1450,8 @@ class AcpTurn(AbstractHarnessPlugin):
                 if self.inputs is not None and not context.unattended:
 
                     def require_active() -> None:
-                        if runtime.client.binding is not binding:
+                        revoked = binding.prompt_revocation
+                        if runtime.client.binding is not binding or (revoked is not None and revoked.is_set()):
                             raise HarnessUiError("The ACP prompt is unavailable.", code="mcp_input_stale")
 
                     interactions = AcpInputs(
@@ -1456,6 +1462,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         context.run_id,
                         server_name=self.resource.name,
                         timeout_seconds=self.interaction_timeout_seconds,
+                        prompt_revocation=lambda: binding.prompt_revocation,
                     )
                     binding.permission = interactions.permission
                     binding.elicitation = interactions.elicitation
@@ -1926,13 +1933,88 @@ class AcpTurn(AbstractHarnessPlugin):
                         ):
                             del messages[len(history)]
 
+                async def project_context(
+                    ids: tuple[str, ...],
+                ) -> tuple[tuple[ModelContextBlock, ...], tuple[str, ...], tuple[str, ...]]:
+                    history = ModelContextHistory(turn.session.delivered_context)
+                    raw_blocks = await scope.prompt_context_blocks(
+                        history=history,
+                        completion_ids=ids,
+                        exclude_sources=("a13n.environment",) if self.device_aliases else _EXCLUDED_ACP_CONTEXT_SOURCES,
+                    )
+                    context_blocks = tuple(block for block in raw_blocks if block.source_id != _INBOX_REMINDER_SOURCE)
+                    # Inbox reminders belong to each input, outside the tracked preamble.
+                    epilogue = tuple(block.content for block in raw_blocks if block.source_id == _INBOX_REMINDER_SOURCE)
+                    goal_guidance = self.goal.get_instructions() if self.goal is not None else None
+                    if goal_guidance is not None or history.has_identity(_GOAL_GUIDANCE_SOURCE, None):
+                        goal_block = ModelContextBlock(
+                            source_id=_GOAL_GUIDANCE_SOURCE,
+                            placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                            content=goal_guidance or "Goal mode is inactive.",
+                        )
+                        if not history.matches_latest(goal_block):
+                            context_blocks = (*context_blocks, goal_block)
+                    if not tool_names.intersection(_CODEACT_RUNNERS) and history.has_identity(
+                        CODEACT_CATALOG_SOURCE, None
+                    ):
+                        catalog_tombstone = ModelContextBlock(
+                            source_id=CODEACT_CATALOG_SOURCE,
+                            context_group="runtime_state",
+                            placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                            content="CodeAct is unavailable for this turn. Do not use the previous CodeAct catalog.",
+                        )
+                        if not history.matches_latest(catalog_tombstone):
+                            context_blocks = (*context_blocks, catalog_tombstone)
+                    withheld = sorted(bridge.advertised_tool_names - tool_names)
+                    if withheld or history.has_identity(_HOST_TOOLS_SOURCE, None):
+                        host_tools_block = ModelContextBlock(
+                            source_id=_HOST_TOOLS_SOURCE,
+                            placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                            content=(
+                                f"Host tools unavailable under this turn's authority or mode: {', '.join(withheld)}. "
+                                "Do not call these tools."
+                                if withheld
+                                else "All host tools advertised on the current connection are available again."
+                            ),
+                        )
+                        if not history.matches_latest(host_tools_block):
+                            context_blocks = (*context_blocks, host_tools_block)
+                    if _TOOL_EXECUTION_CONTROLS.issubset(tool_names) or history.has_identity(
+                        _TOOL_EXECUTION_GUIDANCE_SOURCE, None
+                    ):
+                        has_controls = _TOOL_EXECUTION_CONTROLS.issubset(tool_names)
+                        guidance = (
+                            "A harness-host tool_execution_receipt means the Host owns the background execution. "
+                            "It is separate from peer-native background tasks. Use harness-host tool_execution_info "
+                            "to inspect, tool_execution_wait to wait, tool_execution_result to fetch the retained "
+                            "payload, and tool_execution_cancel to request cancellation. Completion messages usually "
+                            "carry only the execution ID and status; fetch the payload with tool_execution_result. "
+                            "Stopping the prompt does not cancel background work."
+                            if has_controls
+                            else "The harness-host tool execution controls are unavailable for this turn."
+                        )
+                        if has_controls and tool_names.intersection(_CODEACT_RUNNERS):
+                            guidance += (
+                                " Use CodeAct store/load for state shared across Runs. Python variables and browser "
+                                "references do not carry across Runs."
+                            )
+                        guidance_block = ModelContextBlock(
+                            source_id=_TOOL_EXECUTION_GUIDANCE_SOURCE,
+                            placement=ModelContextPlacement.REQUEST_EPILOGUE,
+                            content=guidance,
+                        )
+                        if not history.matches_latest(guidance_block):
+                            context_blocks = (*context_blocks, guidance_block)
+                    hidden = (*(block.content for block in context_blocks), *turn.prior_conversation)
+                    if resuming and (not turn.prompt_settled or turn.first_prompt_pending):
+                        hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)
+                    return context_blocks, hidden, epilogue
+
                 async def dispatch(
                     group: TaskGroup,
                     *,
                     attempt: _AcpPromptAttempt,
                     prompt: Sequence[PromptBlock],
-                    hidden: tuple[str, ...],
-                    epilogue: tuple[str, ...],
                     continuing: bool,
                 ) -> schema.PromptResponse:
                     nonlocal goal_candidate_valid, marked_pending_dispatch
@@ -1941,20 +2023,6 @@ class AcpTurn(AbstractHarnessPlugin):
                     automatic_input = completion_input and not continuing
                     if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
                         return schema.PromptResponse(stop_reason="cancelled")
-                    wake = None
-                    if self.scheduled and not continuing:
-                        wake = "an automatic scheduled Run"
-                    elif automatic_input and not _exposes_quiet_completion(
-                        self.role, devices=bool(self.device_aliases)
-                    ):
-                        wake = "an automatic Host tool-completion wake"
-                    if wake is not None:
-                        # This hint applies to one prompt, outside tracked session context.
-                        hidden = (
-                            *hidden,
-                            f"This prompt is {wake}. If it needs no user-facing reply and there is no pending input, "
-                            f"you may end this prompt with only {FINISH_SILENTLY_MARKER} on its own line outside Goal mode.",
-                        )
                     blocks = prompt
                     completion_requests: list[tuple[int, list[ContentItem]]] = []
                     if continuing:
@@ -1991,6 +2059,23 @@ class AcpTurn(AbstractHarnessPlugin):
                                 leading_steers.append(steer)
                     ids = completion_input_ids(item for _, items in completion_requests for item in items)
                     try:
+                        attempt.context_blocks, hidden, epilogue = await project_context(ids)
+                        wake = None
+                        if self.scheduled and not continuing:
+                            wake = "an automatic scheduled Run"
+                        elif automatic_input and not _exposes_quiet_completion(
+                            self.role, devices=bool(self.device_aliases)
+                        ):
+                            wake = "an automatic Host tool-completion wake"
+                        if wake is not None:
+                            # This hint applies to one prompt, outside tracked session context.
+                            hidden = (
+                                *hidden,
+                                f"This prompt is {wake}. If it needs no user-facing reply and there is no pending input, "
+                                f"you may end this prompt with only {FINISH_SILENTLY_MARKER} on its own line outside Goal mode.",
+                            )
+                        if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
+                            return schema.PromptResponse(stop_reason="cancelled")
                         if ids and self.mark_completion_uncertain is not None:
                             # Fence the remote offer before it can outlive this process or checkpoint.
                             with CancelScope(shield=True):
@@ -2066,57 +2151,6 @@ class AcpTurn(AbstractHarnessPlugin):
                             await self.goal.before_reply(run_context)
                         if await apply_compaction() and self.goal is not None:
                             await self.goal.observe_restore(run_context, "acp_compaction")
-                        history = ModelContextHistory(turn.session.delivered_context)
-                        raw_blocks = await scope.prompt_context_blocks(
-                            history=history,
-                            exclude_sources=("a13n.environment",)
-                            if self.device_aliases
-                            else _EXCLUDED_ACP_CONTEXT_SOURCES,
-                        )
-                        context_blocks = tuple(
-                            block for block in raw_blocks if block.source_id != _INBOX_REMINDER_SOURCE
-                        )
-                        # Inbox reminders belong to each input, outside the tracked preamble.
-                        epilogue = tuple(
-                            block.content for block in raw_blocks if block.source_id == _INBOX_REMINDER_SOURCE
-                        )
-                        goal_guidance = self.goal.get_instructions() if self.goal is not None else None
-                        if goal_guidance is not None or history.has_identity(_GOAL_GUIDANCE_SOURCE, None):
-                            goal_block = ModelContextBlock(
-                                source_id=_GOAL_GUIDANCE_SOURCE,
-                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                                content=goal_guidance or "Goal mode is inactive.",
-                            )
-                            if not history.matches_latest(goal_block):
-                                context_blocks = (*context_blocks, goal_block)
-                        if not tool_names.intersection(_CODEACT_RUNNERS) and history.has_identity(
-                            CODEACT_CATALOG_SOURCE, None
-                        ):
-                            catalog_tombstone = ModelContextBlock(
-                                source_id=CODEACT_CATALOG_SOURCE,
-                                context_group="runtime_state",
-                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                                content="CodeAct is unavailable for this turn. Do not use the previous CodeAct catalog.",
-                            )
-                            if not history.matches_latest(catalog_tombstone):
-                                context_blocks = (*context_blocks, catalog_tombstone)
-                        withheld = sorted(bridge.advertised_tool_names - tool_names)
-                        if withheld or history.has_identity(_HOST_TOOLS_SOURCE, None):
-                            host_tools_block = ModelContextBlock(
-                                source_id=_HOST_TOOLS_SOURCE,
-                                placement=ModelContextPlacement.REQUEST_EPILOGUE,
-                                content=(
-                                    f"Host tools unavailable under this turn's authority or mode: {', '.join(withheld)}. "
-                                    "Do not call these tools."
-                                    if withheld
-                                    else "All host tools advertised on the current connection are available again."
-                                ),
-                            )
-                            if not history.matches_latest(host_tools_block):
-                                context_blocks = (*context_blocks, host_tools_block)
-                        hidden = (*(block.content for block in context_blocks), *turn.prior_conversation)
-                        if resuming and (not turn.prompt_settled or turn.first_prompt_pending):
-                            hidden = (*resume_instructions, *hidden, _RESTART_PROMPT)
                         if self._stop_requested or pause_before_prompt(recovery_prompt):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
@@ -2144,8 +2178,6 @@ class AcpTurn(AbstractHarnessPlugin):
                                     dispatch,
                                     attempt=attempt,
                                     prompt=turn.prompt,
-                                    hidden=hidden,
-                                    epilogue=epilogue,
                                     continuing=turn.prompt_settled,
                                 ),
                                 restart=restart,
@@ -2179,7 +2211,7 @@ class AcpTurn(AbstractHarnessPlugin):
                                 turn.session = turn.session.model_copy(
                                     update={
                                         "delivered_context": _merge_delivered_context(
-                                            turn.session.delivered_context, context_blocks
+                                            turn.session.delivered_context, attempt.context_blocks
                                         )
                                     }
                                 )

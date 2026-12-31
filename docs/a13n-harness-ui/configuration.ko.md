@@ -50,6 +50,9 @@ tools:
   enable_ask_user_question: true
   ask_user_question_mode: async
   enable_codeact: true
+  execution:
+    mode: auto
+    foreground_wait_seconds: 5
   interaction_timeout_seconds: 120
 input:
   steering_mode: immediate # or queued
@@ -67,6 +70,7 @@ subagents:
 
 - `tools.enable_ask_user_question` / `enable_codeact`: 에이전트에서 자동으로 선택하거나 명시적으로 설정한 경우 모두에 적용되는 전역 스위치입니다.
 - `tools.ask_user_question_mode`: 기본값 `async`에서는 [WebUI](webui.md#pending-questions-approvals-and-external-results)나 [터미널](everyday-use.md#approvals-and-questions)에서 답하는 동안 대화형 에이전트가 계속 작업합니다. 질문이 실행을 멈추게 하려면 `sync`를 선택합니다. WebUI에서는 **Settings → Chats**에서 모드를 바꿉니다.
+- `tools.execution`: 기본값인 `mode: auto`는 CodeAct 및 하위 MCP 호출과 같이 지원되는 호스트 도구를 5초 후 백그라운드로 넘깁니다. 네이티브 에이전트와 ACP 에이전트에 모두 적용됩니다. `mode: inline`은 계속 대기하지만, 프로세스 기반 Shell은 `foreground_wait_seconds`가 지나면 여전히 백그라운드로 전환됩니다.
 - `input.steering_mode`: 기본값 `immediate`는 모델 생성을 중단하거나 지원하는 도구 대기를 해제합니다. `queued`는 다음 안전한 경계에서 방향 조정 입력을 전달합니다.
 - `agent_creation`: 에이전트가 생성 요청을 할 때 허용되는 에이전트와 모델 및 기본값을 지정합니다. 기존 키 `subagents.dynamic.{allowed_models, default_model}`는 로드할 때 충돌을 확인한 뒤 `agent_creation`으로 옮기며, WebUI에서 저장하면 자동 마이그레이션합니다.
 

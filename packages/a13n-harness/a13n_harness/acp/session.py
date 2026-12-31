@@ -15,10 +15,11 @@ from acp.client.connection import ClientSideConnection
 from pydantic import ValidationError
 
 from a13n_harness._timeouts import context_free_timeout
+from a13n_harness._tool_execution import _AcpToolDelivery
 from a13n_harness.environment.models import EnvironmentError
 
 from .client import AcpEnvironmentClient, AcpRunBinding, ConfigOption
-from .mcp import AcpHostToolBridge, AcpHostToolScope
+from .mcp import _ACP_MCP_REQUEST, AcpHostToolBridge, AcpHostToolScope
 from .profile import PROFILE, PROFILE_VERSION
 from .transport import AcpChannel, AcpError, AcpTransport, LocalStdioTransport, StreamChannel
 
@@ -120,6 +121,17 @@ class _SessionWire:
         elif method == "_session/set_model":
             message = {**message, "method": "session/set_model"}
         await self.channel.send(message)
+        if (
+            (request := _ACP_MCP_REQUEST.get()) is not None
+            and method is None
+            and "id" in message
+            and message["id"] == request[0]
+            and not self.disconnected
+            and isinstance(result := message.get("result"), dict)
+            and isinstance(tool_result := result.get("result"), dict)
+            and tool_result.get("isError") is False
+        ):
+            await request[1].commit()
 
     def _system_prompt_params(self, original: dict[str, Any]) -> dict[str, Any]:
         params = dict(original)
@@ -174,6 +186,7 @@ class _SessionWire:
                     self._prompt_progress = self.prompt_context_observed = True
 
     async def receive(self) -> dict[str, Any] | None:
+        _ACP_MCP_REQUEST.set(None)
         while True:
             try:
                 message = await self.channel.receive()
@@ -265,6 +278,10 @@ class _SessionWire:
                             ],
                         }
                     )
+        if message.get("method") == "mcp/message" and "id" in message:
+            request_id = message["id"]
+            if request_id is None or (isinstance(request_id, str | int) and not isinstance(request_id, bool)):
+                _ACP_MCP_REQUEST.set((request_id, _AcpToolDelivery()))
         return message
 
     @asynccontextmanager
@@ -695,6 +712,7 @@ class AcpSessionRuntime:
             self._wire._prompt_progress = self._wire.prompt_context_observed = False
             self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
         session_id = self._idle_session()
+        binding._prompt_revoked = asyncio.Event()
         self.client.binding = binding
         self.client._update_error = None
         self._turn = uuid4().hex
@@ -715,7 +733,7 @@ class AcpSessionRuntime:
             if binding.host_tools is not None:
                 if self.client._bridge is None:
                     raise AcpError("acp_host_tools_unconfigured", "Open the ACP connection with a host tool bridge.")
-                self.client._bridge._bind(binding.host_tools, self._turn)
+                self.client._bridge._bind(binding.host_tools, self._turn, revoked=binding._prompt_revoked)
             response = await self.connection.prompt(session_id=session_id, prompt=prompt_blocks, **metadata)
             if self.client._update_error is not None:
                 raise self.client._update_error

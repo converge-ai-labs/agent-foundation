@@ -1014,6 +1014,7 @@ async def test_cold_native_side_after_acp_switch_does_not_join_parent_restart(tm
                 patch=ThreadConfigurationPatch(agent_source=AgentResourceSource(id="agent-assistant")),
             ),
         )
+        assert (await app._configurations.current()).document.tools.execution.mode == "auto"
         with monkeypatch.context() as patch:
             patch.setattr(app._root_executor, "_restart", SimpleNamespace(enabled=True))
             patch.setattr(root_execution, "RestartPauseCapability", forbidden_restart)

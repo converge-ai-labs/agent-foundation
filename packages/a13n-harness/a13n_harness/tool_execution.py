@@ -102,10 +102,9 @@ class ToolExecutionRecord(BaseModel):
         """Close a foreground call without delivering or reissuing its owned invocation."""
         if self.external_kind is None:
             message = (
-                "Running in the background; do not reissue it. Its result is delivered to this conversation "
-                "automatically when it finishes, even after your turn ends. You can continue with other work "
-                "meanwhile. Call tool_execution_wait or tool_execution_result only when your next step needs "
-                "the result now."
+                "Running in the background; do not reissue it. A completion notice usually carries only status "
+                "and the execution ID. Continue independent work or end this turn; use tool_execution_wait or "
+                "tool_execution_result when you need the retained result."
             )
         elif self.terminal:
             message = (

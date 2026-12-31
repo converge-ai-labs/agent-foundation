@@ -176,6 +176,7 @@ async def test_app_projects_current_model_without_inspection_and_refreshes_next_
 
 
 async def test_reconstructed_children_project_their_own_model_and_thread(tmp_path: Path) -> None:
+    from a13n_harness.tool_execution import ToolExecutionConfig
     from a13n_harness_ui.composition import AgentCompositionResolver, AgentReconstructor
     from a13n_harness_ui.configuration import load_harness_ui_configuration
 
@@ -201,9 +202,10 @@ async def test_reconstructed_children_project_their_own_model_and_thread(tmp_pat
     )
     composition = composition.model_copy(
         update={
+            "tool_execution": ToolExecutionConfig(mode="inline"),
             "root": composition.root.model_copy(
                 update={"children": children, "capabilities": (), "harness_plugins": (), "mcp_servers": (), "tools": ()}
-            )
+            ),
         }
     )
     rebuilt = AgentReconstructor(_catalog()).reconstruct(composition, subagent_operator=_UnusedOperator())

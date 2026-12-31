@@ -46,7 +46,7 @@ async def test_setup_previews_without_publication_and_seeds_selected_connection(
         "ask_user_question_mode": "async",
         "interaction_timeout_seconds": 120,
         "enable_codeact": True,
-        "execution": {"mode": "inline", "foreground_wait_seconds": 5.0},
+        "execution": {"mode": "auto", "foreground_wait_seconds": 5.0},
     }
     assert "gpt-5.6-luna" in preview.files["models/codex-review.yaml"]
     assert yaml.safe_load(preview.files["models/codex-review.yaml"])["settings"]["openai_transport"] == "websocket"
@@ -89,7 +89,7 @@ async def test_setup_materializes_missing_tool_defaults_and_preserves_authored_v
         "ask_user_question_mode": "async",
         "interaction_timeout_seconds": 120,
         "enable_codeact": True,
-        "execution": {"mode": "inline", "foreground_wait_seconds": 5.0},
+        "execution": {"mode": "auto", "foreground_wait_seconds": 5.0},
         **authored_tools,
     }
     selection = _selection(tmp_path)

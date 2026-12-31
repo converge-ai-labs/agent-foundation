@@ -80,6 +80,8 @@ def external_admission_tool(
             tool_call_id_verified=verified,
             tool_call_scope=scope,
         )
+        if acp_call is not None:
+            return ctx.deps._tool_executions.receipt(record)
         return record.receipt()
 
     tool = Tool[AgentContext].from_schema(admit, name, description, parameters_json_schema, takes_ctx=True)

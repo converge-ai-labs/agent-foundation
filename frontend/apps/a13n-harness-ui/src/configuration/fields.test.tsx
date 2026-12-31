@@ -840,3 +840,18 @@ it("configures ACP and worker follow-up suggestions without discarding them when
   await user.click(workers);
   expect(source().input_prediction).toEqual({ enabled: true });
 });
+
+it.each([
+  ['schema_version: "1"\n', "All eligible tools"],
+  ['schema_version: "1"\ntools: {execution: {mode: inline}}\n', "Shell only"],
+])(
+  "shows the effective execution mode without changing the source",
+  (yaml, label) => {
+    renderFields(yaml);
+    expect(
+      screen.getByRole("combobox", { name: "Automatic background execution" })
+        .textContent,
+    ).toBe(label);
+    expect(screen.getByTestId("source").textContent).toBe(yaml);
+  },
+);

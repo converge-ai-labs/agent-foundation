@@ -708,3 +708,35 @@ def test_device_copy_approval_labels_each_endpoint_independently():
     )
     assert acp_execution._device_targets("copy", {"pairs": pairs}, None)[1] == "dst: (no alias): /shared/a"
     assert acp_execution._device_targets("view", {"file_path": "/local"}, None) == ("(no alias): /local",)
+
+
+async def test_revoking_acp_prompt_closes_only_its_interaction_waiter():
+    from a13n_harness_ui.acp_inputs import AcpInputs
+    from mcp.types import ElicitRequestFormParams
+
+    notified: asyncio.Queue[str] = asyncio.Queue()
+
+    async def changed(thread_id):
+        notified.put_nowait(thread_id)
+
+    inputs = Inputs(changed)
+    revoked = asyncio.Event()
+    elicit = ElicitRequestFormParams(message="Confirm", requestedSchema={"type": "object", "properties": {}})
+    acp_input = AcpInputs(inputs, "acp", "agent", lambda: None, prompt_revocation=lambda: revoked)
+    async with asyncio.timeout(5):
+        acp = asyncio.create_task(acp_input.request(elicit, "host-call"))
+        assert await notified.get() == "acp"
+        downstream = asyncio.create_task(
+            inputs.request(elicit, thread_id="downstream", server_id="mcp", source="mcp", require_active=lambda: None)
+        )
+        assert await notified.get() == "downstream"
+        revoked.set()
+        with pytest.raises(HarnessUiError, match="ACP prompt is unavailable"):
+            await acp
+        assert not downstream.done()
+        with pytest.raises(HarnessUiError, match="ACP prompt is unavailable"):
+            await acp_input.request(elicit, "late-call")
+        (view,) = inputs.requests({"downstream"})
+        await inputs.respond({"downstream"}, view.request_id, McpInputResponse(action="accept", content={}))
+        assert (await downstream).action == "accept"
+        await inputs.close()
