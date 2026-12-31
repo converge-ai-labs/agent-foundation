@@ -57,6 +57,7 @@ from a13n_harness_ui.inbox_models import InboxItem, InboxKind, InboxMessage, Inb
 from a13n_harness_ui.model_thinking import ThinkingSelection
 from a13n_harness_ui.root_execution import RootRunAdmission
 from a13n_harness_ui.root_run import RootRunCoordinator
+from a13n_harness_ui.storage.contracts import Thread
 from a13n_harness_ui.storage.repositories import RetainedThreadRun, ThreadRepository
 from a13n_harness_ui.surfaces import (
     NewThreadDefaults,
@@ -97,6 +98,7 @@ class ThreadCreator(Protocol):
         defaults: NewThreadDefaults,
         title: str | None = None,
         coordinator_thread_id: str | None = None,
+        coordinator: bool = False,
     ) -> ThreadSummary: ...
 
 
@@ -307,23 +309,28 @@ class ThreadToolController:
         cursor: str | None,
         limit: int,
         project_id: str | None = None,
+        projectless: bool = False,
+        coordinator_thread_id: str | None = None,
+        active_only: bool | None = None,
         include_archived: bool = False,
     ) -> dict[str, Any]:
-        source = await self._projections.get_thread(source_thread_id) if source_thread_id is not None else None
-        owner = source.coordinator_thread_id if source is not None else None
-        coordinator_id = source_thread_id if source is not None and source.role == "coordinator" else None
+        visible_thread_ids = None
+        if source_thread_id is not None:
+            owner = (await self._threads.worker_owners((source_thread_id,))).get(source_thread_id)
+            if owner is not None:
+                visible_thread_ids = (source_thread_id, owner)
         page = await self._projections.list_threads(
             exclude_app_threads=True,
             query=query,
             cursor=cursor,
             limit=limit,
             project_id=project_id,
+            projectless=projectless,
             include_archived=include_archived,
-            coordinator_thread_id=coordinator_id,
-            independent_only=source is not None and source.role == "ordinary",
-            visible_thread_ids=(source_thread_id, owner)
-            if source_thread_id is not None and owner is not None
-            else None,
+            coordinator_thread_id=coordinator_thread_id,
+            visible_thread_ids=visible_thread_ids,
+            active_only=active_only,
+            active_thread_ids=await self._root_runs.active_thread_ids() if active_only is not None else (),
         )
         return page.model_dump(mode="json")
 
@@ -363,19 +370,25 @@ class ThreadToolController:
         model_id: str | None = None,
         thinking: ThinkingSelection | None = None,
         worker: bool = False,
+        coordinator: bool = False,
         source_composition: ResolvedRunComposition | None = None,
         retain_run: bool = False,
     ) -> dict[str, Any]:
+        if worker and coordinator:
+            raise ThreadError("Choose either a Coordinator or a worker.", code="thread_role_conflict")
         if source_thread_id is None:
+            if worker:
+                raise ThreadError("Only a Coordinator can create a worker.", code="coordinator_required")
             model_overrides = RunModelOverrides(model_id=model_id) if model_id is not None else None
             created = await self._create_thread(
-                defaults=NewThreadDefaults(project_id=project_id, agent_id=agent_id), title=title
+                defaults=NewThreadDefaults(project_id=project_id, agent_id=agent_id),
+                title=title,
+                coordinator=coordinator,
             )
             return await self._admit_created_thread(created.thread_id, prompt, model_overrides, retain_run=retain_run)
         source = await self._projections.detail(source_thread_id)
         configuration = source.thread.configuration
-        is_coordinator = await self._threads.is_coordinator(source_thread_id)
-        if worker and not is_coordinator:
+        if worker and source.thread.role != "coordinator":
             raise ThreadError("Only a Coordinator can create a worker.", code="coordinator_required")
         if source.thread.coordinator_thread_id is not None:
             raise ThreadError(
@@ -383,20 +396,17 @@ class ThreadToolController:
                 code="coordinator_worker_creation_scoped",
             )
         source_project = source_composition.project_id if source_composition is not None else configuration.project_id
-        if is_coordinator:
-            if (
-                source_project is None
-                or source_project != configuration.project_id
-                or project_id not in ("current", source_project)
-            ):
-                raise ThreadError(
-                    "A Coordinator creates workers only in its own Project."
-                    if worker
-                    else "A Coordinator creates independent chats only in its own Project.",
-                    code="coordinator_worker_project_locked" if worker else "coordinator_peer_project_locked",
-                )
-            if not worker:
-                project_id = "current"
+        if worker and (
+            source_project is None
+            or source_project != configuration.project_id
+            or project_id not in ("current", source_project)
+        ):
+            raise ThreadError(
+                "A Coordinator creates workers only in its own Project.", code="coordinator_worker_project_locked"
+            )
+        resolved_project_id = source_project if project_id == "current" else project_id
+        if coordinator and resolved_project_id is None:
+            raise ThreadError("A Coordinator requires an available Project.", code="thread_project_missing")
         current = await self._configurations.current()
         if current is None:
             raise ConfigurationError("No configuration has been accepted.", code="configuration_missing")
@@ -478,7 +488,7 @@ class ThreadToolController:
             # Explicit selections (including agent_creation.default_agent) use normal Project/Agent defaults,
             # not the source's MCP or tool selection.
             defaults = NewThreadDefaults(
-                project_id=source_project if project_id == "current" else project_id,
+                project_id=resolved_project_id,
                 agent_id=selected_agent_id,
             )
         target = resolve_thread_configuration(current, RootThreadDefaults.from_surface(defaults))
@@ -507,7 +517,10 @@ class ThreadToolController:
             elif thinking is not None:
                 await self._configurations.validate_model_thinking(effective_model_id, thinking)
         created = await self._create_thread(
-            defaults=defaults, title=title, coordinator_thread_id=source_thread_id if worker else None
+            defaults=defaults,
+            title=title,
+            coordinator_thread_id=source_thread_id if worker else None,
+            coordinator=coordinator,
         )
         if worker:
             context = (
@@ -521,14 +534,11 @@ class ThreadToolController:
             )
         else:
             context = f"Message from Thread {source_thread_id}. Requesting Project: {source_project or 'No Project'}."
-        result = await self._admit_created_thread(
+        return await self._admit_created_thread(
             created.thread_id,
             _thread_input(source.thread, prompt, context=context),
             RunModelOverrides(thinking=thinking) if thinking is not None else None,
         )
-        if is_coordinator and not worker:
-            result["thread_url"] = f"/threads/{created.thread_id}"
-        return result
 
     async def _admit_created_thread(
         self,
@@ -538,6 +548,7 @@ class ThreadToolController:
         *,
         retain_run: bool = False,
     ) -> dict[str, Any]:
+        identity = {"thread_id": thread_id, "thread_url": f"/threads/{thread_id}"}
         try:
             receipt = await self._root_runs.submit_prompt(
                 thread_id=thread_id,
@@ -548,8 +559,8 @@ class ThreadToolController:
             )
         except HarnessUiError as exc:
             # Creation and run admission are separate durable effects. Never hide the created identity.
-            return {**thread_tool_failure(exc, "thread_run_failed"), "thread_id": thread_id}
-        return {"ok": True, "thread_id": thread_id, "receipt": receipt.model_dump(mode="json")}
+            return {**thread_tool_failure(exc, "thread_run_failed"), **identity}
+        return {"ok": True, **identity, "receipt": receipt.model_dump(mode="json")}
 
     async def on_operation_settled(self, project_id: str | None, operation: RootOperationView) -> None:
         try:
@@ -609,7 +620,8 @@ class ThreadToolController:
                 "Host notification: Multiple managed worker operations updated while your previous turn was running "
                 f"in Project {project_id} (latest: Thread {operation.receipt.thread_id}, "
                 f"Receipt {operation.receipt.receipt_id}, Status: {'started' if started else operation.status.value}). "
-                "Use list_threads and get_thread to inspect your workers' saved results and reconcile your tasks and notes. "
+                f"Use list_threads(coordinator_thread_id={owner_id!r}) and get_thread to inspect your workers' "
+                "saved results and reconcile your tasks and notes. "
                 "Do not send an acknowledgement or repeat an already integrated report." + quiet_guidance
             ),
         )
@@ -745,24 +757,47 @@ class ThreadToolController:
             finally:
                 release_consumed()
 
-    async def _require_target(self, source_thread_id: str, thread_id: str) -> None:
+    async def _require_target(
+        self, source_thread_id: str | None, thread_id: str, *, allow_worker: bool = True
+    ) -> Thread:
         target = await self._threads.get(thread_id)
         if target is None or target.memory_scope is not None or target.parent_thread_id is not None:
             raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
         if source_thread_id == thread_id:
-            return
-        if target.app_id is not None or target.schedule_id is not None:
+            return target
+        if (
+            target.app_id is not None
+            or target.schedule_id is not None
+            or target.configuration.agent_source.kind == "computer"
+            or target.hidden
+        ):
             raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
-        owners = await self._threads.worker_owners((source_thread_id, thread_id))
-        source_owner, target_owner = owners.get(source_thread_id), owners.get(thread_id)
-        if source_owner is not None:
-            allowed = thread_id == source_owner
-        elif await self._threads.is_coordinator(source_thread_id):
-            allowed = target_owner == source_thread_id
-        else:
-            allowed = target_owner is None
-        if not allowed:
-            raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
+        if source_thread_id is not None:
+            owner = (await self._threads.worker_owners((source_thread_id,))).get(source_thread_id)
+            if owner is not None and (not allow_worker or thread_id != owner):
+                raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
+        return target
+
+    async def stop_thread(
+        self, *, source_thread_id: str | None, thread_id: str, expected_receipt_id: str
+    ) -> dict[str, Any]:
+        if source_thread_id == thread_id:
+            raise ThreadError("A Thread cannot stop its own Run through this tool.", code="thread_self_stop")
+        target = await self._require_target(source_thread_id, thread_id, allow_worker=False)
+        if target.configuration.agent_source.kind == "live":
+            raise ThreadError("End the voice session to stop Live.", code="thread_live_stop_unsupported")
+        if not expected_receipt_id.strip():
+            raise ThreadError("An active Run receipt ID is required.", code="thread_receipt_required")
+        active = await self._root_runs.active(thread_id)
+        if active is None:
+            raise ThreadError("This Thread has no active Run.", code="thread_not_active")
+        if active.receipt.receipt_id != expected_receipt_id:
+            raise ThreadError(
+                "The active Run receipt differs. Inspect get_thread before requesting another stop.",
+                code="thread_receipt_mismatch",
+            )
+        result = await self._root_runs.cancel(expected_receipt_id)
+        return {"ok": True, "thread_id": thread_id, "receipt_id": expected_receipt_id, "accepted": result.accepted}
 
     async def send_thread_message(
         self,
@@ -773,6 +808,10 @@ class ThreadToolController:
         kind: Literal["task", "report"] = "task",
         retain_run: bool = False,
     ) -> dict[str, Any]:
+        if source_thread_id is not None and thread_id == source_thread_id:
+            raise ThreadError("A Thread cannot send itself a message during its Run.", code="thread_recursive_message")
+        if not message.strip():
+            raise ThreadError("A non-empty message is required.", code="thread_message_empty")
         if source_thread_id is None:
             target = await self._threads.get(thread_id)
             if target is not None and target.schedule_id is not None:
@@ -783,9 +822,13 @@ class ThreadToolController:
                 thread_id=thread_id, prompt=message, retain_run=retain_run, task_input=kind == "task"
             )
         if thread_id in {"bot", BOT_THREAD_ID}:
-            if not message.strip() or len(message) > 16384:
+            if len(message) > 16384:
                 raise ThreadError(
                     "A non-empty message of at most 16384 characters is required.", code="thread_message_invalid"
+                )
+            if source_thread_id == BOT_THREAD_ID:
+                raise ThreadError(
+                    "A Thread cannot send itself a message during its Run.", code="thread_recursive_message"
                 )
             source = await self._threads.get(source_thread_id)
             owners = await self._threads.worker_owners((source_thread_id,))
@@ -793,38 +836,42 @@ class ThreadToolController:
                 source is None
                 or source.parent_thread_id is not None
                 or source.memory_scope is not None
-                or source_thread_id == BOT_THREAD_ID
                 or source_thread_id in owners
-                or source.configuration.agent_source.kind == "live"
             ):
                 raise ThreadError(
                     "Report through your Coordinator; only independent roots can message Bot.",
                     code="thread_access_denied",
                 )
+            bot_thread = await self._threads.get(BOT_THREAD_ID)
+            if bot_thread is not None and bot_thread.archived:
+                raise ThreadError("An archived Thread cannot receive messages.", code="thread_archived")
             if self.bot is None:
                 raise ThreadError("Bot is unavailable.", code="bot_unavailable")
             return await self.bot.receive_thread_message(
                 source_thread_id=source_thread_id, source_thread_title=source.title, text=message, kind=kind
             )
-        target = None if thread_id == "live" else await self._threads.get(thread_id)
-        if thread_id == "live" or (target is not None and target.configuration.agent_source.kind == "live"):
+        target = None if thread_id == "live" else await self._require_target(source_thread_id, thread_id)
+        if target is None or target.configuration.agent_source.kind == "live":
             source = await self._threads.get(source_thread_id)
             owners = await self._threads.worker_owners((source_thread_id,))
+            if source is not None and source.configuration.agent_source.kind == "live":
+                raise ThreadError(
+                    "A Thread cannot send itself a message during its Run.", code="thread_recursive_message"
+                )
             if (
                 source is None
                 or source.parent_thread_id is not None
+                or source.memory_scope is not None
                 or source_thread_id in owners
-                or source.configuration.agent_source.kind == "live"
             ):
-                raise ThreadError(
-                    "Only independent roots and Coordinators can report to Live.", code="thread_access_denied"
-                )
+                raise ThreadError("Only independent roots can report to Live.", code="thread_access_denied")
+            if target is not None and target.archived:
+                raise ThreadError("An archived Thread cannot receive messages.", code="thread_archived")
             if self._voice is None:
                 return {"ok": False, "mode": "skipped", "reason": "live_offline"}
             return await self._voice.receive(
                 source_thread_id=source_thread_id, target_thread_id=thread_id, message=message, kind=kind
             )
-        await self._require_target(source_thread_id, thread_id)
         source = await self._projections.detail(source_thread_id)
         return await self._run_or_steer(
             thread_id=thread_id,
@@ -1239,6 +1286,8 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             ],
             id="a13n-a13n-harness-ui-thread-tools",
         )
+        if self.composition is None or self.composition.coordinator_thread_id is None:
+            self._toolset.add_tool(_tool(self.stop_thread, name="stop_thread"))
         if (
             self.composition is not None
             and self.composition.coordinator_thread_id is None
@@ -1472,12 +1521,15 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         cursor: str | None = None,
         limit: int = Field(default=20, ge=1, le=100),
         project_id: str | None = None,
+        projectless: bool = False,
+        coordinator_thread_id: str | None = None,
+        active_only: bool | None = None,
         include_archived: bool = False,
     ) -> dict[str, Any]:
-        """List root conversations; for a Coordinator, list only its owned workers.
+        """List visible root conversations across Projects. Managed workers see only themselves and their Coordinator.
 
-        Optional Project/search/archive filters narrow this scope, never expand it. Older
-        independent Threads are not workers. Use get_thread() without an ID to inspect yourself.
+        Filter by Project ID or projectless (not both), owning Coordinator, search text, or archive inclusion.
+        Set active_only to true for active Runs, false for idle Threads, or omit it for both.
         """
         self._require_context(ctx)
         try:
@@ -1489,6 +1541,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                     cursor=cursor,
                     limit=limit,
                     project_id=project_id,
+                    projectless=projectless,
+                    coordinator_thread_id=coordinator_thread_id,
+                    active_only=active_only,
                     include_archived=include_archived,
                 ),
             }
@@ -1504,9 +1559,8 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> dict[str, Any]:
         """Inspect saved history and current status; omit thread_id to inspect yourself.
 
-        Coordinators can inspect only themselves and their owned workers. Workers can inspect themselves and their Coordinator; unrelated roots cannot inspect workers. The returned
-        coordinator_thread_id identifies worker ownership, not subagent execution lineage.
-        Inactive status is not proof that a task succeeded; read the saved outcome.
+        Independent roots can inspect visible roots, including workers and archived roots.
+        Managed workers can inspect themselves and their Coordinator. Read saved output to verify results.
         """
         self._require_context(ctx)
         thread_id = thread_id or self.source_thread_id
@@ -1558,17 +1612,19 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         project_id: str | None = "current",
         model: str | None = None,
         thinking: ThinkingSelection | None = None,
+        coordinator: bool = False,
     ) -> dict[str, Any]:
         """Start an independent chat with the supplied prompt.
 
-        Coordinators use this only when the user explicitly requests a separate chat in the current Project.
-        Pass "current" or that Project's ID. Other callers can also pass a different Project ID or null for no Project.
-        Omit agent_id to use the configured creation default (otherwise inherit this chat's Agent on "current"
-        or use Project/global defaults). Pass an allowed model only to override a native Agent's model.
-        If prompt admission fails with a thread_id, the chat already exists. Do not create a duplicate.
-        Coordinators should give the user the returned thread_url as a Markdown link, including on admission failure.
+        Use "current" to keep the captured Project, a Project ID to use that Project's defaults, or null for no Project.
+        Set coordinator=true to create a Coordinator in a Project. Omit agent_id to use the configured creation
+        default (otherwise inherit this chat's Agent on "current" or use Project/global defaults).
+        Pass an allowed model only to override a native Agent's Model.
+        When a thread_url is returned, the chat already exists even if prompt admission failed.
         """
-        return await self._create_chat(ctx, prompt, title, agent_id, project_id, model, thinking, worker=False)
+        return await self._create_chat(
+            ctx, prompt, title, agent_id, project_id, model, thinking, worker=False, coordinator=coordinator
+        )
 
     async def create_worker(
         self,
@@ -1584,7 +1640,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         Omit agent_id to use the configured default creation agent when set (otherwise inherit this Coordinator's
         Agent), or pass an allowed agent_id (native or ACP).
         Omit model to use that Agent's model; pass an allowed model only to override a native Agent's model.
-        If prompt admission fails with a thread_id, inspect or message that worker instead of creating another.
+        When a thread_url is returned, the worker already exists even if prompt admission failed.
         """
         return await self._create_chat(ctx, prompt, title, agent_id, "current", model, thinking, worker=True)
 
@@ -1599,6 +1655,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         thinking: ThinkingSelection | None,
         *,
         worker: bool,
+        coordinator: bool = False,
     ) -> dict[str, Any]:
         self._require_context(ctx)
         if not prompt.strip():
@@ -1613,6 +1670,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                 model_id=model,
                 thinking=thinking,
                 worker=worker,
+                coordinator=coordinator,
                 source_composition=self.composition,
             )
         except (HarnessUiError, ValueError) as exc:
@@ -1699,7 +1757,8 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> dict[str, Any]:
         """Report to another root with source attribution; steer if active or start a new turn if idle.
 
-        Independent roots and Coordinators may target 'live' at any time. Live skips offline
+        Managed workers can message only their Coordinator. Other roots can message visible roots, including
+        workers, 'bot', and 'live'. Live skips offline
         messages. With kind='report', it receives concise speech context without starting an Agent;
         kind='task' asks its ordinary executor to handle follow-up work while voice is connected.
 
@@ -1708,16 +1767,28 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         or uncertain sends before submitting again.
         """
         self._require_context(ctx)
-        if thread_id == self.source_thread_id:
-            return _failure_code("thread_recursive_message", "A Thread cannot send itself a message during its Run.")
-        if not message.strip():
-            return _failure_code("thread_message_empty", "A non-empty message is required.")
         try:
             return await self.controller.send_thread_message(
                 source_thread_id=self.source_thread_id, thread_id=thread_id, message=message, kind=kind
             )
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "thread_message_failed")
+
+    async def stop_thread(
+        self, ctx: RunContext[AgentContext], thread_id: str, expected_receipt_id: str
+    ) -> dict[str, Any]:
+        """Request a stop for the exact active Run of another visible root. Live uses voice controls.
+
+        Inspect get_thread for the active receipt before stopping, and check it again for settlement.
+        A stop request does not cascade to owned workers or cancel a waiting Goal.
+        """
+        self._require_context(ctx)
+        try:
+            return await self.controller.stop_thread(
+                source_thread_id=self.source_thread_id, thread_id=thread_id, expected_receipt_id=expected_receipt_id
+            )
+        except HarnessUiError as exc:
+            return thread_tool_failure(exc, "thread_stop_failed")
 
     def _require_context(self, ctx: RunContext[AgentContext]) -> None:
         if ctx.deps.thread_id != self.source_thread_id:
@@ -1799,8 +1870,9 @@ def _thread_input(source: ThreadSummary, text: str, *, context: str | None = Non
         context = (context or f"Message from Bot Thread {BOT_THREAD_ID}.") + (
             " For work that needs sustained follow-up, first maintain this Thread's Bot Note if note tools are "
             "available; writing it does not wake Bot. When Bot needs to know about a substantive result, decision, "
-            "or blocker, use send_thread_message(thread_id='thread_bot', kind='report', message=...) if messaging "
-            "is available, whether or not there is a note. Keep findings and validation in your saved final response. "
+            "or blocker, use send_thread_message(thread_id='thread_bot', kind='report', message=...) if your "
+            "Thread can message Bot, whether or not there is a note. Managed workers report to their Coordinator. "
+            "Keep findings and validation in your saved final response. "
             "Skip acknowledgements; end the turn if blocked on a reply."
         )
     return (

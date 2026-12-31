@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.goal import GoalCapability, saved_goal, with_goal
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation
@@ -139,7 +140,9 @@ async def test_coordinator_waits_during_last_worker_settlement_and_does_not_wait
             deliver.set()
 
 
-@pytest.mark.parametrize("action", ["cancel-first", "wake-first", "explicit-report", "human", "clear", "archive"])
+@pytest.mark.parametrize(
+    "action", ["cancel-first", "wake-first", "explicit-report", "peer-report", "human", "clear", "archive"]
+)
 async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str):
     root = coordinator_configuration(tmp_path)
     document = yaml.safe_load(root.read_text())
@@ -170,7 +173,7 @@ async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkey
         worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
         root_runs = app._root_runs
         worker_id = worker.thread_id
-        if action in {"explicit-report", "human", "clear", "archive"}:
+        if action in {"explicit-report", "peer-report", "human", "clear", "archive"}:
             await app.set_auto_followup(lead.thread_id, False)
         on_settled = root_runs._on_settled
 
@@ -248,12 +251,25 @@ async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkey
                 assert not root_runs.is_waiting_goal(lead.thread_id, digest)
                 assert (await api.get(url)).json()["thread"]["goal"]["status"] == "unverified_stop"
                 return
-            if action in {"explicit-report", "human"}:
+            if action in {"explicit-report", "peer-report", "human"}:
                 assert len(calls) == 1
                 assert (await api.get(url)).json()["thread"]["goal"]["status"] == "waiting"
-                if action == "explicit-report":
+                if action in {"explicit-report", "peer-report"}:
+                    if action == "peer-report":
+                        peer = await app.create_thread()
+                        with pytest.raises(ThreadError) as no_run:
+                            await app._thread_tools.stop_thread(
+                                source_thread_id=peer.thread_id,
+                                thread_id=lead.thread_id,
+                                expected_receipt_id=submission.receipt_id,
+                            )
+                        assert no_run.value.code == "thread_not_active"
+                        assert root_runs.is_waiting_goal(lead.thread_id, digest)
                     sent = await app._thread_tools.send_thread_message(
-                        source_thread_id=worker_id, thread_id=lead.thread_id, message="Checks passed.", kind="report"
+                        source_thread_id=peer.thread_id if action == "peer-report" else worker_id,
+                        thread_id=lead.thread_id,
+                        message="Checks passed.",
+                        kind="report",
                     )
                     assert sent["ok"]
                 else:

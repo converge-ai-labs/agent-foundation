@@ -10,9 +10,9 @@ from a13n_harness_ui.errors import StoreConflictError, ThreadError
 from a13n_harness_ui.storage import ThreadConfigurationMutation
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
 from a13n_harness_ui.thread_capability import ThreadCollaborationCapability
-from anyio import fail_after
+from anyio import Event, fail_after
 
-from .test_app import _CompletedReconstructor, _settings
+from .test_app import _CompletedReconstructor, _settings, _SlowReconstructor
 from .test_coordinators import coordinator_configuration, create_coordinator
 from .test_thread_collaboration import controller
 
@@ -104,29 +104,48 @@ async def test_creation_owns_only_new_lead_workers_and_retains_failed_admission(
         )
         ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
         managed = await tools.create_worker(ctx, prompt="Work")
-        for project_id in (None, "project-other"):
-            denied = await tools.create_thread(ctx, prompt="Independent task", project_id=project_id)
-            assert denied["error"]["code"] == "coordinator_peer_project_locked"
-            assert "thread_id" not in denied
-        peer = await tools.create_thread(ctx, prompt="Independent task")
-        assert not peer["ok"] and peer["error"]["code"] == "test_rejected"
-        assert peer["thread_id"] == observed[1].thread_id
-        assert peer["thread_url"] == f"/threads/{peer['thread_id']}"
-        assert observed[1].coordinator_thread_id is None and observed[1].parent_thread_id is None
+        for project_id in ("current", "project-main", "project-other", None):
+            peer = await tools.create_thread(ctx, prompt="Independent task", project_id=project_id)
+            assert not peer["ok"] and peer["error"]["code"] == "test_rejected"
+            assert peer["thread_url"] == f"/threads/{peer['thread_id']}"
+            created = observed[-1]
+            assert peer["thread_id"] == created.thread_id
+            assert created.role == "ordinary"
+            assert created.configuration.project_id == ("project-main" if project_id == "current" else project_id)
+        other_coordinator = await tools.create_thread(
+            ctx, prompt="Coordinate", project_id="project-other", coordinator=True
+        )
+        assert other_coordinator["error"]["code"] == "test_rejected"
+        assert other_coordinator["thread_id"] == observed[-1].thread_id
+        assert observed[-1].role == "coordinator" and observed[-1].configuration.project_id == "project-other"
+        rejected = await tools.create_thread(ctx, prompt="Coordinate", project_id=None, coordinator=True)
+        assert rejected["error"]["code"] == "thread_project_missing" and "thread_id" not in rejected
+        with pytest.raises(ThreadError) as conflict:
+            await controller(app).create_thread(
+                source_thread_id=lead.thread_id,
+                prompt="Conflicting role",
+                title=None,
+                agent_id=None,
+                worker=True,
+                coordinator=True,
+            )
+        assert conflict.value.code == "thread_role_conflict"
         ordinary_tools = ThreadCollaborationCapability(controller=controller(app), source_thread_id=ordinary.thread_id)
         ordinary_ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=ordinary.thread_id))
         independent = await ordinary_tools.create_thread(ordinary_ctx, prompt="Independent task")
         refused = await ordinary_tools.create_worker(ordinary_ctx, prompt="Work")
         assert refused["error"]["code"] == "coordinator_required"
         assert not managed["ok"] and not independent["ok"]
+        for created in (managed, independent):
+            assert created["thread_url"] == f"/threads/{created['thread_id']}"
         worker = observed[0]
         assert worker.thread_id == managed["thread_id"]
         assert worker.coordinator_thread_id == lead.thread_id and worker.parent_thread_id is None
         assert worker.configuration.agent_source.id == "agent-assistant"
         assert worker.configuration.default_model_id is None
-        assert observed[2].coordinator_thread_id is None
+        assert observed[-1].coordinator_thread_id is None
         assert (await app.get_thread(ordinary.thread_id)).thread.coordinator_thread_id is None
-        assert (await app.list_threads()).total == 5
+        assert (await app.list_threads()).total == 9
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
         assert (await app.get_thread(worker.thread_id)).thread.coordinator_thread_id == lead.thread_id
         assert (await app.get_thread(independent["thread_id"])).thread.coordinator_thread_id is None
@@ -213,15 +232,14 @@ async def test_coordinator_opens_a_project_peer_without_ownership_or_followup(tm
         top_level = await app.thread_activity(project_id="project-main", independent_only=True)
         assert {row.thread.thread_id for row in top_level.rows} == {lead.thread_id, peer_id}
         tools = controller(app)
-        workers = await tools.list_threads(source_thread_id=lead.thread_id, query=None, cursor=None, limit=20)
+        workers = await tools.list_threads(
+            source_thread_id=lead.thread_id, query=None, cursor=None, limit=20, coordinator_thread_id=lead.thread_id
+        )
         assert workers["total"] == 0
-        for action in (
-            tools.get_thread(source_thread_id=lead.thread_id, thread_id=peer_id, history_cursor=None, history_limit=10),
-            tools.send_thread_message(source_thread_id=lead.thread_id, thread_id=peer_id, message="Do not send"),
-        ):
-            with pytest.raises(ThreadError) as denied:
-                await action
-            assert denied.value.code == "thread_access_denied"
+        visible_peer = await tools.get_thread(
+            source_thread_id=lead.thread_id, thread_id=peer_id, history_cursor=None, history_limit=10
+        )
+        assert visible_peer["thread"]["thread"]["thread_id"] == peer_id
         latest = await app._root_runs.latest(lead.thread_id)
         assert latest is not None and latest.receipt == receipt
         transcript = await app.get_thread_transcript(thread_id=lead.thread_id)
@@ -232,44 +250,39 @@ async def test_coordinator_opens_a_project_peer_without_ownership_or_followup(tm
         )
 
 
-async def test_lead_shared_tools_enforce_scope_even_with_automatic_mode_disabled(tmp_path: Path) -> None:
+async def test_independent_roots_collaborate_with_peers_and_workers_without_gaining_schedule_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = coordinator_configuration(tmp_path)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         app._root_runs._executor._agents = _CompletedReconstructor()
         lead = await create_coordinator(app, "project-main")
-        other_lead = await create_coordinator(app, "project-main")
-        ordinary = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"))
-        worker = await app.create_thread(
-            defaults=NewThreadDefaults(project_id="project-main"), coordinator_thread_id=lead.thread_id
-        )
-        other_worker = await app.create_thread(
-            defaults=NewThreadDefaults(project_id="project-main"), coordinator_thread_id=other_lead.thread_id
-        )
-        capability = ThreadCollaborationCapability(controller=controller(app), source_thread_id=lead.thread_id)
-        ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
-        listed = await capability.list_threads(ctx, limit=20)
-        assert [item["thread_id"] for item in listed["threads"]] == [worker.thread_id]
-        assert (await capability.get_thread(ctx, history_limit=20))["thread"]["thread"]["thread_id"] == lead.thread_id
-        assert (await capability.get_thread(ctx, thread_id=worker.thread_id, history_limit=20))["ok"]
-        for target in (ordinary, other_lead, other_worker):
-            for action in (
-                capability.get_thread(ctx, thread_id=target.thread_id, history_limit=20),
-                capability.send_thread_message(ctx, thread_id=target.thread_id, message="Do not send"),
-            ):
-                result = await action
-                assert not result["ok"] and result["error"]["code"] == "thread_access_denied"
-            assert await app._root_runs.latest(target.thread_id) is None
-        # The human App boundary is deliberately not restricted by the Coordinator's model-tool scope.
-        receipt = await app.submit_thread(thread_id=worker.thread_id, prompt="Direct user input")
-        await app.wait_root_operation(receipt.receipt_id)
-        result = await capability.send_thread_message(ctx, thread_id=worker.thread_id, message="Continue")
-        assert result["ok"]
-        await app.wait_root_operation(result["receipt"]["receipt_id"])
-        # Ordinary roots cannot bypass private worker ownership either.
-        with pytest.raises(ThreadError, match="not accessible"):
-            await controller(app).send_thread_message(
-                source_thread_id=ordinary.thread_id, thread_id=other_worker.thread_id, message="Explicit request"
+        other_lead = await create_coordinator(app, "project-other")
+        ordinary = await app.create_thread(defaults=NewThreadDefaults(project_id=None))
+        worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
+        other_worker = await app.create_thread(coordinator_thread_id=other_lead.thread_id)
+        for owner in (lead, other_lead):
+            await app.set_auto_followup(owner.thread_id, False)
+        calls = []
+        submit_prompt = app._root_runs.submit_prompt
+
+        async def capture_admission(**kwargs):
+            calls.append((kwargs["thread_id"], kwargs["inherit_interactive_schedules"]))
+            return await submit_prompt(**kwargs)
+
+        monkeypatch.setattr(app._root_runs, "submit_prompt", capture_admission)
+        tools = controller(app)
+        reciprocal_pairs = ((lead, ordinary), (lead, other_lead), (lead, other_worker), (ordinary, worker))
+        for source, target in (*reciprocal_pairs, (worker, lead)):
+            await tools.get_thread(
+                source_thread_id=source.thread_id, thread_id=target.thread_id, history_cursor=None, history_limit=20
             )
+            result = await tools.send_thread_message(
+                source_thread_id=source.thread_id, thread_id=target.thread_id, message="Continue"
+            )
+            assert result["ok"] and result["mode"] == "run"
+            await app.wait_root_operation(result["receipt"]["receipt_id"])
+        assert calls == [(target.thread_id, False) for _, target in reciprocal_pairs] + [(lead.thread_id, True)]
 
 
 async def test_worker_identity_is_captured_each_run_without_inheriting_lead_role(tmp_path: Path) -> None:
@@ -294,6 +307,8 @@ async def test_worker_identity_is_captured_each_run_without_inheriting_lead_role
             assert f"managed worker of Coordinator {lead.thread_id}" in instructions
             assert "When a user messages you directly" in instructions
             assert "Do not create another root" in instructions
+            assert {"create_thread", "create_worker", "stop_thread"}.isdisjoint(capability.get_toolset().tools)
+            assert "Agent creation agents:" not in instructions
         with pytest.raises(ThreadError, match="Ask your Coordinator"):
             await controller(app).create_thread(
                 source_thread_id=worker.thread_id, prompt="Nested", title=None, agent_id=None
@@ -373,62 +388,118 @@ async def test_ownership_filters_before_pagination_and_binds_cursors(tmp_path: P
         assert search.total == 7
 
 
-async def test_private_workers_are_filtered_before_search_and_pagination(tmp_path: Path) -> None:
+async def test_thread_discovery_filters_global_scope_and_preserves_worker_scope(tmp_path: Path, monkeypatch) -> None:
     root = coordinator_configuration(tmp_path)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        first = await create_coordinator(app)
-        second = await create_coordinator(app)
-        ordinary = await app.create_thread()
-        own = await app.create_thread(
-            title="Private result",
-            defaults=NewThreadDefaults(project_id="project-main"),
-            coordinator_thread_id=first.thread_id,
+        first = await create_coordinator(app, "project-main")
+        second = await create_coordinator(app, "project-other")
+        ordinary = await app.create_thread(defaults=NewThreadDefaults(project_id=None))
+        own = await app.create_thread(title="Managed task one", coordinator_thread_id=first.thread_id)
+        sibling = await app.create_thread(title="Managed task two", coordinator_thread_id=first.thread_id)
+        external = await app.create_thread(title="Managed task three", coordinator_thread_id=second.thread_id)
+        archived = await app.create_thread(defaults=NewThreadDefaults(project_id=None))
+        await app.update_thread_metadata(
+            thread_id=archived.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=archived.metadata_version, patch=ThreadMetadataPatch(archived=True)
+            ),
         )
-        sibling = await app.create_thread(
-            title="Private sibling",
-            defaults=NewThreadDefaults(project_id="project-main"),
-            coordinator_thread_id=first.thread_id,
-        )
-        external = await app.create_thread(
-            title="Private external",
-            defaults=NewThreadDefaults(project_id="project-main"),
-            coordinator_thread_id=second.thread_id,
-        )
+        bot = await app._threads.bot_thread()
+        live = await app._threads.live_thread(configuration_root=root.parent)
         tools = controller(app)
-        page = await tools.list_threads(source_thread_id=first.thread_id, query="Private", cursor=None, limit=1)
-        assert page["total"] == 2 and len(page["threads"]) == 1
-        more = await tools.list_threads(
-            source_thread_id=first.thread_id, query="Private", cursor=page["next_cursor"], limit=1
-        )
-        assert {item["thread_id"] for item in page["threads"] + more["threads"]} == {own.thread_id, sibling.thread_id}
-        assert more["next_cursor"] is None
-        hidden = await tools.list_threads(
-            source_thread_id=ordinary.thread_id, query="Private", cursor=None, limit=20, include_archived=True
-        )
-        assert hidden["total"] == 0 and hidden["threads"] == []
-        worker_page = await tools.list_threads(source_thread_id=own.thread_id, query=None, cursor=None, limit=20)
-        assert {item["thread_id"] for item in worker_page["threads"]} == {own.thread_id, first.thread_id}
-        for source in (ordinary, second, sibling, external):
-            for operation in (
-                tools.get_thread(
-                    source_thread_id=source.thread_id, thread_id=own.thread_id, history_cursor=None, history_limit=20
-                ),
-                tools.send_thread_message(
-                    source_thread_id=source.thread_id, thread_id=own.thread_id, message="Do not send"
-                ),
-            ):
-                with pytest.raises(ThreadError, match="not accessible"):
-                    await operation
-        # Workers can inspect/report to their owner, never control it directly.
-        assert (
-            await tools.get_thread(
-                source_thread_id=own.thread_id, thread_id=first.thread_id, history_cursor=None, history_limit=20
+        active_reads = 0
+
+        async def active_thread_ids():
+            nonlocal active_reads
+            active_reads += 1
+            return (ordinary.thread_id, own.thread_id)
+
+        monkeypatch.setattr(app._root_runs, "active_thread_ids", active_thread_ids)
+
+        async def list_page(source, **filters):
+            return await tools.list_threads(
+                source_thread_id=source.thread_id, **({"query": None, "cursor": None, "limit": 20} | filters)
             )
-        )["thread"]["thread"]["thread_id"] == first.thread_id
-        with pytest.raises(ThreadError, match="another query"):
-            await tools.list_threads(
-                source_thread_id=second.thread_id, query="Private", cursor=page["next_cursor"], limit=1
+
+        def thread_ids(page):
+            return {item["thread_id"] for item in page["threads"]}
+
+        all_visible = {thread.thread_id for thread in (first, second, ordinary, own, sibling, external, bot, live)}
+        for source in (first, ordinary, bot, live):
+            assert thread_ids(await list_page(source)) == all_visible
+        assert active_reads == 0
+        assert thread_ids(await list_page(first, active_only=True)) == {ordinary.thread_id, own.thread_id}
+        assert thread_ids(await list_page(ordinary, active_only=False)) == all_visible - {
+            ordinary.thread_id,
+            own.thread_id,
+        }
+        assert active_reads == 2
+        assert thread_ids(await list_page(first, projectless=True)) == {
+            ordinary.thread_id,
+            bot.thread_id,
+            live.thread_id,
+        }
+        assert thread_ids(await list_page(first, project_id="project-other")) == {second.thread_id, external.thread_id}
+        assert thread_ids(await list_page(first, include_archived=True)) == all_visible | {archived.thread_id}
+        with pytest.raises(ThreadError, match="only one Project filter"):
+            await list_page(first, projectless=True, project_id="project-main")
+
+        page = await list_page(ordinary, query="Managed task", coordinator_thread_id=first.thread_id, limit=1)
+        assert page["total"] == 2 and page["next_cursor"]
+        more = await list_page(
+            first, query="Managed task", coordinator_thread_id=first.thread_id, cursor=page["next_cursor"]
+        )
+        assert thread_ids(page) | thread_ids(more) == {own.thread_id, sibling.thread_id}
+        for source, overrides in (
+            (own, {}),
+            (first, {"coordinator_thread_id": second.thread_id}),
+            (first, {"active_only": False}),
+        ):
+            with pytest.raises(ThreadError, match="another query"):
+                await list_page(
+                    source,
+                    **(
+                        {
+                            "query": "Managed task",
+                            "coordinator_thread_id": first.thread_id,
+                            "cursor": page["next_cursor"],
+                        }
+                        | overrides
+                    ),
+                )
+        assert thread_ids(await list_page(own)) == {own.thread_id, first.thread_id}
+        assert thread_ids(await list_page(own, active_only=True)) == {own.thread_id}
+        assert thread_ids(await list_page(own, coordinator_thread_id=second.thread_id)) == set()
+        for target in (own, first, archived):
+            source = ordinary if target == archived else own
+            assert (
+                await tools.get_thread(
+                    source_thread_id=source.thread_id, thread_id=target.thread_id, history_cursor=None, history_limit=20
+                )
+            )["thread"]["thread"]["thread_id"] == target.thread_id
+        with pytest.raises(ThreadError) as denied_archive:
+            await tools.send_thread_message(
+                source_thread_id=first.thread_id, thread_id=archived.thread_id, message="Report"
             )
+        assert denied_archive.value.code == "thread_archived"
+        for target in (second, ordinary, sibling, external, bot, live):
+            with pytest.raises(ThreadError, match="not accessible"):
+                await tools.get_thread(
+                    source_thread_id=own.thread_id, thread_id=target.thread_id, history_cursor=None, history_limit=20
+                )
+        for target_id in (
+            second.thread_id,
+            ordinary.thread_id,
+            sibling.thread_id,
+            external.thread_id,
+            bot.thread_id,
+            live.thread_id,
+            "bot",
+            "live",
+        ):
+            with pytest.raises(ThreadError) as denied:
+                await tools.send_thread_message(source_thread_id=own.thread_id, thread_id=target_id, message="Report")
+            assert denied.value.code == "thread_access_denied"
 
 
 async def test_native_coordinator_creates_and_runs_an_acp_worker(tmp_path: Path) -> None:
@@ -831,3 +902,81 @@ async def test_archiving_coordinator_is_rejected_while_unarchived_worker_is_acti
         assert renamed.archived is True and renamed.title == "Archived lead"
         release.set()
         assert (await app.wait_root_operation(second.receipt_id)).status is RootOperationStatus.completed
+
+
+async def test_stop_thread_allowlist_allows_same_agent_for_coordinator_and_worker(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.models.function import FunctionModel
+
+    root = coordinator_configuration(tmp_path)
+    with (tmp_path / "agents/worker.yaml").open("a") as config:
+        config.write("tools: [get_thread, stop_thread]\n")
+    observed = []
+
+    async def resolve(self, context, model_id):
+        async def model(messages, info):
+            observed.append({tool.name for tool in info.function_tools} & {"get_thread", "stop_thread"})
+            yield "Done."
+
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        defaults = NewThreadDefaults(project_id="project-main", agent_id="agent-worker")
+        lead = await app.create_thread(coordinator=True, defaults=defaults)
+        await app.set_auto_followup(lead.thread_id, False)
+        worker = await app.create_thread(coordinator_thread_id=lead.thread_id, defaults=defaults)
+        for thread in (lead, worker):
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Inspect tools")
+            result = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)
+            assert result.status is RootOperationStatus.completed, result.failure
+        assert observed == [{"get_thread", "stop_thread"}, {"get_thread"}]
+
+
+async def test_stop_thread_targets_exact_receipt_without_cascading_to_workers(tmp_path: Path) -> None:
+    root = coordinator_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        lead_started = Event()
+        app._root_runs._executor._agents = _SlowReconstructor(lead_started)
+        lead = await create_coordinator(app)
+        peer = await create_coordinator(app, "project-other")
+        ordinary = await app.create_thread()
+        worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
+        tools = controller(app)
+        lead_run = await app._root_runs.submit_prompt(thread_id=lead.thread_id, prompt="Lead work")
+        with fail_after(10):
+            await lead_started.wait()
+        worker_run = await app._root_runs.submit_prompt(thread_id=worker.thread_id, prompt="Worker work")
+        expected = lead_run.receipt_id
+
+        for source, target, receipt, code in (
+            (lead, lead, expected, "thread_self_stop"),
+            (worker, lead, expected, "thread_access_denied"),
+            (peer, lead, " ", "thread_receipt_required"),
+            (peer, lead, worker_run.receipt_id, "thread_receipt_mismatch"),
+            (peer, ordinary, expected, "thread_not_active"),
+        ):
+            capability = ThreadCollaborationCapability(controller=tools, source_thread_id=source.thread_id)
+            ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=source.thread_id))
+            blocked = await capability.stop_thread(ctx, target.thread_id, receipt)
+            assert blocked["error"]["code"] == code
+        inspected = await tools.get_thread(
+            source_thread_id=ordinary.thread_id, thread_id=lead.thread_id, history_cursor=None, history_limit=10
+        )
+        assert inspected["thread"]["thread"]["root_activity"]["receipt_id"] == expected
+        stopped = await tools.stop_thread(
+            source_thread_id=ordinary.thread_id, thread_id=lead.thread_id, expected_receipt_id=expected
+        )
+        assert stopped == {"ok": True, "thread_id": lead.thread_id, "receipt_id": expected, "accepted": True}
+        assert (await app.wait_root_operation(expected, timeout_seconds=10)).status is RootOperationStatus.cancelled
+        assert (await app.get_thread(lead.thread_id)).thread.auto_followup == lead.auto_followup
+        assert (await app.active_root_operation(worker.thread_id)).receipt == worker_run
+
+        # An unrelated Coordinator may stop the worker; its durable owner does not change.
+        cancelled = await tools.stop_thread(
+            source_thread_id=peer.thread_id, thread_id=worker.thread_id, expected_receipt_id=worker_run.receipt_id
+        )
+        assert cancelled["accepted"]
+        outcome = await app.wait_root_operation(worker_run.receipt_id, timeout_seconds=10)
+        assert outcome.status is RootOperationStatus.cancelled
+        assert (await app.get_thread(worker.thread_id)).thread.coordinator_thread_id == lead.thread_id

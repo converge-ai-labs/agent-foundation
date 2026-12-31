@@ -40,7 +40,7 @@ After the Live executor saves a selected successful continuation, its final stri
 
 When the Live executor needs a voice update from a separate chat, it explicitly requests one in the prompt or message sent to that chat. Creating a chat supplies source attribution and the original prompt.
 
-Root and Coordinator tools can send to the well-known `thread_id="live"` or the actual Live Thread ID. `kind="report"` directly appends source-attributed speech context; `kind="task"` uses ordinary executor admission. This is a message-only exception for Coordinators, not authority to inspect or control unrelated roots. Managed workers and children do not gain this destination. Reports require an active call, sideband, and media owner. Offline reports return `skipped/live_offline` without starting a Run, provider write, call, queue, or later replay. There are no single-use reply grants or request registries. Source results remain in their ordinary Threads.
+Independent roots can send to `thread_id="live"` or the actual Live Thread ID. `kind="report"` appends source-attributed speech context; `kind="task"` uses ordinary executor admission. Managed workers and children cannot send to Live. Live can use Thread tools to inspect or message other visible roots, including Bot; ending Live uses voice controls. Reports require an active call, sideband, and media owner. Offline reports return `skipped/live_offline` without starting or queuing work. Source results remain in their originating Threads.
 
 ## Persistence and API
 

@@ -90,9 +90,16 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
         cursor: str | None = None,
         limit: _PageLimit = 20,
         project_id: str | None = None,
+        projectless: bool = False,
+        coordinator_thread_id: str | None = None,
+        active_only: bool | None = None,
         include_archived: bool = False,
     ) -> dict[str, Any]:
-        """List root Threads, optionally filtered by Project, search text, or archive inclusion."""
+        """List visible root Threads across Projects, including workers.
+
+        Filter by Project ID or projectless (not both), owning Coordinator, search text, or archive inclusion.
+        Set active_only to true for active Runs, false for idle Threads, or omit it for both.
+        """
         try:
             return {
                 "ok": True,
@@ -102,6 +109,9 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
                     cursor=cursor,
                     limit=limit,
                     project_id=project_id,
+                    projectless=projectless,
+                    coordinator_thread_id=coordinator_thread_id,
+                    active_only=active_only,
                     include_archived=include_archived,
                 ),
             }
@@ -134,10 +144,12 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
         agent_id: str | None = None,
         project_id: str | None = None,
         model_id: str | None = None,
+        coordinator: bool = False,
     ) -> dict[str, Any]:
-        """Create an independent root and submit its first prompt. Null project_id creates a projectless Thread.
+        """Create an independent root and submit its first prompt.
 
-        model_id overrides only the first Run. If admission fails after creation, keep the returned thread_id.
+        Null project_id creates a projectless Thread. Set coordinator=true to create a Coordinator in a Project.
+        model_id overrides only the first Run. A returned thread_url identifies the chat even if admission fails.
         """
         try:
             if not prompt.strip():
@@ -149,6 +161,7 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
                 agent_id=agent_id,
                 project_id=project_id,
                 model_id=model_id,
+                coordinator=coordinator,
                 retain_run=requests_run_task(ctx),
             )
         except (HarnessUiError, ValueError) as exc:
@@ -162,13 +175,21 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
         message for a follow-up Run after successful completion. Inspect rejected or uncertain sends before retrying.
         """
         try:
-            if not message.strip():
-                raise ThreadError("A non-empty message is required.", code="thread_message_empty")
             return await controller().send_thread_message(
                 source_thread_id=None, thread_id=thread_id, message=message, retain_run=requests_run_task(ctx)
             )
         except HarnessUiError as exc:
             return thread_tool_failure(exc, "thread_message_failed")
+
+    @server.tool
+    async def stop_thread(thread_id: str, expected_receipt_id: str) -> dict[str, Any]:
+        """Request a stop for an exact active Run. Inspect its receipt and settlement with get_thread."""
+        try:
+            return await controller().stop_thread(
+                source_thread_id=None, thread_id=thread_id, expected_receipt_id=expected_receipt_id
+            )
+        except HarnessUiError as exc:
+            return thread_tool_failure(exc, "thread_stop_failed")
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False))
     async def post_to_inbox(

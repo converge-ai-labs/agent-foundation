@@ -516,7 +516,7 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         first = await app.submit_thread(thread_id=thread.thread_id, prompt="echo-tools")
         assert (await app.wait_root_operation(first.receipt_id)).status is RootOperationStatus.completed
         ordinary_payload = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
-        assert "create_thread" in ordinary_payload["tools"]
+        assert {"create_thread", "stop_thread"} <= set(ordinary_payload["tools"])
         assert "create_worker" not in ordinary_payload["tools"]
 
         # Promote the existing ACP thread to Coordinator: retires ordinary session, preserves options.
@@ -533,7 +533,7 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         assert (await app.wait_root_operation(second.receipt_id)).status is RootOperationStatus.completed
         coordinator_payload = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         assert coordinator_payload["session"] != ordinary_payload["session"]
-        assert {"create_worker", "create_thread"} <= set(coordinator_payload["tools"])
+        assert {"create_worker", "create_thread", "stop_thread"} <= set(coordinator_payload["tools"])
 
         options = await app.acp_options(thread.thread_id)
         assert [(item.id, item.value) for item in options] == [("mode", "plan")]
@@ -549,6 +549,17 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
             str((BUILTIN_COORDINATOR_SKILLS_ROOT.resolve() / "coordinate-worktree-pr" / "SKILL.md").as_posix())
             in coord_joined
         )
+
+        worker = await app.create_thread(
+            defaults=NewThreadDefaults(project_id="project-main", agent_id=thread.configuration.agent_source.id),
+            coordinator_thread_id=thread.thread_id,
+        )
+        await app.set_auto_followup(thread.thread_id, False)
+        worker_run = await app.submit_thread(thread_id=worker.thread_id, prompt="echo-tools")
+        assert (await app.wait_root_operation(worker_run.receipt_id)).status is RootOperationStatus.completed
+        worker_payload = json.loads(await _latest_reply_text(app, worker.thread_id) or "{}")
+        assert {"list_threads", "get_thread", "send_thread_message"} <= set(worker_payload["tools"])
+        assert {"create_worker", "create_thread", "stop_thread"}.isdisjoint(worker_payload["tools"])
 
         # Idempotent re-promotion leaves the live Coordinator session intact.
         await app.promote_coordinator(thread.thread_id)
@@ -567,6 +578,7 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         assert (await app.wait_root_operation(fifth.receipt_id)).status is RootOperationStatus.completed
         disabled_payload = json.loads(await _latest_reply_text(app, disabled.thread_id) or "{}")
         assert {"create_worker", "create_thread"}.isdisjoint(disabled_payload["tools"])
+        assert "stop_thread" in disabled_payload["tools"]
 
 
 async def test_acp_permission_projection_redacts_env_validates_options_and_supports_tui() -> None:

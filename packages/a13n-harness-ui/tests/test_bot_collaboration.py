@@ -92,7 +92,8 @@ async def test_bot_return_address_is_hidden_and_shared_by_all_thread_input_paths
             assert "first maintain this Thread's Bot Note if note tools are available" in hidden.content
             assert "writing it does not wake Bot" in hidden.content
             assert "substantive result, decision, or blocker" in hidden.content
-            assert "if messaging is available, whether or not there is a note" in hidden.content
+            assert "Thread can message Bot, whether or not there is a note" in hidden.content
+            assert "Managed workers report to their Coordinator." in hidden.content
             assert "Skip acknowledgements" in hidden.content
             assert visible.content == "Do the bounded task"
             assert visible.metadata["harness_ui"]["thread_message"]["source_thread_id"] == BOT_THREAD_ID
@@ -230,3 +231,30 @@ async def test_oversized_thread_envelope_is_rejected_before_retention(tmp_path: 
             source_thread_id=source.thread_id, thread_id=BOT_THREAD_ID, message="Short report"
         )
         assert len(await app._store.bot_inbox.pending()) == 1
+
+
+async def test_live_and_coordinator_messages_reach_bot_with_source_attribution(tmp_path: Path):
+    root = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        await ready(app)
+        lead = await app.create_thread(coordinator=True)
+        live = await app._threads.live_thread(configuration_root=root.parent)
+        tools = controller(app)
+        for source in (lead, live):
+            sent = await tools.send_thread_message(
+                source_thread_id=source.thread_id, thread_id="bot", kind="report", message="Result"
+            )
+            assert sent["ok"] and sent["mode"] == "inbox"
+        pending = await app._store.bot_inbox.pending()
+        assert {item.source_thread_id for item in pending} == {lead.thread_id, live.thread_id}
+        with pytest.raises(HarnessUiError) as denied:
+            await tools.send_thread_message(source_thread_id=BOT_THREAD_ID, thread_id="bot", message="Loop")
+        assert denied.value.code == "thread_recursive_message"
+        for source in (lead, await app.create_thread()):
+            for target in ("live", live.thread_id):
+                assert await tools.send_thread_message(
+                    source_thread_id=source.thread_id, thread_id=target, kind="report", message="Report"
+                ) == {"ok": False, "mode": "skipped", "reason": "live_offline"}
+        with pytest.raises(HarnessUiError) as live_denied:
+            await tools.send_thread_message(source_thread_id=live.thread_id, thread_id="live", message="Loop")
+        assert live_denied.value.code == "thread_recursive_message"

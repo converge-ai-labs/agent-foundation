@@ -198,13 +198,17 @@ async def test_rejected_message_never_starts_a_replacement_run(tmp_path: Path, m
         )
 
 
-async def test_message_tools_reject_self_and_empty_input_before_admission() -> None:
-    capability = ThreadCollaborationCapability(controller=None, source_thread_id="thread-source")
-    ctx = SimpleNamespace(deps=SimpleNamespace(thread_id="thread-source"))
-    assert (await capability.send_thread_message(ctx, "thread-source", "Report"))["error"][
-        "code"
-    ] == "thread_recursive_message"
-    assert (await capability.send_thread_message(ctx, "thread-other", " "))["error"]["code"] == "thread_message_empty"
+async def test_message_tools_reject_self_and_empty_input_before_admission(tmp_path: Path) -> None:
+    root = configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root) as app:
+        source = await app.create_thread()
+        capability = ThreadCollaborationCapability(controller=controller(app), source_thread_id=source.thread_id)
+        ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=source.thread_id))
+        for target, message, code in (
+            (source.thread_id, "Report", "thread_recursive_message"),
+            ("thread-other", " ", "thread_message_empty"),
+        ):
+            assert (await capability.send_thread_message(ctx, target, message))["error"]["code"] == code
 
 
 async def test_real_model_tools_discover_delegate_cross_project_and_report_to_idle_root(
@@ -895,3 +899,67 @@ async def test_create_thread_enforces_agent_creation_policy_and_filters_list_age
             controller=controller(app), source_thread_id=source.thread_id, composition=disabled
         )
         assert "create_thread" not in disabled_cap.get_toolset().tools
+
+
+async def test_internal_targets_are_excluded_from_collaboration_but_app_and_schedule_can_inspect_self(tmp_path):
+    root = configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        source = await app.create_thread()
+        record = await app._threads.get(source.thread_id)
+        app_thread = await app.create_thread(app_id="fixture")
+        schedule = await app._threads._create(
+            configuration=record.configuration,
+            title="Schedule",
+            schedule_id="schedule-fixture",
+            schedule_occurrence_id="occurrence-fixture",
+            hidden=True,
+        )
+        computer = await app._threads.computer_thread()
+        memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-primary")
+        child = await app._store.threads.create(
+            thread_id="thread_" + "a" * 32,
+            configuration=record.configuration.model_copy(
+                update={"working_directory_mode": "custom", "local_roots": (str(tmp_path),)}
+            ),
+            initial_state=record.initial_state,
+            parent_thread_id=source.thread_id,
+        )
+        hidden = await app.create_thread(hidden=True)
+        live = await app._threads.live_thread(configuration_root=root.parent)
+        tools = controller(app)
+
+        async def inspect(source_id, target_id):
+            return await tools.get_thread(
+                source_thread_id=source_id, thread_id=target_id, history_cursor=None, history_limit=20
+            )
+
+        page = await tools.list_threads(source_thread_id=source.thread_id, query=None, cursor=None, limit=20)
+        assert {item["thread_id"] for item in page["threads"]} == {source.thread_id, live.thread_id}
+        for target in (app_thread, schedule, computer, memory, child, hidden):
+            with pytest.raises(ThreadError) as denied_read:
+                await inspect(source.thread_id, target.thread_id)
+            with pytest.raises(ThreadError) as denied_message:
+                await tools.send_thread_message(
+                    source_thread_id=source.thread_id, thread_id=target.thread_id, message="Task"
+                )
+            assert denied_read.value.code == denied_message.value.code == "thread_access_denied"
+            for caller in (None, source.thread_id):
+                with pytest.raises(ThreadError) as denied_stop:
+                    await tools.stop_thread(
+                        source_thread_id=caller, thread_id=target.thread_id, expected_receipt_id="receipt_unused"
+                    )
+                assert denied_stop.value.code == "thread_access_denied"
+        for target in (app_thread, schedule):
+            assert (await inspect(target.thread_id, target.thread_id))["thread"]["thread"][
+                "thread_id"
+            ] == target.thread_id
+        for target in (memory, child):
+            with pytest.raises(ThreadError) as denied_self:
+                await inspect(target.thread_id, target.thread_id)
+            assert denied_self.value.code == "thread_access_denied"
+        for caller in (None, source.thread_id):
+            with pytest.raises(ThreadError) as denied_live:
+                await tools.stop_thread(
+                    source_thread_id=caller, thread_id=live.thread_id, expected_receipt_id="receipt_unused"
+                )
+            assert denied_live.value.code == "thread_live_stop_unsupported"

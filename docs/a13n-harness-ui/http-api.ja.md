@@ -9,7 +9,7 @@ WebUI のリスナーは、自動化のために JSON HTTP API、WebSocket チ�
 
 Streamable HTTP 対応の MCP クライアントを `$HUI_URL/api/automation/mcp` に接続し、`Authorization: Bearer <instance-key>` を指定します。
 
-- **Project とスレッド：** Project の管理には `list_projects`、`get_project`、`create_project` を使います。会話の確認は `list_threads` と `get_thread(thread_id)`、新規作成は `create_thread(prompt, project_id?)` です。`send_thread_message(thread_id, message)` は、待機中なら Run を開始し、実行中なら追加指示を送ります。
+- **Project とスレッド：** Project の管理には `list_projects`、`get_project`、`create_project` を使います。会話の確認は `list_threads` と `get_thread(thread_id)`、新規作成は `create_thread(prompt, project_id?)` です。`send_thread_message(thread_id, message)` は、待機中なら Run を開始し、実行中なら追加指示を送ります。 `list_threads` は Project（`project_id` または `projectless`）、担当 Coordinator（`coordinator_thread_id`）、稼働状況（`active_only` の `true` は実行中、`false` は待機中）で絞り込めます。Coordinator の作成には Project ID と `coordinator: true` を指定します。Run を停止するには、`get_thread` で実行中の `receipt_id` を取得して `stop_thread(thread_id, expected_receipt_id)` を呼び、再度 `get_thread` で終了を確認します。
 - **Inbox に投稿する：** `post_to_inbox(thread_id, kind, title, message)` を呼び出します。通常のスレッド、Coordinator、Bot のいずれかの既存の `thread_id` と、`kind`（`result`、`needs_human`、`milestone` のいずれか）、単独で読める Markdown の `message` を指定します。会話にターンを追加したり Run を開始したりせず、[Inbox](webui.md#read-your-inbox) の `item_id` を返します（`inbox.enabled` が必要です。[Inbox の HTTP ルート](#inbox)を参照）。
 
 ## スレッドを作成して入力を送る
