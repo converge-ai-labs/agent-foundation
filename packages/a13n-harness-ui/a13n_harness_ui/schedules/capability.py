@@ -65,7 +65,13 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
         self._controller = controller
         self._actor = actor
         self._toolset: FunctionToolset[AgentContext] = FunctionToolset(
-            tools=[getattr(self, name) for name in self.local_tool_names],
+            tools=[
+                self.list_schedules,
+                self.create_schedule,
+                self.update_schedule,
+                self.delete_schedule,
+                self.inspect_schedule_runs,
+            ],
             id=SCHEDULE_TOOLSET_ID,
         )
 
@@ -262,8 +268,3 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
             return bounded
         except HarnessUiError as exc:
             return _error(exc)
-
-    local_tool_names = tuple(
-        operation.__name__
-        for operation in (list_schedules, create_schedule, update_schedule, delete_schedule, inspect_schedule_runs)
-    )

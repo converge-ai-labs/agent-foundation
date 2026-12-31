@@ -313,7 +313,6 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
     """One Run's observations and compact references, borrowing a Host connection."""
 
     id = BROWSER_USE_CAPABILITY_ID
-    local_tool_names = frozenset(f"browser_{name}" for name in _BROWSER_TOOLS)
 
     def __init__(
         self,

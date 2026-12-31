@@ -153,8 +153,6 @@ subagents:
 
 Wenn ein Agent viele Tools hat, etwa durch große MCP-Server, kannst du bei ihm `tool_search`-Gruppen konfigurieren. Die Tool-Schemas werden dann erst geladen, wenn der Agent nach den Tools sucht. Das spart Prompt-Tokens und lässt die Tool-Berechtigungen unverändert.
 
-Wähle unter **Host-Tools** die Option **Browser** oder **Zeitpläne**. Jede Host-Domäne braucht eine eigene Gruppe ohne weitere Quellen. Die Gruppe ist nur in Root-Runs verfügbar, denen diese Tools zur Verfügung stehen. Beispiel: `tool_search.groups.web: {description: Browser automation, host: browser}` gruppiert Browser-Tools unter `web`. Eine explizite `tools`-Liste verwendet dann Namen wie `web__browser_observe`.
-
 ## Referenz für Agent-Dateien
 
 | Feld                             | Standard | Zweck                                                                         |

@@ -1683,16 +1683,14 @@ async def test_schedule_run_inspection_projects_saved_history_without_marking_re
         assert detail["transcript"] is None and detail["transcript_unavailable_reason"] == "skipped"
 
 
-@pytest.mark.parametrize("grouped", [False, True])
-async def test_schedule_tool_allowlist_respects_each_root_admission(tmp_path: Path, monkeypatch, grouped: bool) -> None:
+async def test_schedule_tool_allowlist_respects_each_root_admission(tmp_path: Path, monkeypatch) -> None:
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
     from pydantic_ai.models.function import FunctionModel
 
     observed = []
-    controls = {"discover_tools", "list_tools", "describe_tool", "call_tool", "list_tool_groups"}
 
     async def model(messages, info):
-        observed.append({tool.name for tool in info.function_tools} & (_SCHEDULE_CALLS | controls))
+        observed.append({tool.name for tool in info.function_tools} & _SCHEDULE_CALLS)
         yield "Completed"
 
     async def resolve(self, context, model_id):
@@ -1701,16 +1699,13 @@ async def test_schedule_tool_allowlist_respects_each_root_admission(tmp_path: Pa
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     root = _write_configuration(tmp_path)
     with (tmp_path / "agents" / "assistant.yaml").open("a") as resource:
-        tools = sorted(f"cron__{name}" for name in _SCHEDULE_CALLS) if grouped else sorted(_SCHEDULE_CALLS)
-        resource.write(f"tools: [{', '.join(tools)}]\n")
-        if grouped:
-            resource.write("tool_search: {groups: {cron: {description: Manage schedules, host: schedules}}}\n")
+        resource.write(f"tools: [{', '.join(sorted(_SCHEDULE_CALLS))}]\n")
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         chat = await app.create_thread()
         coordinator = await app.create_thread(coordinator=True)
         worker = await app.create_thread(coordinator_thread_id=coordinator.thread_id)
         for thread, ingress, expected in (
-            (chat, "owner_browser", controls if grouped else _SCHEDULE_CALLS),
+            (chat, "owner_browser", _SCHEDULE_CALLS),
             (chat, "guest_prompt", set()),
             (chat, "app", set()),
             (worker, "owner_browser", set()),

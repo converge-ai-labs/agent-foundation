@@ -1415,13 +1415,7 @@ class _ToolSearchConfigurationError(ValueError):
     """Authored source/group diagnostic safe to expose without resource inputs."""
 
 
-type HostToolDomain = Literal["browser", "schedules"]
-
-HOST_TOOL_DOMAINS: tuple[HostToolDomain, ...] = ("browser", "schedules")
-
-
 class AgentToolSearchGroup(ConfigurationModel):
-    host: HostToolDomain | None = Field(default=None, exclude_if=lambda value: value is None)
     description: str = Field(min_length=1, max_length=512)
     capabilities: tuple[str, ...] = ()
     mcp_servers: tuple[ResourceId, ...] = ()
@@ -1435,25 +1429,12 @@ class AgentToolSearch(ToolSearchConfiguration, ConfigurationModel):
     @model_validator(mode="after")
     def _valid_groups(self) -> Self:
         owners: dict[str, str] = {}
-        host_owners: dict[HostToolDomain, str] = {}
         for name, group in self.groups.items():
             try:
                 validate_group(name, group.description)
             except ValueError as exc:
                 raise _ToolSearchConfigurationError(f"Invalid tool_search group {name!r}: {exc}") from exc
-            sources = (*group.mcp_servers, *group.harness_plugins, *group.capabilities)
-            if group.host is not None:
-                if sources:
-                    raise _ToolSearchConfigurationError(
-                        f"ToolSearch group {name!r} cannot combine Host tools with MCP servers, Harness Plugins, or Capabilities."
-                    )
-                if group.host in host_owners:
-                    raise _ToolSearchConfigurationError(
-                        f"ToolSearch Host domain {group.host!r} is selected more than once "
-                        f"({host_owners[group.host]!r}, {name!r})."
-                    )
-                host_owners[group.host] = name
-            for source in sources:
+            for source in (*group.mcp_servers, *group.harness_plugins, *group.capabilities):
                 if source in owners:
                     raise _ToolSearchConfigurationError(
                         f"ToolSearch source {source!r} is selected more than once ({owners[source]!r}, {name!r})"
@@ -1462,12 +1443,7 @@ class AgentToolSearch(ToolSearchConfiguration, ConfigurationModel):
         return self
 
     def selected(
-        self,
-        *,
-        mcp_servers: tuple[str, ...],
-        harness_plugins: tuple[str, ...],
-        capabilities: tuple[str, ...] = (),
-        include_host: bool = False,
+        self, *, mcp_servers: tuple[str, ...], harness_plugins: tuple[str, ...], capabilities: tuple[str, ...] = ()
     ) -> AgentToolSearch:
         """Capture only enabled membership, without activating dormant references."""
         return AgentToolSearch(
@@ -1475,14 +1451,12 @@ class AgentToolSearch(ToolSearchConfiguration, ConfigurationModel):
             groups={
                 name: AgentToolSearchGroup(
                     description=group.description,
-                    host=group.host if include_host else None,
                     capabilities=tuple(source for source in group.capabilities if source in capabilities),
                     mcp_servers=tuple(source for source in group.mcp_servers if source in mcp_servers),
                     harness_plugins=tuple(source for source in group.harness_plugins if source in harness_plugins),
                 )
                 for name, group in self.groups.items()
-                if (include_host and group.host is not None)
-                or any(source in mcp_servers for source in group.mcp_servers)
+                if any(source in mcp_servers for source in group.mcp_servers)
                 or any(source in harness_plugins for source in group.harness_plugins)
                 or any(source in capabilities for source in group.capabilities)
             },

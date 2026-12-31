@@ -4839,7 +4839,6 @@ export interface components {
         };
         /** AgentToolSearchGroup */
         AgentToolSearchGroup: {
-            host?: components["schemas"]["HostToolDomain"] | null;
             /** Description */
             description: string;
             /**
@@ -8565,8 +8564,6 @@ export interface components {
             /** Line */
             line?: number | null;
         };
-        /** @enum {string} */
-        HostToolDomain: "browser" | "schedules";
         /**
          * ImageInputPolicy
          * @description Preparation limits for one model's image input, not native ModelSettings.
@@ -12940,16 +12937,16 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "mcp_server" | "harness_plugin" | "capability" | "host";
+            kind: "mcp_server" | "harness_plugin" | "capability";
             /** Enabled */
-            enabled: boolean | null;
+            enabled: boolean;
             /** Group */
             group: string | null;
             /**
              * Presentation
              * @enum {string}
              */
-            presentation: "active" | "dormant" | "direct" | "disabled" | "run_conditional";
+            presentation: "active" | "dormant" | "direct" | "disabled";
         };
         /** TracingDisabled */
         TracingDisabled: {

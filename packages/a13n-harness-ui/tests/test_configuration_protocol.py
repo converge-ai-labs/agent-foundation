@@ -64,15 +64,7 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
     )
     agent_path = tmp_path / "agents/assistant.yaml"
     agent = yaml.safe_load(agent_path.read_text())
-    agent.update(
-        mcp_servers=[],
-        tool_search={
-            "groups": {
-                "docs": {"description": "Docs", "mcp_servers": ["mcp-docs"]},
-                "web": {"description": "Browser automation", "host": "browser"},
-            }
-        },
-    )
+    agent.update(mcp_servers=[], tool_search={"groups": {"docs": {"description": "Docs", "mcp_servers": ["mcp-docs"]}}})
     agent_path.write_text(yaml.safe_dump(agent))
     started, release, publishing, publish_release = Event(), Event(), Event(), Event()
     calls = 0
@@ -125,26 +117,14 @@ async def test_captured_configuration_never_uses_current_source_or_previous_run(
             assert before["next_run"]["provenance"][field] == "project"
         static = await api.get("/api/agents/agent-assistant/tool-search")
         assert static.status_code == 200, static.text
-        sources = {entry["resource_id"]: entry for entry in static.json()["sources"]}
-        assert sources["mcp-docs"]["presentation"] == "dormant"
-        assert sources["browser"] == {
-            "resource_id": "browser",
-            "name": "browser",
-            "kind": "host",
-            "group": "web",
-            "enabled": None,
-            "presentation": "run_conditional",
-        }
-        assert sources["schedules"]["presentation"] == "run_conditional" and sources["schedules"]["group"] is None
+        assert static.json()["sources"][0]["presentation"] == "dormant"
         assert (await api.get("/api/catalog")).json()
         first = (await api.post(prefix + "/submit", json={"parts": ["first"]})).json()["receipt_id"]
         with fail_after(10):
             await started.wait()
         captured = (await api.get(prefix + "/configuration")).json()["captured"]
         assert captured["agent"]["model_id"] == "model-primary"
-        assert captured["mcp_server_ids"] == []
-        assert set(captured["tool_search"]["groups"]) == {"web"}
-        assert captured["tool_search"]["groups"]["web"]["host"] == "browser"
+        assert captured["mcp_server_ids"] == [] and captured["tool_search"]["groups"] == {}
         assert "private-" not in json.dumps(captured) and "authentication" in captured["omitted_fields"]
         agent["model"] = "model-second"
         saved = await api.put(

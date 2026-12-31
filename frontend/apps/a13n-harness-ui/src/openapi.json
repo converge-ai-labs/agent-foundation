@@ -15110,16 +15110,6 @@
       },
       "AgentToolSearchGroup": {
         "properties": {
-          "host": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/HostToolDomain"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "description": {
             "type": "string",
             "maxLength": 512,
@@ -25585,13 +25575,6 @@
           "path"
         ],
         "title": "HostLocation"
-      },
-      "HostToolDomain": {
-        "type": "string",
-        "enum": [
-          "browser",
-          "schedules"
-        ]
       },
       "ImageInputPolicy": {
         "properties": {
@@ -37824,20 +37807,12 @@
             "enum": [
               "mcp_server",
               "harness_plugin",
-              "capability",
-              "host"
+              "capability"
             ],
             "title": "Kind"
           },
           "enabled": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "boolean",
             "title": "Enabled"
           },
           "group": {
@@ -37857,8 +37832,7 @@
               "active",
               "dormant",
               "direct",
-              "disabled",
-              "run_conditional"
+              "disabled"
             ],
             "title": "Presentation"
           }

@@ -83,7 +83,6 @@ from a13n_harness_ui.memory import MemoryOrganizationRun, bind_memory
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.model_context import CurrentAgentContextCapability
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver, SubscriptionSource, model_recipe_id
-from a13n_harness_ui.schedules.capability import ScheduleCapability
 from a13n_harness_ui.session_mcp import disambiguate_session_mcp_prefixes
 
 if TYPE_CHECKING:
@@ -104,7 +103,6 @@ from a13n_harness_ui.configuration.models import (
 
 from .app_attachments import reconstruct_app_attachments
 from .auxiliary import capability_configuration
-from .host_tool_search import HOST_TOOL_SOURCES, HostToolGroupContext, host_tool_names
 from .mcp_presentation import McpPresentation, mcp_presentation
 from .models import (
     ResolvedAcpNode,
@@ -708,31 +706,16 @@ class AgentReconstructor:
         selected_tools = node.tools
         if selected_tools is not None and question_mode == "async" and ASK_USER_QUESTION_TOOL_NAME in selected_tools:
             selected_tools = tuple(dict.fromkeys((*selected_tools, ASK_USER_QUESTION_ASYNC_TOOL_NAME)))
-        host_groups = {}
-        optional_host_tools: set[str] = set()
-        if root and node.tool_search is not None and node.tool_search.enabled:
-            for name, group in node.tool_search.groups.items():
-                if group.host is None:
-                    continue
-                matches = tuple(
-                    source for source in root_capabilities if isinstance(source, HOST_TOOL_SOURCES[group.host])
-                )
-                if matches:
-                    host_groups[name] = (group.host, matches)
-                elif selected_tools is not None:
-                    optional_host_tools.update(host_tool_names(group.host, name))
         tool_search = (
             ToolSearchPlan(
                 groups={
                     name: ToolSearchSelection(
                         description=group.description,
                         capabilities=tuple(mcp_sources[source] for source in group.mcp_servers)
-                        + tuple(local_sources[source] for source in group.capabilities if source in local_sources)
-                        + (host_groups[name][1] if name in host_groups else ()),
+                        + tuple(local_sources[source] for source in group.capabilities if source in local_sources),
                         plugins=group.harness_plugins,
                     )
                     for name, group in node.tool_search.groups.items()
-                    if group.host is None or name in host_groups
                 },
                 config=node.tool_search.config,
             )
@@ -775,7 +758,11 @@ class AgentReconstructor:
                         "create_worker",
                         "stop_thread",
                         "post_to_inbox",
-                        *ScheduleCapability.local_tool_names,
+                        "list_schedules",
+                        "create_schedule",
+                        "update_schedule",
+                        "delete_schedule",
+                        "inspect_schedule_runs",
                         "read_bot_note",
                         "write_bot_note",
                         "clear_bot_note",
@@ -820,19 +807,13 @@ class AgentReconstructor:
             capabilities.append(
                 _ToolAllowlistCapability(
                     names=frozenset(allowed),
-                    optional_controls=controls | optional_host_tools,
+                    optional_controls=controls,
                     mcp_sources=presentations,
                 )
             )
         elif native_default_tools:
             capabilities.append(_NativeDefaultToolsCapability())
         if root:
-            capabilities.append(
-                HostToolGroupContext(
-                    {name: domain for name, (domain, _) in host_groups.items()},
-                    tool_search.config if tool_search is not None else None,
-                )
-            )
             capabilities.extend(
                 disambiguate_session_mcp_prefixes(
                     root_capabilities,

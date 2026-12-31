@@ -153,8 +153,6 @@ subagents:
 
 Quando um Agente tem muitas ferramentas, como as oferecidas por grandes servidores MCP, configure grupos em `tool_search` no Agente. Assim, os esquemas das ferramentas só são carregados quando o Agente as procura. Isso reduz o consumo de tokens do prompt sem alterar as permissões das ferramentas.
 
-Para agrupar ferramentas do host, escolha **Navegador** ou **Agendamentos** em **Ferramentas do host**. Cada domínio precisa de um grupo próprio, sem outras fontes. O grupo aparece apenas em execuções raiz nas quais essas ferramentas estão disponíveis. Por exemplo, `tool_search.groups.web: {description: Browser automation, host: browser}` agrupa as ferramentas de navegação em `web`. Em uma lista `tools` explícita, use nomes como `web__browser_observe`.
-
 ## Referência do arquivo do Agente
 
 | Campo                            | Padrão       | Finalidade                                                                          |

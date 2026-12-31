@@ -153,8 +153,6 @@ subagents:
 
 Open **Settings → Agents**, select a native Agent, and expand **Tool groups**. Add a group, describe when to use it, and select its MCP servers, plugins, or capabilities. Turn on **Search tools on demand** under **Tool search** to defer loading tool schemas. These settings live under `tool_search` in the Agent file.
 
-To group Host tools, choose **Browser** or **Schedules** under **Host tools**. Each Host domain needs a separate group with no other sources. The group appears only on root Runs where those tools are available. For example, `tool_search.groups.web: {description: Browser automation, host: browser}` groups Browser tools as `web`; an explicit Agent `tools` allowlist then uses names such as `web__browser_observe`.
-
 ## Agent file reference
 
 | Field                            | Default  | Purpose                                                             |
