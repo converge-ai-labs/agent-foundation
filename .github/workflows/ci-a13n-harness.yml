@@ -71,7 +71,7 @@ jobs:
       - name: Classify native Browser inputs
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'push'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             browser:
@@ -130,7 +130,7 @@ jobs:
 
       - &setup_uv
         name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -158,7 +158,7 @@ jobs:
 
       - name: Retain Harness test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: harness-${{ matrix.name }}-py${{ matrix.python-version }}-${{ github.run_attempt }}
           path: test-results/
@@ -222,7 +222,7 @@ jobs:
 
       - name: Retain native Browser test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: harness-browser-py${{ matrix.python-version }}-${{ github.run_attempt }}
           path: test-results/

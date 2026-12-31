@@ -60,13 +60,13 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-suffix: py3.13-deploy
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@v5
         with:
           version: v3.19.0
 
@@ -79,21 +79,21 @@ jobs:
 
       - name: Download the checkout sandbox image
         if: inputs.image == ''
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: ci-sandbox-image
           path: ${{ runner.temp }}/ci-sandbox
 
       - name: Download the checkout Service image
         if: inputs.service_image == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-deploy-a13n-service
           path: ${{ runner.temp }}/service-image
 
       - name: Download the checkout Browser image
         if: inputs.browser_image == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-deploy-browser
           path: ${{ runner.temp }}/browser-image
@@ -126,8 +126,8 @@ jobs:
           kind delete cluster --name a13n-local
 
       - name: Retain Kubernetes reports and failure logs
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && hashFiles('test-results/**') != ''
+        uses: actions/upload-artifact@v7
         with:
           name: helm-${{ github.run_attempt }}
           path: test-results/

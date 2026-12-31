@@ -19,7 +19,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: docker/build-push-action@v6
+    - uses: docker/build-push-action@v7
       with:
         context: .
         file: deploy/docker/images/a13n-service/Dockerfile

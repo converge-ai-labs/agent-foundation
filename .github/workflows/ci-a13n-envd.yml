@@ -115,7 +115,7 @@ jobs:
       - name: Classify changed paths
         id: filter
         if: github.event_name == 'pull_request' || github.event_name == 'push'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             daemon:
@@ -302,7 +302,7 @@ jobs:
           python-version: "3.13"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-suffix: py3.13-envd-protocol
@@ -335,7 +335,7 @@ jobs:
 
       - name: Retain EIP test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: eip-protocol-${{ github.run_attempt }}
           path: test-results/
@@ -368,7 +368,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -385,7 +385,7 @@ jobs:
 
       - name: Retain client test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: envd-client-py${{ matrix.python-version }}-${{ github.run_attempt }}
           path: test-results/
@@ -478,7 +478,7 @@ jobs:
           if [[ "$ENVD_VARIANT" == slim ]]; then
             cargo test "${args[@]}" 2>&1 | tee test-results/native.log
           else
-            cargo test "${args[@]}" --bin a13n-envd --test device_startup --test version_cli
+            cargo test "${args[@]}" --bin a13n-envd --test device_startup --test version_cli 2>&1 | tee test-results/startup.log
             if [[ "$ENVD_VARIANT" == default ]]; then
               cargo test "${args[@]}" --lib --no-run --message-format=json > test-results/desktop-build.jsonl
               desktop_tests=$(python3 -c 'import json; import sys; print(next(m["executable"] for line in sys.stdin if (m := json.loads(line)).get("reason") == "compiler-artifact" and m["target"]["kind"] == ["lib"] and m["target"]["name"] == "a13n_envd" and m.get("executable")))' < test-results/desktop-build.jsonl)
@@ -487,7 +487,7 @@ jobs:
               "$desktop_tests" computer
               "$desktop_tests" accessibility
             else
-              cargo test "${args[@]}" --lib vm
+              cargo test "${args[@]}" --lib vm 2>&1 | tee test-results/vm.log
             fi
           fi
 
@@ -524,7 +524,7 @@ jobs:
 
       - name: Set up uv for native EIP tests
         if: matrix.envd-variant == 'slim' || (matrix.linux && matrix.envd-variant == 'default')
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -608,7 +608,7 @@ jobs:
 
       - name: Retain native test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: envd-${{ matrix.cache-key }}-${{ github.run_attempt }}
           path: test-results/
