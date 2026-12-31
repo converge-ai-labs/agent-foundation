@@ -87,6 +87,9 @@ def test_strip_control_markers_preserves_inline_and_multiline_code() -> None:
     )
 
     assert strip_control_markers(f"All checks passed.\n{GOAL_COMPLETE_MARKER}") == ("All checks passed.", "complete")
+    assert strip_control_markers(f"Done.\r\n{GOAL_COMPLETE_MARKER}\r\n") == ("Done.", "complete")
+    joined = f"Done.\u2028{GOAL_COMPLETE_MARKER}"
+    assert strip_control_markers(joined) == (joined, None)
     assert strip_control_markers(f"```\n{GOAL_COMPLETE_MARKER}\n```") == ("", "complete")
     assert strip_control_markers(f"Need token.\n{GOAL_COMPLETE_MARKER}\n{GOAL_BLOCKED_MARKER}") == (
         "Need token.",
@@ -283,7 +286,7 @@ def test_tui_hides_quiet_tools_and_formats_goal_markers() -> None:
     assert "call_mcp_tool" not in rendered
     assert "finish_silently | returned" in rendered
     assert "All checks passed." in rendered
-    assert "✓ Goal verified" in rendered
+    assert "Agent reported complete" in rendered
     assert GOAL_COMPLETE_MARKER not in rendered
     renderer.transcript.close()
 
@@ -326,7 +329,7 @@ def test_tui_hides_quiet_tools_and_formats_goal_markers() -> None:
     assert "call_mcp_tool" not in history_text
     assert "MCP Tool finish_silently" not in history_text
     assert "Waiting on external review." in history_text
-    assert "! Goal blocked" in history_text
+    assert "Agent reported blocked" in history_text
     assert GOAL_BLOCKED_MARKER not in history_text
     history_renderer.transcript.close()
 
@@ -371,7 +374,7 @@ def test_tui_preserves_early_peer_tool_clears_stale_streaming_goal_and_avoids_ca
     )
     mid_rendered = "\n".join(block.source for block in renderer.transcript.blocks.values())
     assert "finish_silently" in mid_rendered
-    assert "✓ Goal verified" not in mid_rendered
+    assert "Agent reported complete" not in mid_rendered
 
     # Completing as literal prose must not leave any stale Goal status block.
     renderer._display_rows(
@@ -396,7 +399,7 @@ def test_tui_preserves_early_peer_tool_clears_stale_streaming_goal_and_avoids_ca
     )
     final_rendered = "\n".join(block.source for block in renderer.transcript.blocks.values())
     assert f"{GOAL_COMPLETE_MARKER} is a marker" in final_rendered
-    assert "✓ Goal verified" not in final_rendered
+    assert "Agent reported complete" not in final_rendered
     renderer.transcript.close()
 
     # Cross-Run tool_call_id reuse must only hide the quiet tool and its own paired result.

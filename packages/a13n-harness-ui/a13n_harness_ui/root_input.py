@@ -55,7 +55,9 @@ class RootInputFiles:
     configuration: InputConfiguration
     view_enabled: bool
 
-    async def prepare(self, prompt: RunInputValue, environment: BoundEnvironment) -> RunInputValue:
+    async def prepare(
+        self, prompt: RunInputValue, environment: BoundEnvironment, *, goal_path: str | None = None
+    ) -> RunInputValue:
         prompt = detach_input(prompt)
         threshold = self.configuration.long_text_threshold_chars
         parts: list[UserContent | ContentItem] = [prompt] if isinstance(prompt, str) else list(prompt)
@@ -109,6 +111,10 @@ class RootInputFiles:
                 "Read this file with view to understand the user's request before answering. "
                 "Read further sections as needed; no part of the original text is included inline."
             )
+            if goal_path is not None:
+                reference = (
+                    f"The user's submitted objective is in goal.md (rev 1).\nRead {goal_path} before continuing."
+                )
             original = parts[index]
             metadata = (
                 original.metadata.model_dump(mode="json")
@@ -125,6 +131,7 @@ class RootInputFiles:
                 "path": relative_path,
                 "long_text": True,
                 "characters": len(text),
+                **({"goal_reference": True} if goal_path is not None else {}),
             }
             metadata["preview"] = _long_text_preview(text)
             parts[index] = (

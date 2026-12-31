@@ -1,5 +1,5 @@
 import { useTranslation } from "../i18n";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ArrowElbowDownLeft,
   Check,
@@ -19,7 +19,75 @@ import {
 import type { Schema } from "../transport/client";
 import styles from "./goal-status.module.css";
 
+export type GoalEdit = Schema<"ThreadGoalEdit">;
+
 type GoalStatusName = NonNullable<Schema<"GoalView">["status"]>;
+export type GoalDocumentMode = "edit" | "preview";
+
+export function goalIsActive(status: GoalStatusName = "working") {
+  return (
+    status === "working" ||
+    status === "checking" ||
+    status === "auditing" ||
+    status === "waiting" ||
+    status === "suspended"
+  );
+}
+
+export function useGoalPhase(
+  goal: Schema<"GoalView">,
+  activity?: Schema<"RootActivityView">,
+) {
+  const { t } = useTranslation();
+  const status = goal.status ?? "working";
+  const labels: Record<GoalStatusName, string> = {
+    working: t("Working"),
+    checking: t("Checking"),
+    auditing: t("Reviewing"),
+    suspended: t("Needs input"),
+    waiting: t("Waiting for workers"),
+    verified: t("Verified"),
+    blocked: t("Blocked"),
+    max_iterations: t("Not verified"),
+    cancelled: t("Cancelled"),
+    error: t("Not verified"),
+    unverified_stop: t("Not verified"),
+  };
+  const active = goalIsActive(status);
+  const executing = active && status !== "waiting" && status !== "suspended";
+  const preparing = executing && activity?.state === "preparing";
+  const moving = executing && (preparing || activity?.state === "running");
+  const incomplete = !active && status !== "verified";
+  const label = preparing ? t("Preparing") : labels[status];
+  const iteration = goal.iteration ?? 0;
+  const phaseLabel =
+    status === "checking" && !preparing && iteration > 0
+      ? `${label} ${iteration}`
+      : label;
+  const tone =
+    status === "error"
+      ? "danger"
+      : incomplete || status === "suspended"
+        ? "warning"
+        : status === "verified"
+          ? "success"
+          : "neutral";
+  return { status, active, moving, phaseLabel, tone, incomplete };
+}
+
+export function GoalPhaseBadge({
+  label,
+  tone,
+}: {
+  label: string;
+  tone: string;
+}) {
+  return (
+    <span className={styles.badge} data-tone={tone}>
+      {label}
+    </span>
+  );
+}
 
 export function currentGoal(
   thread: Pick<Schema<"ThreadSummary">, "goal" | "root_activity"> | undefined,
@@ -58,6 +126,9 @@ export function GoalStatus({
   autoFollowup,
   onCancelGoal,
   cancellingGoal = false,
+  canEdit = false,
+  onOpenDocument,
+  triggerRef,
 }: {
   goal: Schema<"GoalView">;
   activity?: Schema<"RootActivityView">;
@@ -69,49 +140,34 @@ export function GoalStatus({
   autoFollowup?: boolean | null;
   onCancelGoal?: () => void;
   cancellingGoal?: boolean;
+  canEdit?: boolean;
+  onOpenDocument?: (mode: GoalDocumentMode) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   const { t, i18n } = useTranslation();
-  const labels: Record<GoalStatusName, string> = {
-    working: t("Working"),
-    checking: t("Checking"),
-    auditing: t("Reviewing"),
-    suspended: t("Needs input"),
-    waiting: t("Waiting for workers"),
-    verified: t("Verified"),
-    blocked: t("Blocked"),
-    max_iterations: t("Not verified"),
-    cancelled: t("Cancelled"),
-    error: t("Not verified"),
-    unverified_stop: t("Not verified"),
-  };
-  const status = goal.status ?? "working";
+  const { status, active, moving, phaseLabel, tone, incomplete } = useGoalPhase(
+    goal,
+    activity,
+  );
   const iteration = goal.iteration ?? 0;
   const limit = goal.max_iterations ?? 10;
-  const executing = ["working", "checking", "auditing"].includes(status);
   const waiting = status === "waiting";
-  const active = executing || status === "suspended" || waiting;
-  const preparing = executing && activity?.state === "preparing";
-  const moving = executing && (preparing || activity?.state === "running");
-  const incomplete = !active && status !== "verified";
-  const label = preparing ? t("Preparing") : labels[status];
-  const phaseLabel =
-    status === "checking" && !preparing && iteration > 0
-      ? `${label} ${iteration}`
-      : label;
+  const revision = goal.revision ?? 1;
+  const delivered = goal.delivered_revision ?? 0;
+  const delivery =
+    delivered > 0 && revision > 1
+      ? delivered === revision
+        ? t("Received")
+        : delivered < revision
+          ? t("Agent on rev {{revision}}", { revision: delivered })
+          : undefined
+      : undefined;
   const Icon =
     status === "verified"
       ? Check
       : incomplete || status === "suspended"
         ? WarningCircle
         : Target;
-  const tone =
-    status === "error"
-      ? "danger"
-      : incomplete || status === "suspended"
-        ? "warning"
-        : status === "verified"
-          ? "success"
-          : "neutral";
 
   const callouts: Partial<
     Record<GoalStatusName, { title: string; detail: string }>
@@ -169,7 +225,7 @@ export function GoalStatus({
   };
   const callout = callouts[status];
   const needsRestoreAudit = Boolean(
-    goal.needs_restore_audit && status !== "auditing",
+    active && goal.needs_restore_audit && status !== "auditing",
   );
 
   const inputTokens = goal.input_tokens ?? 0;
@@ -199,7 +255,7 @@ export function GoalStatus({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
-        render={<Button variant="ghost" size="sm" />}
+        render={<Button ref={triggerRef} variant="ghost" size="sm" />}
         className={
           className ? `${styles.trigger} ${className}` : styles.trigger
         }
@@ -224,9 +280,7 @@ export function GoalStatus({
         <div className={styles.heading}>
           <div className={styles.titleGroup}>
             <PopoverTitle>{t("Goal")}</PopoverTitle>
-            <span className={styles.badge} data-tone={tone}>
-              {phaseLabel}
-            </span>
+            <GoalPhaseBadge label={phaseLabel} tone={tone} />
           </div>
           <PopoverClose
             render={<Button variant="ghost" size="icon-sm" />}
@@ -241,23 +295,36 @@ export function GoalStatus({
             className={styles.callout}
             data-tone={callout ? tone : "warning"}
           >
-            {callout && (
-              <>
-                <h3>{callout.title}</h3>
-                <p>{callout.detail}</p>
-              </>
-            )}
-            {needsRestoreAudit && (
-              <p>
-                {t(
+            {callout && <h3>{callout.title}</h3>}
+            <p>
+              {callout?.detail ??
+                t(
                   "A fresh review is required before completion can be confirmed.",
                 )}
-              </p>
-            )}
+            </p>
           </div>
         )}
-        <Objective key={goal.objective} text={goal.objective} />
+        <Objective
+          text={goal.objective}
+          onEdit={
+            active && canEdit && onOpenDocument
+              ? () => onOpenDocument("edit")
+              : undefined
+          }
+          onPreview={
+            onOpenDocument ? () => onOpenDocument("preview") : undefined
+          }
+        />
         <dl className={styles.metrics}>
+          <div>
+            <dt>{t("Revision")}</dt>
+            <dd>
+              {revision}
+              {delivery && (
+                <span className={styles.delivery}> · {delivery}</span>
+              )}
+            </dd>
+          </div>
           <div>
             <dt>{t("Follow-up checks")}</dt>
             <dd data-muted={limit <= 0 ? "true" : undefined}>
@@ -285,7 +352,7 @@ export function GoalStatus({
             </Button>
           </div>
         )}
-        {incomplete && onUseObjective && (
+        {!active && onUseObjective && (
           <div className={styles.footer}>
             <PopoverClose
               render={<Button variant="outline" size="sm" />}
@@ -302,44 +369,53 @@ export function GoalStatus({
   );
 }
 
-function Objective({ text }: { text: string }) {
+function Objective({
+  text,
+  onEdit,
+  onPreview,
+}: {
+  text: string;
+  onEdit?: () => void;
+  onPreview?: () => void;
+}) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const textRef = useRef<HTMLParagraphElement>(null);
-  const id = useId();
 
   useLayoutEffect(() => {
     const el = textRef.current;
     if (!el) return;
-    const measure = () => {
-      if (expanded) return;
-      setOverflows(el.scrollHeight - el.clientHeight > 1);
-    };
+    const measure = () => setOverflows(el.scrollHeight - el.clientHeight > 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [text, expanded]);
+  }, [text]);
 
   return (
     <div className={styles.objective}>
-      <span className={styles.sectionLabel}>{t("Objective")}</span>
-      <div className={styles.objectiveCard}>
-        <p ref={textRef} id={id} data-expanded={expanded}>
-          {text}
-        </p>
-        {(overflows || expanded) && (
-          <button
-            type="button"
-            className={styles.expandToggle}
-            aria-expanded={expanded}
-            aria-controls={id}
-            onClick={() => setExpanded((current) => !current)}
+      <div className={styles.objectiveHeading}>
+        <span className={styles.sectionLabel}>{t("Objective")}</span>
+        {onEdit && (
+          <PopoverClose
+            render={<Button variant="ghost" size="sm" />}
+            onClick={onEdit}
           >
-            {expanded ? t("Show less") : t("Show more")}
-          </button>
+            {t("Edit objective")}
+          </PopoverClose>
+        )}
+      </div>
+      <div className={styles.objectiveCard}>
+        <p ref={textRef}>{text}</p>
+        {overflows && onPreview && (
+          <PopoverClose
+            render={<Button variant="ghost" size="sm" />}
+            className={styles.readFull}
+            onClick={onPreview}
+          >
+            {t("Read full objective")}
+          </PopoverClose>
         )}
       </div>
     </div>

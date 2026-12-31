@@ -932,14 +932,6 @@
   background: var(--a13n-surface);
   color: var(--a13n-secondary);
 }
-.goalMarker[data-tone="success"] {
-  background: color-mix(in srgb, var(--success) 12%, transparent);
-  color: var(--success-foreground);
-}
-.goalMarker[data-tone="warning"] {
-  background: color-mix(in srgb, var(--warning) 14%, transparent);
-  color: var(--warning-foreground);
-}
 .messageActions {
   display: flex;
   align-items: center;

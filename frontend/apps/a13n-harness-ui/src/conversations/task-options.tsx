@@ -43,6 +43,7 @@ export function TaskOptions({
   triggerRef,
   goal,
   goalHint,
+  waitingGoal = false,
   worktree,
   coordinator,
   coordinatorEnabled = false,
@@ -53,6 +54,7 @@ export function TaskOptions({
   triggerRef?: Ref<HTMLButtonElement>;
   goal: ReactNode;
   goalHint?: string;
+  waitingGoal?: boolean;
   worktree?: ReactNode;
   coordinator?: ReactNode;
   coordinatorEnabled?: boolean;
@@ -106,6 +108,11 @@ export function TaskOptions({
             <span>{t("Goal")}</span>
             {goal}
           </label>
+          {waitingGoal && (
+            <p className={styles.optionHint}>
+              {t("Turn off to end this Goal")}
+            </p>
+          )}
           {coordinator && (
             <label
               className={styles.optionRow}

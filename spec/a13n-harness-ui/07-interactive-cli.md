@@ -95,7 +95,9 @@ Bare `/usage` (and `/usage all|root|subagents`) reads the [observed usage ledger
 
 ### Goal Command and Status
 
-`/goal <objective>` submits a new root [Goal](05-runtime-subagents-and-surfaces.md#goal-execution) while idle. The command preserves the authored tail, including quotes and newlines, rather than tokenizing it as shell arguments. Bare or whitespace-only objectives are rejected. Preparation, active execution, and pending interactions do not permit starting another Goal; ordinary steering, cancellation, and deferred decisions retain their existing boundaries.
+`/goal <objective>` submits a new root [Goal](05-runtime-subagents-and-surfaces.md#goal-execution) while idle. The command preserves quotes, backslashes, and newlines in the authored tail. Preparation, active execution, and pending interactions do not admit a new Goal. Bare `/goal` shows the current objective, phase, revision, and the last revision received by the Agent, including during an active Run or pending interaction.
+
+`/goal-edit` opens the current objective in the external editor. Saving revises a working, checking, auditing, waiting, or suspended Goal. During a pending root interaction, the edit targets the suspended continuation and leaves the interaction unanswered. Saving a waiting Goal wakes the Coordinator immediately by default. Use `--save-only` on a waiting Goal to keep it parked. If saving fails, recover the edited text with `/recover` after leaving any pending interaction, or copy it from the notice if another recovery draft is already present. `/goal-cancel` ends a waiting Goal without cancelling its workers.
 
 A persistent compact Goal status bar shows the phase and additional-check count, independently of transient notices, streamed output, or usage summaries. It remains visible during a question or approval and after a terminal Goal outcome, and refreshes from the App's live/saved projection. New/resumed conversation selection uses only that conversation's Goal. Exhausted, cancelled, failed, and unverified outcomes are not rendered as successful completion. The completion label denotes the same Agent's check, not independent verification.
 

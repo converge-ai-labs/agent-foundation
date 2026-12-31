@@ -38,7 +38,7 @@ from a13n_harness_ui.environment_bindings import (
 )
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
 from a13n_harness_ui.errors import CompositionError, ObjectIntegrityError, StoreConflictError, ThreadError
-from a13n_harness_ui.goal import saved_goal, with_goal
+from a13n_harness_ui.goal import GoalState, project_goal, revised_goal, saved_goal, with_goal
 from a13n_harness_ui.model_controls import ModelControlSelection, validate_model_controls
 from a13n_harness_ui.schedules.models import OccurrenceView
 from a13n_harness_ui.storage import (
@@ -1106,6 +1106,52 @@ class ThreadService:
                 clear_acp_state=True,
             )
             await self._store.publish_work(thread_id, published, state)
+
+    async def edit_goal(
+        self,
+        *,
+        thread_id: str,
+        objective: str,
+        expected_revision: int,
+        expected_goal_id: str | None,
+        expected_continuation_id: str | None,
+        notify: bool,
+        files: ThreadFiles,
+        is_waiting: Callable[[str], bool],
+        selected: Callable[[str, str, bool], None],
+    ) -> tuple[ObjectRef, HarnessState, GoalState]:
+        """CAS the selected inactive checkpoint without modifying its transcript or workers."""
+        thread = await self.require_interactive(thread_id)
+        reference = thread.continuation
+        if thread.archived or reference is None:
+            raise StoreConflictError("No editable Goal is selected.", code="goal_edit_conflict")
+        stored = await self._store.read_continuation(thread_id, reference, include_display=True, for_publication=True)
+        goal = saved_goal(stored.harness_state)
+        if goal is None or goal.status not in {"waiting", "suspended"}:
+            raise StoreConflictError("No editable Goal is selected.", code="goal_edit_conflict")
+        if (
+            (expected_continuation_id is not None or goal.status == "waiting")
+            and expected_continuation_id != reference.logical_digest
+        ) or (goal.status == "waiting" and not is_waiting(reference.logical_digest)):
+            raise StoreConflictError("The selected Goal changed. Reload it before saving.", code="goal_edit_conflict")
+        if notify and goal.status != "waiting":
+            raise StoreConflictError("Only a waiting Goal can be notified.", code="goal_edit_conflict")
+        goal = revised_goal(goal, objective, expected_revision=expected_revision, expected_goal_id=expected_goal_id)
+        goal = await project_goal(goal, files, thread_id)
+        state = await to_thread.run_sync(with_goal, stored.harness_state, goal)
+        replacement = stored.model_copy(update={"harness_state": state})
+        read_model = await to_thread.run_sync(project_continuation, replacement)
+        with CancelScope(shield=True):
+            published = await publish_continuation(self._store.objects, replacement)
+            await self._store.threads.select_continuation(
+                thread_id=thread_id,
+                expected=reference,
+                replacement=published,
+                read_model=read_model,
+                activity_changed=False,
+            )
+            selected(reference.logical_digest, published.logical_digest, goal.status == "waiting")
+        return published, state, goal
 
     async def cancel_goal(
         self, *, thread_id: str, expected_continuation_id: str, selected: Callable[[], None]

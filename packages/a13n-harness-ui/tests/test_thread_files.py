@@ -768,3 +768,15 @@ async def test_weba_attachment_inference_without_an_os_mime_mapping(tmp_path, mo
     files = ThreadFiles(tmp_path / "data")
     staged = await files.stage("thread-audio", AttachmentUpload(clip.name, clip.read_bytes(), declared))
     assert staged.media_type == "audio/webm" and staged.storage_name == "content.weba"
+
+
+@pytest.mark.anyio
+async def test_competing_goal_edits_cannot_overwrite_another_candidate(tmp_path):
+    files = ThreadFiles(tmp_path)
+    other = ThreadFiles(tmp_path)
+    winning = await files.project_goal("thread-one", "goal_one", 2, "Selected checkpoint text")
+    losing = await other.project_goal("thread-one", "goal_one", 2, "Rejected checkpoint text")
+    directory = files.directory("thread-one")
+    assert winning != losing
+    assert (directory / winning).read_text() == "Selected checkpoint text"
+    assert (directory / losing).read_text() == "Rejected checkpoint text"

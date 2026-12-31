@@ -684,7 +684,7 @@ for line in sys.stdin.buffer:
             text("Verified requested result.\n[GOAL_COMPLETE]")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
-        if MODE == "ui" and message == "finish-steering-goal":
+        if MODE == "ui" and message in {"finish-steering-goal", "Continue with the revised Goal."}:
             text("Steered work complete.\n[GOAL_COMPLETE]")
             send(id=ident, result={"stopReason": "end_turn"})
             continue

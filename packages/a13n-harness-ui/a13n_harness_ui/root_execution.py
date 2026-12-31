@@ -113,7 +113,7 @@ from a13n_harness_ui.environment_runtime import EnvironmentFinalization, Environ
 from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError, ThreadError
 from a13n_harness_ui.extensions.catalog import create_skill_manager
 from a13n_harness_ui.external_context import ExternalContext
-from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal, with_goal
+from a13n_harness_ui.goal import GoalCapability, GoalState, GoalView, project_goal, saved_goal, with_goal
 from a13n_harness_ui.input_prediction import InputPredictionPlugin, thread_supports_prediction
 from a13n_harness_ui.latency import report_dispatch
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub
@@ -1458,6 +1458,7 @@ class RootRunExecutor:
         | None = None,
         goal: GoalView | None = None,
         on_goal: Callable[[GoalView], Awaitable[None]] | None = None,
+        on_goal_ready: Callable[[GoalCapability], None] | None = None,
         should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
@@ -1481,6 +1482,7 @@ class RootRunExecutor:
                 on_stream=on_stream,
                 goal=goal,
                 on_goal=on_goal,
+                on_goal_ready=on_goal_ready,
                 should_wait_for_workers=should_wait_for_workers,
                 on_main_account=on_main_account,
                 on_skill_catalog=on_skill_catalog,
@@ -1502,6 +1504,7 @@ class RootRunExecutor:
         | None = None,
         goal: GoalView | None = None,
         on_goal: Callable[[GoalView], Awaitable[None]] | None = None,
+        on_goal_ready: Callable[[GoalCapability], None] | None = None,
         should_wait_for_workers: Callable[[], Awaitable[bool]] | None = None,
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
@@ -1556,8 +1559,29 @@ class RootRunExecutor:
 
             # These detached snapshots can be large. Join preparation before any
             # stream or Capability hook can access the collector, even on cancellation.
+            prior_state = previous_state
             previous_state, goal, display = await to_thread.run_sync(prepare_history)
-            goal_capability = GoalCapability(goal, changed=on_goal, should_wait_for_workers=should_wait_for_workers)
+            initial_goal = False
+            goal_files = self._thread_files if admission.organization is None else None
+            if goal is not None and goal.active:
+                prior_goal = await to_thread.run_sync(saved_goal, prior_state)
+                initial_goal = admission.prompt is not None and (
+                    prior_goal is None or goal.goal_id != prior_goal.goal_id
+                )
+                if goal_files is not None:
+                    progress = goal if isinstance(goal, GoalState) else GoalState.model_validate(goal.model_dump())
+                    goal = await project_goal(progress, goal_files, thread_id)
+                    previous_state = await to_thread.run_sync(with_goal, previous_state, goal)
+            goal_capability = GoalCapability(
+                goal,
+                changed=on_goal,
+                should_wait_for_workers=should_wait_for_workers,
+                initial_input=initial_goal,
+                files=goal_files,
+                thread_id=thread_id,
+            )
+            if on_goal_ready is not None:
+                on_goal_ready(goal_capability)
             base_continuation_id = thread.continuation.logical_digest if thread.continuation is not None else None
 
             strict_inputs = admission.strict_inputs
@@ -1880,13 +1904,19 @@ class RootRunExecutor:
                 if self._thread_files is not None and admission.organization is None
                 else None
             )
+            goal_capability.view_enabled = input_files is not None and input_files.view_enabled
+            goal_capability.acp_reads_host_files = acp_turn is not None and acp_turn.thread_files is not None
             input_factory: RunInputFactory | None = None
             if prompt is not None and input_files is not None:
                 submitted = prompt
 
                 async def prepare_input(context: RunPreparationContext) -> RunInputValue:
                     assert input_files is not None
-                    return await input_files.prepare(submitted, context.environment)
+                    goal_path = None
+                    if initial_goal and goal is not None:
+                        await goal_capability.configure_file_access(context.environment)
+                        goal_path = goal_capability.readable_path(goal)
+                    return await input_files.prepare(submitted, context.environment, goal_path=goal_path)
 
                 input_factory = prepare_input
                 prompt = None
@@ -2206,11 +2236,10 @@ class RootRunExecutor:
                         **selection,
                     )
                 elif interrupted is not None:
-                    # The old model request joined without a response. Reuse its
-                    # exact selected checkpoint, including saved display and
-                    # metadata, rather than persisting partial streamed output.
-                    await self._store.read_continuation(thread_id, interrupted.checkpoint, include_display=True)
-                    continuation = RootContinuationSelection(status="selected", reference=interrupted.checkpoint)
+                    # Reuse the exact request boundary, without persisting partial
+                    # output. An accepted owner edit is independent of the model
+                    # response and may be newer than that boundary.
+                    continuation = await self._interrupted_continuation(interrupted, goal_capability.goal)
                 if paused_state is not None or interrupted is not None:
                     if (
                         continuation.reference is not None
@@ -2629,6 +2658,47 @@ class RootRunExecutor:
             thread.thread_id, selected, published_ref, state, continuation.run_composition, messages
         )
         return RootContinuationSelection(status="selected", reference=published_ref)
+
+    async def _interrupted_continuation(
+        self, item: RestartItem, current_goal: GoalState | None
+    ) -> RootContinuationSelection:
+        stored = await self._store.read_continuation(
+            item.thread_id, item.checkpoint, include_display=True, for_publication=True
+        )
+        boundary_goal = await to_thread.run_sync(saved_goal, stored.harness_state)
+        if (
+            boundary_goal is None
+            or current_goal is None
+            or boundary_goal.goal_id != current_goal.goal_id
+            or boundary_goal.revision >= current_goal.revision
+        ):
+            return RootContinuationSelection(status="selected", reference=item.checkpoint)
+        # Preserve the boundary's usage, audit, and last delivered revision. Only
+        # changes committed by the owner may cross the interrupted request.
+        goal = boundary_goal.model_copy(
+            update={
+                "revision": current_goal.revision,
+                "objective": current_goal.objective,
+                "goal_file_path": current_goal.goal_file_path,
+            }
+        )
+        state = await to_thread.run_sync(with_goal, stored.harness_state, goal)
+        replacement = stored.model_copy(update={"harness_state": state})
+        reference: ObjectRef | None = None
+        try:
+            model = await to_thread.run_sync(project_continuation, replacement)
+            reference = await publish_continuation(self._store.objects, replacement)
+            async with checkpoint_lock(self._store.layout.root, item.thread_id):
+                await self._store.threads.select_continuation(
+                    thread_id=item.thread_id,
+                    expected=item.checkpoint,
+                    replacement=reference,
+                    read_model=model,
+                    activity_changed=False,
+                )
+        except Exception as exc:
+            return RootContinuationSelection(status="failed", reference=reference, error=exc)
+        return RootContinuationSelection(status="selected", reference=reference)
 
     async def _remove_run_checkpoint(self, thread_id: str, reference: ObjectRef) -> None:
         try:

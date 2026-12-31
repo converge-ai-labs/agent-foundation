@@ -174,7 +174,7 @@ it("recognizes direct leading /skill-name references while preserving peer comma
       skills: [{ name: "review", source_id: "project", start: 6, end: 13 }],
     }),
   ).toEqual([]);
-  expect(skillSourceLabel("acp-command")).toBe("Command");
+  expect(skillSourceLabel("acp-command")).toBe("Agent");
 });
 
 it("disambiguates duplicate skill names when slash completion merges peer commands", async () => {

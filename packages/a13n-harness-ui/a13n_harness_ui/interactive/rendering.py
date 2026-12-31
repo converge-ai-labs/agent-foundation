@@ -217,10 +217,9 @@ class Status:
         goal = self.goal
         goal_label = None
         if goal is not None:
-            phase = (
-                "restore audit pending" if goal.needs_restore_audit and goal.active else goal.status.replace("_", " ")
-            )
-            goal_label = f"Goal {phase} {goal.iteration}/{goal.max_iterations}"
+            phase = goal.status.replace("_", " ")
+            audit = " · restore audit pending" if goal.needs_restore_audit and goal.active else ""
+            goal_label = f"Goal {phase} {goal.iteration}/{goal.max_iterations}{audit}"
         fields = [
             state,
             *((goal_label,) if goal_label is not None else ()),

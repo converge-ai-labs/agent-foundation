@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import BinaryIO
 from uuid import uuid4
@@ -293,6 +294,35 @@ class ThreadFiles:
     async def touch(self, thread_id: str) -> Path:
         async with local_lock(self.root, thread_id):
             return await to_thread.run_sync(self._touch, thread_id)
+
+    async def project_goal(self, thread_id: str, goal_id: str, revision: int, objective: str) -> str:
+        """Write a Thread-local, revision-addressed projection of checkpoint-owned text."""
+        if not _SAFE_ID.fullmatch(goal_id) or revision < 1:
+            raise ValueError("Invalid Goal projection identity.")
+        content = objective.encode("utf-8")
+        # Competing checkpoint CASes may write different text for the same revision.
+        parts = ("goal", goal_id, str(revision), sha256(content).hexdigest())
+
+        def write() -> None:
+            with _directory(self.directory(thread_id), parts, create=True) as directory:
+                path, fd = directory
+                temporary = f"goal-{uuid4().hex}.tmp"
+                _write_file(directory, temporary, content)
+                try:
+                    if fd is None:
+                        os.replace(path / temporary, path / "goal.md")
+                    else:
+                        os.chmod(temporary, 0o400, dir_fd=fd, follow_symlinks=False)
+                        os.replace(temporary, "goal.md", src_dir_fd=fd, dst_dir_fd=fd)
+                finally:
+                    try:
+                        os.unlink(path / temporary if fd is None else temporary, dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
+
+        async with local_lock(self.root, thread_id):
+            await to_thread.run_sync(write)
+        return "/".join((*parts, "goal.md"))
 
     @asynccontextmanager
     async def fork(

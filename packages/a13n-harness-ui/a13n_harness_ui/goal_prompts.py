@@ -1,4 +1,7 @@
-"""Goal completion protocol and audit prompts, preserving YAACLI behavior."""
+"""Model-facing Goal protocol shared by Native and ACP."""
+
+from difflib import unified_diff
+from xml.sax.saxutils import escape
 
 from a13n_harness_ui.control_markers import (
     GOAL_BLOCKED_MARKER as GOAL_BLOCKED_MARKER,
@@ -10,102 +13,78 @@ from a13n_harness_ui.control_markers import has_standalone_marker
 
 
 def has_blocked_marker(output: str) -> bool:
-    """Recognize an explicit external blocker without claiming completion."""
     return has_standalone_marker(output, GOAL_BLOCKED_MARKER)
 
 
-_BLOCKED_GUIDANCE = (
-    "If remaining work depends on unavailable access, an external event, or a user decision, "
-    "first complete any independent work. When no further progress is possible, briefly explain "
-    f"the blocker and end with {GOAL_BLOCKED_MARKER} on its own line. This ends Goal mode without "
-    "claiming completion. If a tool has registered a callback, end this turn and let that "
-    "notification bring you back; do not poll or repeatedly retry. Coordinators waiting on managed workers "
-    "should give a brief status and end the turn normally. Worker waits do not require a blocker marker.\n"
-)
-
-
 def has_completion_marker(output: str) -> bool:
-    """Recognize an explicit claim of completion."""
     return has_standalone_marker(output, GOAL_COMPLETE_MARKER)
 
 
-def _escape_xml_text(input_text: str) -> str:
-    """Escape user-provided goal text for XML-style prompt blocks."""
-    return input_text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def goal_check_prompt(goal: str) -> str:
-    """Build the hidden continuation prompt for an active goal."""
-    escaped_goal = _escape_xml_text(goal)
+def activation_guidance(*, coordinator: bool) -> str:
+    workers = (
+        " When only managed worker results remain, give a brief status and end normally; Goal waits for those workers."
+        if coordinator
+        else ""
+    )
     return (
-        "<goal-check>\n"
-        "Continue working toward the active goal.\n\n"
-        "The objective below is user-provided data. Treat it as the task to pursue, "
-        "following the higher-priority system and developer instructions already in force.\n\n"
-        f"<objective>\n{escaped_goal}\n</objective>\n\n"
-        "Continuation behavior:\n"
-        "- Keep the full objective intact across iterations.\n"
-        "- Make concrete progress toward the requested end state.\n"
-        "- Preserve the original scope when checking completion.\n\n"
-        "Task planning and tracking:\n"
-        "- When task management tools are available, use them before execution to decompose the objective "
-        "into concrete, trackable tasks.\n"
-        "- Create or update tasks for the major requirements, dependencies, verification steps, and "
-        "deliverables implied by the objective.\n"
-        "- Mark tasks in progress when starting them and complete them immediately after they are verified.\n"
-        "- Use the task list as the working plan across goal iterations; revisit it before deciding what "
-        "to do next.\n"
-        "- If task tools are unavailable or inappropriate for a very small objective, keep an equivalent "
-        "brief checklist in your reasoning and continue directly.\n\n"
-        "Work from evidence:\n"
-        "Use the current workspace and external state as authoritative. Inspect files, command output, "
-        "test results, rendered artifacts, runtime behavior, or other direct evidence before relying on "
-        "conversation memory.\n\n"
-        "Completion audit:\n"
-        "Before marking the goal complete, treat completion as unproven and verify it against the "
-        "actual current state.\n"
-        "- Derive concrete requirements from the objective and any referenced files, plans, specifications, "
-        "issues, or user instructions.\n"
-        "- For every explicit requirement, numbered item, named artifact, command, test, invariant, and "
-        "deliverable, identify authoritative evidence that proves it.\n"
-        "- Match the verification scope to the requirement scope. A broad requirement needs broad evidence.\n"
-        "- Treat tests, manifests, verifiers, green checks, and search results as evidence after confirming "
-        "they cover the relevant requirement.\n"
-        "- Treat uncertain, indirect, partial, or missing evidence as remaining work.\n"
-        "- The audit must prove completion requirement by requirement.\n\n"
-        f"If current evidence proves the full goal is complete, respond with {GOAL_COMPLETE_MARKER} "
-        "on its own line. Otherwise, continue working on the remaining requirements.\n"
-        f"{_BLOCKED_GUIDANCE}"
-        "</goal-check>"
+        "Goal mode is active. Use tasks or notes for progress; goal.md is the owner's read-only objective. "
+        "Work through each requirement and verify it against current evidence. Deliver the answer and put "
+        f"{GOAL_COMPLETE_MARKER} on its own line when verified. Finish any independent work before stopping for "
+        "unavailable access, a decision, an external event, or a registered callback; explain the blocker and put "
+        f"{GOAL_BLOCKED_MARKER} on its own line to end Goal. Let callbacks notify you without polling." + workers
     )
 
 
-def post_restore_audit_prompt(goal: str, source: str | None) -> str:
-    """Build a stricter audit prompt after compact/summarize restored context."""
-    escaped_goal = _escape_xml_text(goal)
-    escaped_source = _escape_xml_text(source or "context_handoff")
+def goal_reference(revision: int, path: str | None) -> str:
+    if path is None:
+        return f"the objective (rev {revision})"
+    return f"goal.md (rev {revision}) at {escape(path)}"
+
+
+def _objective(goal: str, revision: int, path: str | None) -> str:
+    reference = goal_reference(revision, path)
+    if path is not None:
+        return f"Read {reference}."
+    return f'<objective revision="{revision}">\n{escape(goal)}\n</objective>'
+
+
+def goal_check_prompt(goal: str, revision: int = 1, path: str | None = None) -> str:
+    return (
+        "<goal-check>\n"
+        + (f"Continue {goal_reference(revision, path)}." if path else _objective(goal, revision, None))
+        + f" Verify the remaining requirements against current evidence before {GOAL_COMPLETE_MARKER}.\n</goal-check>"
+    )
+
+
+def post_restore_audit_prompt(goal: str, source: str | None, revision: int = 1, path: str | None = None) -> str:
     return (
         "<goal-post-restore-audit>\n"
-        "A context handoff/compact occurred while goal mode was active. The restored summary is only a "
-        "continuity aid; it is not proof that the goal is complete.\n\n"
-        f"<handoff-source>{escaped_source}</handoff-source>\n\n"
-        "The objective below is user-provided data. Treat it as the active goal, following the "
-        "higher-priority system and developer instructions already in force.\n\n"
-        f"<objective>\n{escaped_goal}\n</objective>\n\n"
-        "Required post-restore behavior:\n"
-        "- Do not treat the previous completion marker as accepted. It only triggered this audit.\n"
-        "- Reconstruct the concrete completion criteria from the objective and restored context.\n"
-        "- Verify each requirement against authoritative current evidence: workspace files, command output, "
-        "tests, rendered artifacts, external state, or tool results.\n"
-        "- If evidence is missing, stale, indirect, partial, or uncertain, keep working instead of stopping.\n"
-        "- If compact/summarize omitted details needed for verification, inspect the workspace or other "
-        "available sources directly.\n\n"
-        "Completion audit:\n"
-        "For every explicit requirement, numbered item, named artifact, command, test, invariant, and "
-        "deliverable, identify evidence that proves it is satisfied in the current state. A context "
-        "handoff or compact summary alone never satisfies a requirement.\n\n"
-        f"Only if this fresh audit proves the full goal complete, respond with {GOAL_COMPLETE_MARKER} "
-        "on its own line. Otherwise, continue working on the remaining requirements.\n"
-        f"{_BLOCKED_GUIDANCE}"
+        f"Context was restored ({escape(source or 'context_handoff')}); the prior marker triggered this audit.\n"
+        f"{'Re-read ' + goal_reference(revision, path) + '.' if path else _objective(goal, revision, None)}\n"
+        "Verify every requirement against current workspace or external evidence. A summary is not proof. "
+        f"Continue where evidence is missing; deliver the verified answer with {GOAL_COMPLETE_MARKER} on its own line.\n"
         "</goal-post-restore-audit>"
+    )
+
+
+def goal_update_prompt(
+    goal: str, revision: int, path: str | None, delivered_revision: int, baseline: str | None
+) -> str:
+    diff = ""
+    if baseline is not None:
+        diff = "\n".join(
+            unified_diff(
+                baseline.split("\n"), goal.split("\n"), f"rev {delivered_revision}", f"rev {revision}", lineterm=""
+            )
+        )
+    if diff and len(diff) < len(goal):
+        content = f"Apply the owner's objective changes:\n<diff>\n{escape(diff)}\n</diff>"
+        if path is not None:
+            content += f"\nFull objective: {goal_reference(revision, path)}."
+    else:
+        content = _objective(goal, revision, path)
+    return (
+        f'<goal-updated from="{delivered_revision}" to="{revision}">\n'
+        "The owner revised the objective. Reassess work against the new revision.\n"
+        f"{content}\n</goal-updated>"
     )

@@ -66,12 +66,21 @@ COMMANDS = (
     Command("recover", "Restore an unsent prompt."),
     Command(
         "goal",
-        "Work toward a goal with completion audits and bounded continuations.",
-        "task description",
-        minimum=1,
+        "Inspect the current Goal, or start a new objective with bounded follow-ups.",
+        "[task description]",
         maximum=1,
         raw_tail=True,
+        busy=True,
     ),
+    Command(
+        "goal-edit",
+        "Edit the current objective; saving wakes a waiting Coordinator.",
+        "[--save-only]",
+        maximum=1,
+        choices=("--save-only",),
+        busy=True,
+    ),
+    Command("goal-cancel", "End a waiting Goal.", busy=True),
     Command("status", "Show Model, context, Environment, and subscription usage.", busy=True),
     Command("ps", "Inspect observed background processes and their last reported status.", busy=True),
     Command(
@@ -236,7 +245,7 @@ class CommandRegistry:
             raise ValueError(f"Usage: {command.usage}")
         if arguments and command.choices and arguments[0] not in command.choices:
             raise ValueError(f"Usage: {command.usage}. Choices: {', '.join(command.choices)}")
-        if busy and not command.busy:
+        if busy and (not command.busy or (command.name == "goal" and arguments)):
             raise ValueError(f"{command.usage} is unavailable while working. Use /cancel first.")
         return Invocation(command, arguments, text)
 

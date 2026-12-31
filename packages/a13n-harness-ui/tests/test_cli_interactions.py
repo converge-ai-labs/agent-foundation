@@ -598,12 +598,116 @@ def test_goal_command_preserves_multiline_objective_and_rejects_busy():
     registry = CommandRegistry()
     invocation = registry.parse('/goal Check "all" requirements\nthen verify C:\\work')
     assert invocation.arguments == ('Check "all" requirements\nthen verify C:\\work',)
-    assert "/goal task description" in registry.help("goal")
+    assert "/goal [task description]" in registry.help("goal")
     assert any(name == "/goal" for name, _ in registry.completions("/go"))
+    assert registry.parse("/goal   ").arguments == ()
+    assert registry.parse("/goal", busy=True).arguments == ()
+    assert registry.parse("/goal-edit --save-only", busy=True).arguments == ("--save-only",)
+    with pytest.raises(ValueError, match="--save-only"):
+        registry.parse("/goal-edit --notify")
+    assert registry.parse("/goal-cancel").arguments == ()
     with pytest.raises(ValueError, match="Usage"):
-        registry.parse("/goal   ")
+        registry.parse("/goal-edit edit")
     with pytest.raises(ValueError, match="unavailable while working"):
         registry.parse("/goal new task", busy=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("save_only", [False, True])
+async def test_goal_shell_inspects_live_then_edits_and_cancels_waiting(monkeypatch, save_only):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from a13n_harness_ui.goal import GoalView
+
+    saved = GoalView(goal_id="goal_one", objective="Original objective", revision=1, status="waiting")
+    live = saved.model_copy(
+        update={"objective": "Current objective", "revision": 2, "delivered_revision": 1, "status": "working"}
+    )
+    detail = SimpleNamespace(thread=SimpleNamespace(goal=saved), continuation_id="a" * 64)
+    revised = saved.model_copy(update={"objective": "Revised objective", "revision": 2})
+    app = SimpleNamespace(
+        get_thread=AsyncMock(return_value=detail),
+        active_root_operation=AsyncMock(return_value=SimpleNamespace(goal=live)),
+        edit_thread_goal=AsyncMock(return_value=SimpleNamespace(thread=SimpleNamespace(goal=revised))),
+        cancel_thread_goal=AsyncMock(),
+    )
+    editor = AsyncMock(return_value=revised.objective)
+    monkeypatch.setattr("a13n_harness_ui.interactive.shell.edit_prompt", editor)
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        shell = CliShell(CliRequest())
+        shell.backend = SimpleNamespace(thread_id="thread-one", app=app, refresh_goal=AsyncMock())
+        emit = Mock()
+        monkeypatch.setattr(shell, "emit", emit)
+        await shell.command(shell.registry.parse("/goal", busy=True))
+        assert emit.call_args.args[0] == f"Goal working · rev 2 · Agent received rev 1\n{live.objective}"
+        with pytest.raises(ValueError, match="Use --save-only only for a waiting Goal"):
+            await shell.command(shell.registry.parse("/goal-edit --save-only"))
+        editor.assert_not_awaited()
+        app.active_root_operation.return_value = None
+        await shell.command(shell.registry.parse("/goal-edit --save-only" if save_only else "/goal-edit"))
+        assert editor.await_args.args[0] == saved.objective
+        app.edit_thread_goal.assert_awaited_once_with(
+            thread_id="thread-one",
+            objective=revised.objective,
+            expected_revision=1,
+            expected_goal_id="goal_one",
+            expected_continuation_id=detail.continuation_id,
+            notify=not save_only,
+        )
+        assert emit.call_args.args[0] == "Goal objective saved (rev 2)."
+        await shell.command(shell.registry.parse("/goal-cancel"))
+        app.cancel_thread_goal.assert_awaited_once_with(
+            thread_id="thread-one", expected_continuation_id=detail.continuation_id
+        )
+        assert emit.call_args.args[0] == "Goal ended."
+
+
+@pytest.mark.anyio
+async def test_suspended_goal_edit_keeps_question_and_recovers_rejected_objective(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from a13n_harness_ui.errors import StoreConflictError
+    from a13n_harness_ui.goal import GoalView
+
+    goal = GoalView(goal_id="goal_one", objective="Original", status="suspended")
+    detail = SimpleNamespace(thread=SimpleNamespace(goal=goal), continuation_id="a" * 64)
+    failure = StoreConflictError("The Goal changed.", code="goal_edit_conflict")
+    app = SimpleNamespace(
+        get_thread=AsyncMock(return_value=detail),
+        active_root_operation=AsyncMock(return_value=None),
+        edit_thread_goal=AsyncMock(side_effect=failure),
+    )
+    objective = "# Revised objective\n\nPreserve the authored text."
+    monkeypatch.setattr("a13n_harness_ui.interactive.shell.edit_prompt", AsyncMock(return_value=objective))
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        shell = CliShell(CliRequest())
+        shell.ready = True
+        shell.backend = SimpleNamespace(thread_id="thread-one", receipt_id=None, app=app)
+        shell.composer.text = "Unsent prompt"
+        shell._save_draft()
+        question = shell.interaction = DecisionInteraction(_batch(), timeout_seconds=60)
+        emit = Mock()
+        monkeypatch.setattr(shell, "emit", emit)
+        inspect = shell._prepare_submission(Document("/goal"))
+        assert inspect and inspect.kind == "command"
+        await shell._dispatch_submission(inspect)
+        assert emit.call_args.args[0] == "Goal suspended · rev 1\nOriginal"
+        with pytest.raises(ValueError, match="Finish this interaction"):
+            shell._prepare_submission(Document("/goal new objective"))
+        edit = shell._prepare_submission(Document("/goal-edit"))
+        assert edit and edit.kind == "command"
+        await shell._dispatch_submission(edit)
+        assert shell.interaction is question and not question.responses
+        assert shell._saved_draft is not None and shell._saved_draft.text == "Unsent prompt"
+        assert app.edit_thread_goal.await_args.kwargs["expected_continuation_id"] == detail.continuation_id
+        assert any("/recover" in call.args[0] for call in emit.call_args_list)
+        shell.interaction = None
+        shell._restore_draft()
+        await shell.command(shell.registry.parse("/recover"))
+        assert shell.composer.text == objective
+        shell.renderer.transcript.close()
 
 
 def test_terminal_question_extension_caps_the_step_and_starts_a_fresh_window(monkeypatch):

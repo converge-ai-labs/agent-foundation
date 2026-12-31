@@ -16,6 +16,8 @@ export function ClearContext({
   onPendingChange,
   onCleared,
   reconcile,
+  initialTarget,
+  onClose,
 }: {
   threadId: string;
   continuationId?: string | null;
@@ -23,12 +25,18 @@ export function ClearContext({
   onPendingChange: (pending: boolean) => void;
   onCleared: () => void;
   reconcile: () => void;
+  initialTarget?: string;
+  onClose?: () => void;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
   // Confirm exactly the context the user opened, not a newer shared head.
-  const [target, setTarget] = useState<string | null>(null);
+  const [target, setTarget] = useState<string | null>(initialTarget ?? null);
+  const close = () => {
+    setTarget(null);
+    onClose?.();
+  };
   useTaskOptionsDialog(!!target);
   const clear = useMutation({
     mutationFn: (expected: string) =>
@@ -43,7 +51,7 @@ export function ClearContext({
       const key = ["thread", threadId, "detail"];
       await queries.cancelQueries({ queryKey: key, exact: true });
       queries.setQueryData(key, detail);
-      setTarget(null);
+      close();
       onCleared();
     },
     onSettled: () => {
@@ -54,27 +62,29 @@ export function ClearContext({
   const stale = !!target && target !== continuationId;
   return (
     <>
-      <Button
-        variant="ghost"
-        size="sm"
-        className={styles.optionAction}
-        aria-label={t("Clear context")}
-        title={t("Clear context - keep chat history and your draft")}
-        disabled={disabled || !continuationId || clear.isPending}
-        loading={clear.isPending}
-        onClick={() => {
-          clear.reset();
-          setTarget(continuationId!);
-        }}
-      >
-        <ArrowCounterClockwise aria-hidden />
-        <span>{t("Clear context")}</span>
-        <CaretRight aria-hidden size={14} />
-      </Button>
+      {!initialTarget && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className={styles.optionAction}
+          aria-label={t("Clear context")}
+          title={t("Clear context - keep chat history and your draft")}
+          disabled={disabled || !continuationId || clear.isPending}
+          loading={clear.isPending}
+          onClick={() => {
+            clear.reset();
+            setTarget(continuationId!);
+          }}
+        >
+          <ArrowCounterClockwise aria-hidden />
+          <span>{t("Clear context")}</span>
+          <CaretRight aria-hidden size={14} />
+        </Button>
+      )}
       <ModalFrame
         open={!!target}
         onOpenChange={(open) => {
-          if (!open && !clear.isPending) setTarget(null);
+          if (!open && !clear.isPending) close();
         }}
         title={t("Clear chat context?")}
         description={t(
@@ -86,7 +96,7 @@ export function ClearContext({
             <Button
               variant="outline"
               disabled={clear.isPending}
-              onClick={() => setTarget(null)}
+              onClick={close}
             >
               {t("Cancel")}
             </Button>

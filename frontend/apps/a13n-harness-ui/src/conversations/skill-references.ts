@@ -247,7 +247,9 @@ export function skillDisplayName(name: string) {
 
 // Only label sources identified by the catalog; an unknown source stays unlabelled.
 export function skillSourceLabel(id: string) {
-  if (id === "acp-command") return "Command";
+  if (id === "acp-command") return "Agent";
+  if (id === "Mode" || id === "Action") return id;
+  if (id === "colliding-skill") return "Skill";
   const [owner, kind] = id.split(":");
   if (owner !== "a13n-harness-ui") return;
   switch (kind) {
@@ -346,6 +348,7 @@ export function skillCompletion(
               ? {
                   ...option,
                   displayLabel: `${skillDisplayName(name)} ($${name})`,
+                  source: "colliding-skill",
                 }
               : option,
           ),

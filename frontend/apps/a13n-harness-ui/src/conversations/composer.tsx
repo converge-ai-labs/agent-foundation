@@ -52,8 +52,14 @@ import {
   isNewDraftId,
 } from "./attachment-path";
 import {
+  localComposerCommands,
+  localCommandPrefix,
+  type LocalCommandName,
+} from "./composer-commands";
+import {
   attachmentSelections,
   attachmentToken,
+  inlinePattern,
   isReadyAttachment,
   type OrderedInputPart,
 } from "./inline-attachments";
@@ -385,6 +391,7 @@ export function Composer({
   activeGoal = false,
   cancellingGoal = false,
   onCancelGoal,
+  onInspectGoal,
   acpCommands,
   skillDefaults,
   skillCoordinator,
@@ -445,6 +452,7 @@ export function Composer({
   activeGoal?: boolean;
   cancellingGoal?: boolean;
   onCancelGoal?: () => void;
+  onInspectGoal?: () => void;
   acpCommands?: Schema<"AcpCommand">[];
   skillDefaults?: Schema<"NewThreadDefaults">;
   skillCoordinator?: { id: string; configurationVersion?: number };
@@ -500,6 +508,11 @@ export function Composer({
   const promotion = useCoordinatorMutation({ thread_id: threadId });
   const [preparing, setPreparing] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [slashClear, setSlashClear] = useState<string>();
+  const commandIntent = useRef<{ owner: string | null; peer: string | null }>({
+    owner: null,
+    peer: null,
+  });
   const [contextCleared, setContextCleared] = useState(false);
   const preparation = useRef<SubmissionAttempt | null>(null);
   const pendingUploads = useRef(new Map<string, Promise<void>>());
@@ -809,8 +822,16 @@ export function Composer({
     valid &&
     !!activity.available_actions?.includes("steer");
   const sideText = draft.doc.getText("text").toString();
+  const sideAvailable =
+    !!openSideQuestion &&
+    !preThread &&
+    !prepareThread &&
+    !transport.shareId &&
+    !queuedInput;
   const sideIntent =
-    !transport.shareId && !queuedInput && sideCommand(sideText) !== undefined;
+    sideAvailable &&
+    commandIntent.current.peer !== "btw" &&
+    sideCommand(sideText) !== undefined;
   const stopAction =
     !sideIntent &&
     !transport.shareId &&
@@ -973,18 +994,52 @@ export function Composer({
       </Button>
     );
   const submit = async (action: "send" | "steer") => {
-    if (
-      composing.current ||
-      editor.current?.composing ||
-      cancellingGoal ||
-      (waitingGoal && draft.mode !== "normal")
-    )
+    if (composing.current || editor.current?.composing || cancellingGoal)
       return;
     const doc = draft.doc;
     const text = doc.getText("text");
-    const source = text.toString();
+    let source = text.toString();
+    const prefix = localCommandPrefix(source);
+    const local =
+      prefix &&
+      commandIntent.current.peer !== prefix.name &&
+      commandIntent.current.owner === prefix.name
+        ? localCommands.find((item) => item.name === prefix.name)
+        : undefined;
     const question =
-      !transport.shareId && !queuedInput ? sideCommand(source) : undefined;
+      sideAvailable && commandIntent.current.peer !== "btw"
+        ? sideCommand(source)
+        : undefined;
+    let stageCoordinator = coordinatorRequested;
+    if (
+      prefix &&
+      local &&
+      local.name !== "btw" &&
+      (local.name !== "clear" || !source.slice(prefix.end).trim())
+    ) {
+      if (local.unavailable) {
+        setError(local.unavailable);
+        return;
+      }
+      if (
+        !applyLocalCommand(local.name, prefix.end, editor.current ?? undefined)
+      )
+        return;
+      if (local.name === "clear" || (local.name === "goal" && onInspectGoal))
+        return;
+      if (local.name === "coordinate") stageCoordinator = true;
+      source = text.toString();
+    }
+    if (
+      action === "send" &&
+      !transport.shareId &&
+      draft.mode === "goal" &&
+      !source.replace(inlinePattern, "").trim()
+    ) {
+      setError(t("Enter a Goal objective before sending."));
+      return;
+    }
+    if (waitingGoal && draft.mode !== "normal") return;
     if (question !== undefined) {
       if (
         sidePending.current ||
@@ -1052,7 +1107,7 @@ export function Composer({
     const promote =
       action === "send" &&
       !owner &&
-      coordinatorRequested &&
+      stageCoordinator &&
       !coordinatorActive &&
       !prepareThread;
     const metadata = attachmentMetadata();
@@ -1079,7 +1134,7 @@ export function Composer({
                   const direct =
                     action === "send"
                       ? prepareDirectThread?.({
-                          coordinator: coordinatorRequested,
+                          coordinator: stageCoordinator,
                           signal,
                           captureInput,
                           hasAttachments:
@@ -1102,7 +1157,7 @@ export function Composer({
                   await waitForSynchronization(draft, signal, true);
                   captureInput();
                   handoff = await prepareThread({
-                    coordinator: coordinatorRequested,
+                    coordinator: stageCoordinator,
                     sourceId,
                     signal,
                   });
@@ -1113,6 +1168,8 @@ export function Composer({
                 for (const [id, attachment] of attachmentMetadata())
                   metadata.set(id, attachment);
                 if (promote) {
+                  // Validate the synchronized snapshot before the permanent role write.
+                  captureInput();
                   // The role write is separate from admission. A lost response is
                   // not a rejection, and turning off local intent cannot undo it.
                   draft.coordinatorUncertain = true;
@@ -1688,6 +1745,73 @@ export function Composer({
     }
   };
   const canChooseCoordinator = !owner && !coordinatorActive && coordinator;
+  const modeUnavailable = t("Chat options are unavailable right now.");
+  const localCommands =
+    transport.shareId || queuedInput
+      ? []
+      : localComposerCommands(
+          {
+            goal:
+              !!onInspectGoal ||
+              (!(activeGoal || waitingGoal) &&
+                (!modeDisabled || modeUnavailable)),
+            worktree: waitingGoal
+              ? t("End the waiting Goal before choosing Worktree.")
+              : !worktreeAvailable
+                ? t("Worktree mode is unavailable for this chat.")
+                : !modeDisabled || modeUnavailable,
+            coordinate: canChooseCoordinator
+              ? !coordinatorDisabled || modeUnavailable
+              : false,
+            clear: preThread
+              ? false
+              : (!!canClearContext &&
+                  !!continuationId &&
+                  !busy &&
+                  !submitting &&
+                  !unknown &&
+                  !disconnected) ||
+                t("This chat cannot clear context right now."),
+            btw: sideAvailable,
+          },
+          !!onInspectGoal,
+        );
+  const applyLocalCommand = (
+    name: LocalCommandName,
+    end: number,
+    view?: EditorView,
+  ) => {
+    const command = localCommands.find((item) => item.name === name);
+    if (!command || composing.current || view?.compositionStarted) return false;
+    if (command.unavailable) {
+      setError(command.unavailable);
+      return false;
+    }
+    if (name === "btw") {
+      view?.dispatch({
+        changes: { from: 0, to: end, insert: "/btw " },
+        selection: { anchor: 5 },
+        userEvent: "input.complete",
+      });
+      return true;
+    }
+    if (view && isComposerEditorForDoc(view, draft.doc)) {
+      view.dispatch({
+        changes: { from: 0, to: end },
+        userEvent: "input.complete",
+      });
+    } else {
+      draft.doc.getText("text").delete(0, end);
+    }
+    if (name === "goal" && onInspectGoal) onInspectGoal();
+    else if (name === "clear") setSlashClear(continuationId ?? undefined);
+    else if (name === "coordinate") setCoordinatorMode(true);
+    else {
+      draft.mode = name;
+      draft.notify();
+    }
+    return true;
+  };
   const identity =
     owner || coordinatorActive ? (
       <ComposerIdentity
@@ -1912,17 +2036,28 @@ export function Composer({
           >
             <Plus />
           </Button>
+          {slashClear && (
+            <ClearContext
+              threadId={threadId}
+              continuationId={continuationId}
+              initialTarget={slashClear}
+              onClose={() => setSlashClear(undefined)}
+              disabled={!canClearContext || busy || submitting || unknown}
+              onPendingChange={setClearing}
+              onCleared={() => setContextCleared(true)}
+              reconcile={reconcile}
+            />
+          )}
           <div
             inert={submitting || queuedInput?.locked}
             className={styles.composerEditor}
           >
             <AnnotationChip />
             <ComposerEditor
-              sideAllowed={
-                !!openSideQuestion &&
-                !transport.shareId &&
-                !queuedInput &&
-                !prepareThread
+              localCommands={localCommands}
+              commandIntent={commandIntent}
+              onLocalCommand={(name, view, end) =>
+                applyLocalCommand(name, end, view)
               }
               autoFocus={autoFocus}
               local={local}
@@ -2016,6 +2151,7 @@ export function Composer({
                 triggerRef={taskOptionsTrigger}
                 coordinatorEnabled={coordinatorRequested}
                 goalHint={goalHint}
+                waitingGoal={waitingGoal}
                 goal={
                   <Switch
                     aria-label={t("Goal")}
@@ -2105,7 +2241,7 @@ export function Composer({
                   className={styles.composerMode}
                   aria-pressed={true}
                   aria-label={t("Turn off agent coordination")}
-                  title={t("Turn off agent coordination")}
+                  title={t("Agent coordination stays on after sending.")}
                   disabled={coordinatorDisabled}
                   onClick={() => {
                     setCoordinatorMode(false);

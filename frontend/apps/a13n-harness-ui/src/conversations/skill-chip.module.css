@@ -5,7 +5,7 @@
 }
 
 .chip::before,
-.option::before {
+.skillOption::before {
   content: "";
   display: inline-block;
   width: 1em;
@@ -104,22 +104,22 @@
   cursor: pointer;
 }
 
-.option::before {
+.skillOption::before {
   flex: 0 0 15px;
   height: 15px;
   color: var(--a13n-secondary);
 }
 
-.commandOption::before {
-  content: "/";
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  mask: none;
-  background: transparent;
-  font-family: var(--a13n-font-mono);
-  font-size: 13px;
-  font-weight: 500;
+.commandIcon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  color: var(--a13n-secondary);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .anchor .picker li.option:hover {
@@ -131,7 +131,7 @@
   color: var(--a13n-text);
 }
 
-.option[aria-selected="true"]::before {
+.skillOption[aria-selected="true"]::before {
   color: var(--a13n-signal);
 }
 
@@ -149,6 +149,7 @@
 }
 
 .anchor .option :global(.cm-completionDetail) {
+  min-width: 0;
   margin: 0;
   font: inherit;
   color: var(--a13n-secondary);
@@ -160,12 +161,6 @@
   flex-shrink: 0;
   font-size: var(--a13n-text-xs);
   color: var(--a13n-tertiary);
-}
-
-@container (max-width: 460px) {
-  .source {
-    display: none;
-  }
 }
 
 @media (pointer: coarse) {
