@@ -842,6 +842,40 @@ async def test_acp_codeact_toggle_refreshes_tools_and_delivers_catalog_tombstone
     assert sum(frame["kind"] == "session/resume" for frame in frames) == (2 if recoverable else 0)
 
 
+async def test_acp_resume_preserves_unchanged_tool_execution_guidance(tmp_path):
+    from a13n_harness_ui.app import open_harness_ui_app
+
+    from .test_app import _settings
+
+    journal = tmp_path / "wire.jsonl"
+    settings = _settings(tmp_path / "data")
+    config = _ui_peer_config(tmp_path, f"steer-journal={journal}")
+    guidance = "It is separate from peer-native background tasks."
+
+    async def reply(app, thread_id):
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="echo-prompt")
+        outcome = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=15)
+        assert outcome.status == "completed", outcome
+        blocks = json.loads(await _latest_reply_text(app, thread_id))
+        raw = await app._store.threads.acp_state(thread_id)
+        assert raw is not None
+        history = AcpSessionState.model_validate_json(raw).delivered_context
+        return "\n".join(block["text"] for block in blocks if block["type"] == "text"), history
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+        prompt, history = await reply(app, thread_id)
+        assert guidance in prompt
+        (delivered,) = [entry for entry in history if entry[0] == "a13n.acp.tool_execution"]
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        prompt, history = await reply(app, thread_id)
+        assert guidance not in prompt
+        assert [entry for entry in history if entry[0] == "a13n.acp.tool_execution"] == [delivered]
+    frames = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert sum(frame["kind"] == "session/resume" for frame in frames) == 1
+
+
 async def test_acp_codeact_state_and_display_survive_host_reload_and_clear_context(tmp_path):
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.display_reader import DisplayAccess

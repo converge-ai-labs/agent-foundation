@@ -23,10 +23,23 @@ _RECEIPT_STATUSES = {"queued", "running", "succeeded", "failed", "cancelled", "l
 
 def _host_receipt(value: Any, *, host_tool: bool, failed: bool) -> Any:
     """Unwrap the exact Host MCP receipt envelope; preserve all other peer output."""
-    if not host_tool or failed or not isinstance(value, dict) or value.keys() != {"content", "isError"}:
+    if not host_tool or failed:
         return value
-    blocks = value["content"]
-    if value["isError"] is not False or not isinstance(blocks, list) or len(blocks) != 1:
+    envelope = value
+    if isinstance(value, str):
+        try:
+            envelope = json.loads(value)
+        except (ValueError, RecursionError):
+            return value
+        if not isinstance(envelope, dict):
+            return value
+    if isinstance(envelope, dict):
+        if envelope.keys() != {"content", "isError"} or envelope["isError"] is not False:
+            return value
+        blocks = envelope["content"]
+    else:
+        blocks = envelope
+    if not isinstance(blocks, list) or len(blocks) != 1:
         return value
     block = blocks[0]
     if (

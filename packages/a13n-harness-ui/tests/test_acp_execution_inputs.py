@@ -554,6 +554,83 @@ async def test_acp_active_steer_uses_one_resident_session(tmp_path: Path, monkey
                     assert text.index("waiting") < text.index("echo-prompt first")
 
 
+@pytest.mark.parametrize("stop", [True, False], ids=["stop", "second-immediate-steer"])
+async def test_acp_continuation_projects_before_committing_steers(tmp_path, monkeypatch, stop):
+    from a13n_harness.acp.mcp import AcpHostToolScope
+    from a13n_harness.content import request_input_content
+    from a13n_harness_ui.acp_sessions import AcpSessionState
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from pydantic_ai.messages import ModelRequest
+
+    from .test_app import _settings
+
+    journal = tmp_path / "wire.jsonl"
+    config = _ui_peer_config(tmp_path, f"steer-journal={journal}", "no-steering")
+    projection_entered, release = asyncio.Event(), asyncio.Event()
+    projection_count = 0
+    original = AcpHostToolScope.prompt_context_blocks
+
+    async def project(scope, **kwargs):
+        nonlocal projection_count
+        projection_count += 1
+        if projection_count == 2:
+            projection_entered.set()
+            await release.wait()
+        return await original(scope, **kwargs)
+
+    monkeypatch.setattr(AcpHostToolScope, "prompt_context_blocks", project)
+    async with (
+        asyncio.timeout(20),
+        open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=config, host_mode="webui") as app,
+    ):
+        thread_id = (await app.create_thread()).thread_id
+        async with app.live_events(root_thread_id=thread_id) as live:
+            receipt = await app.submit_thread(thread_id=thread_id, prompt="wait-steer")
+            while ((await live.receive()).payload or {}).get("delta") != "waiting":
+                pass
+            first = await app.steer_root_operation(
+                receipt_id=receipt.receipt_id, message="echo-prompt first steer", allow_acp_interrupt=True
+            )
+            assert first.accepted
+            await projection_entered.wait()
+            if stop:
+                assert (await app.cancel_root_operation(receipt.receipt_id)).accepted
+            else:
+                second = await app.steer_root_operation(
+                    receipt_id=receipt.receipt_id,
+                    message="second queued steer",
+                    allow_acp_interrupt=True,
+                )
+                assert second.accepted
+            release.set()
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+        assert outcome.status is (RootOperationStatus.cancelled if stop else RootOperationStatus.completed), outcome
+        frames = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        prompts = [frame["prompt"] for frame in frames if frame["kind"] == "session/prompt"]
+        assert len(prompts) == (1 if stop else 2)
+        assert sum(frame["kind"] == "session/cancel" for frame in frames) == 1
+        expected = [] if stop else ["echo-prompt first steer", "second queued steer"]
+        assert [block["text"].strip() for block in prompts[-1] if block["text"].strip() in expected] == expected
+        assert projection_count == (2 if stop else 3)
+        stored = await app._store.threads.get(thread_id)
+        assert stored is not None and stored.continuation is not None
+        state = (await app._store.read_continuation(thread_id, stored.continuation)).harness_state
+        raw_session = await app._store.threads.acp_state(thread_id)
+        assert raw_session is not None
+        session = AcpSessionState.model_validate_json(raw_session)
+        assert session.synced_messages == len(state.message_history)
+        saved_input = [
+            item.value
+            for message in state.message_history
+            if isinstance(message, ModelRequest)
+            for item in request_input_content(message)
+        ]
+        assert [
+            value for value in saved_input if value in ("echo-prompt first steer", "second queued steer")
+        ] == expected
+
+
 async def test_acp_does_not_accept_a_steer_when_the_turn_ends_during_projection(monkeypatch):
     from types import SimpleNamespace
 

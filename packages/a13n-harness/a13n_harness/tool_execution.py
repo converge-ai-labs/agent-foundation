@@ -469,6 +469,7 @@ class ToolExecutionRuntime:
         self.store = store if store is not None else MemoryToolExecutionStore()
         self._max_active = max_active
         self._on_completed = on_completed
+        self._observer_context = contextvars.copy_context()
         self.reports_background_completions = reports_background_completions
         self._handoff_mcp_tasks = handoff_mcp_tasks
         self._live: dict[str, _LiveExecution] = {}
@@ -649,13 +650,16 @@ class ToolExecutionRuntime:
             _CURRENT_TOOL_EXECUTION.reset(record_token)
             _OWNED_TOOL_EXECUTION.reset(owned_token)
             _CURRENT_RUNTIME.reset(runtime_token)
-        # Host callbacks may start another Run. They must not inherit this
-        # invocation's ownership, resource attachment or artifact collection.
-        if self._on_completed is not None and live.record.terminal:
+        self._notify_completed(live.record)
+
+    def _notify_completed(self, record: ToolExecutionRecord) -> None:
+        # An observer may start a Run. Use the runtime owner's context, not the
+        # invocation's delivery slot, permissions or resource attachments.
+        if self._on_completed is not None and record.terminal:
             try:
-                self._on_completed(live.record)
+                self._observer_context.copy().run(self._on_completed, record)
             except Exception:
-                get_logger(__name__).error("Tool execution completion observer failed: %s", live.record.execution_id)
+                get_logger(__name__).error("Tool execution completion observer failed: %s", record.execution_id)
 
     async def _execute_owned(
         self,
@@ -1031,8 +1035,8 @@ class ToolExecutionRuntime:
             self._park_mcp_task(live)
         if live is None and self._on_completed is not None:
             saved = await store.get(thread_id, execution_id)
-            if saved is not None and saved.record.terminal:
-                self._on_completed(saved.record)
+            if saved is not None:
+                self._notify_completed(saved.record)
 
     async def info(self, thread_id: str, execution_id: str) -> ToolExecutionRecord | None:
         if (live := self._live.get(execution_id)) is not None:

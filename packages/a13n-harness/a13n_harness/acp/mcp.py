@@ -7,7 +7,7 @@ import json
 import secrets
 import sys
 from base64 import b64encode
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Sequence
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, replace
@@ -122,6 +122,7 @@ class AcpHostToolScope:
         history: ModelContextHistory | None = None,
         exclude_sources: Collection[str] = (),
         completion_ids: Collection[str] = (),
+        defer_confirmation: Callable[[Callable[[], None]], None] | None = None,
     ) -> tuple[ModelContextBlock, ...]:
         request = ModelContextProjectionRequest(
             kind=ModelContextRequestKind.INPUT,
@@ -141,7 +142,10 @@ class AcpHostToolScope:
             if excluded
             else projection.blocks
         )
-        projection._confirm(blocks)
+        if defer_confirmation is None:
+            projection._confirm(blocks)
+        else:
+            defer_confirmation(lambda: projection._confirm(blocks))
         if (memory := FileMemoryCapability.acp_prompt(self.context)) is not None:
             memory.arm(request, None if FILE_MEMORY_CAPABILITY_ID in excluded else blocks)
         return blocks
@@ -355,7 +359,7 @@ class AcpHostToolBridge:
         self._bound_context: Context | None = None
         self._turn_id: str | None = None
         self._tool_call_started = False
-        self._calls: set[asyncio.Task[dict[str, Any]]] = set()
+        self._calls: set[asyncio.Task[Any]] = set()
         self._active_names: dict[str, str | None] = {}
         self._confirmed_receipts: dict[str, str] = {}
         self._tool_catalog: list[dict[str, Any]] = []
@@ -513,7 +517,7 @@ class AcpHostToolBridge:
             scope = self._scope
             context = self._bound_context
             tools = (
-                await asyncio.create_task(scope._describe_tools(), context=context.copy())
+                await self._run_bound_call(context, scope._describe_tools())
                 if scope is not None and context is not None
                 else self._tool_catalog
             )
@@ -536,17 +540,20 @@ class AcpHostToolBridge:
                 call_id = matches[0]
         context = self._bound_context
         assert context is not None
-        task = asyncio.create_task(
-            scope._call(params, call_id, anchor_verified=anchor_verified, delivery=delivery), context=context.copy()
+        return await self._run_bound_call(
+            context, scope._call(params, call_id, anchor_verified=anchor_verified, delivery=delivery)
         )
+
+    async def _run_bound_call[T](self, context: Context, call: Coroutine[Any, Any, T]) -> T:
+        task = asyncio.create_task(call, context=context.copy())
         self._calls.add(task)
         try:
             result = await task
-            if self._scope is not scope:
+            if self._bound_context is not context:
                 raise _inactive_host_tool_run()
             return result
         except asyncio.CancelledError:
-            if self._scope is not scope:
+            if self._bound_context is not context:
                 raise _inactive_host_tool_run() from None
             raise
         finally:

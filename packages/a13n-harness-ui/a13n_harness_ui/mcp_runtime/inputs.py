@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Self
@@ -180,6 +181,8 @@ class Inputs:
                     return request.future.result()
                 finally:
                     revocation.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await revocation
         except TimeoutError:
             # An answer may have committed just as the waiting task was cancelled.
             if request.future.done() and not request.future.cancelled():

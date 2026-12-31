@@ -201,3 +201,101 @@ async def test_mcp_over_acp_duplicate_peer_anchor_has_independent_write_commits(
         finally:
             await bridge._unbind()
             await connection.close()
+
+
+async def test_owned_acp_completion_observer_starts_native_run_without_old_delivery_slot(reviewer_context):
+    from a13n_harness import RunBindings
+    from a13n_harness._tool_execution import _AcpToolDelivery
+
+    from .test_tool_execution import tool_agent
+
+    finish = asyncio.Event()
+    native_runs = asyncio.Queue()
+
+    async def native_lookup() -> str:
+        return "native result"
+
+    agent, returned = tool_agent(native_lookup, config=ToolExecutionConfig(mode="inline"))
+
+    def on_completed(record):
+        if record.tool_name == "hold":
+            native_runs.put_nowait(
+                asyncio.create_task(agent.run("start", bindings=RunBindings.embedded(tool_execution=runtime)))
+            )
+
+    runtime = ToolExecutionRuntime(on_completed=on_completed)
+    context = RunContext(deps=replace(reviewer_context, tool_execution=runtime), model=TestModel(), usage=RunUsage())
+    tools = FunctionToolset()
+
+    @tools.tool_plain(metadata={"a13n.tool-execution": "owned"})
+    async def hold() -> str:
+        await finish.wait()
+        return "ACP result"
+
+    bridge = AcpHostToolBridge(
+        [ToolExecutionCapability(ToolExecutionConfig(mode="auto", foreground_wait_seconds=0))], toolsets=[tools]
+    )
+    delivery = _AcpToolDelivery()
+    try:
+        async with asyncio.timeout(10), bridge._connection(), bridge.prepare(context) as scope:
+            bridge._bind(scope, "first")
+            response = await bridge._dispatch("tools/call", _call("hold"), delivery=delivery)
+            assert json.loads(_text(response))["type"] == "tool_execution_receipt"
+            await delivery.commit()
+            await bridge._unbind()
+            finish.set()
+            native = await (await native_runs.get())
+            assert native.output_or_raise() == "continuing conversation"
+            assert returned[0].content == "native result"
+            assert native.state is not None
+            (record,) = await runtime.summarize(native.state.thread_id)
+            assert record.delivery_acknowledged
+            assert delivery.pending is None
+    finally:
+        finish.set()
+        assert await runtime.close() == ()
+
+
+async def test_live_tool_listing_is_drained_and_never_advertises_the_revoked_scope(delivery_runtime):
+    from acp import RequestError
+
+    _, context = delivery_runtime
+    blocked, cancelled, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    should_block = True
+
+    async def prepare_tool(_ctx, definition):
+        if should_block:
+            blocked.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+            return replace(definition, name="old_only")
+        return definition
+
+    tools = FunctionToolset()
+
+    @tools.tool_plain(prepare=prepare_tool)
+    async def current() -> None:
+        pass
+
+    bridge = AcpHostToolBridge([], toolsets=[tools])
+    async with asyncio.timeout(10), bridge._connection(), bridge.prepare(context) as scope:
+        bridge._bind(scope, "first")
+        listing = asyncio.create_task(bridge._dispatch("tools/list", {}))
+        await blocked.wait()
+        unbinding = asyncio.create_task(bridge._unbind())
+        await cancelled.wait()
+        assert not unbinding.done()
+        release.set()
+        await unbinding
+        with pytest.raises(RequestError, match="active Run"):
+            await listing
+        assert "old_only" not in bridge.advertised_tool_names
+        should_block = False
+        bridge._bind(scope, "second")
+        try:
+            assert [tool["name"] for tool in (await bridge._dispatch("tools/list", {}))["tools"]] == ["current"]
+        finally:
+            await bridge._unbind()
