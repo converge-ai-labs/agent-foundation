@@ -835,6 +835,13 @@ class HandoffCapability(AbstractModelContextCapability):
             _HandoffState,
             version=_HANDOFF_STATE_VERSION,
         )
+        if ctx.realtime:
+            if restored is not None and restored.summary is not None:
+                raise DefinitionError(
+                    "Resume the pending handoff in a graph Run before starting Live.", code="live_handoff_pending"
+                )
+            ctx.deps._record_run_capability(HANDOFF_CAPABILITY_ID, replacement)
+            return replacement
         state = restored or _HandoffState()
         if restored is not None:
             await ctx.deps.state.write(
@@ -846,7 +853,9 @@ class HandoffCapability(AbstractModelContextCapability):
         ctx.deps._record_run_capability(HANDOFF_CAPABILITY_ID, replacement)
         return replacement
 
-    def get_toolset(self) -> AbstractToolset[AgentContext]:
+    def get_toolset(self) -> AbstractToolset[AgentContext] | None:
+        if self._context is not None and self._toolset is None:
+            return None
         return DynamicToolset(self._toolset_for_run, per_run_step=False, id="a13n-handoff")
 
     async def _toolset_for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext]:
@@ -865,7 +874,7 @@ class HandoffCapability(AbstractModelContextCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         projection = await handler(request)
-        if not self.configuration.include_summary_reminder:
+        if ctx.realtime or not self.configuration.include_summary_reminder:
             return projection
         initial_input = (
             request.kind is ModelContextRequestKind.INPUT

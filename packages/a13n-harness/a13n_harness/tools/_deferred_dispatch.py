@@ -35,6 +35,16 @@ class ToolCallForwarder:
     resolve: Callable[[Mapping[str, ToolsetTool[AgentContext]], Mapping[str, Any]], tuple[str, dict[str, Any]]]
 
 
+def retire_tool_call(context: AgentContext, call_id: str) -> None:
+    """Release one settled dispatch without disturbing concurrent approvals or retained work."""
+    if (state := context._deferred_input) is not None:
+        state.calls.pop(call_id, None)
+        state.gate_calls.pop(call_id, None)
+        state.metadata.pop(call_id, None)
+    context._tool_permission_checks.pop(call_id, None)
+    context._tool_pending_approvals.pop(call_id, None)
+
+
 def capture_tool_call(
     ctx: RunContext[AgentContext], call: ToolCallPart, definition: ToolDefinition, *, is_gate: bool = False
 ) -> None:

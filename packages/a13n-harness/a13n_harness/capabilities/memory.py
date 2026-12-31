@@ -239,6 +239,10 @@ class FileMemoryCapability(_MemoryCatalogCapability):
     @staticmethod
     def acp_prompt(ctx: RunContext[AgentContext]) -> AcpFileMemoryPrompt | None:
         """Return the ACP prompt lifecycle for the bound file memory, if present."""
+        return FileMemoryCapability._prompt(ctx)
+
+    @staticmethod
+    def _prompt(ctx: RunContext[AgentContext]) -> AcpFileMemoryPrompt | None:
         run = ctx.capabilities.get(FILE_MEMORY_CAPABILITY_ID)
         return run._acp_prompt if isinstance(run, _FileMemoryRun) else None
 
@@ -287,15 +291,14 @@ class _FileMemoryRun(FileMemoryCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         if ctx.run_id == self._context.run_id:
-            if request.input_origin is ModelContextInputOrigin.ACP_PROMPT:
+            if request.input_origin in (ModelContextInputOrigin.ACP_PROMPT, ModelContextInputOrigin.REALTIME_SESSION):
                 projection = await handler(request)
                 delivery = _AcpMemoryDelivery()
                 delivery.blocks = await self._deliver(ctx, acp_delivery=delivery)
                 self._acp_prompt._prepare(request, delivery)
+                if request.input_origin is ModelContextInputOrigin.REALTIME_SESSION:
+                    return ModelContextProjection(blocks=(*projection.blocks, *delivery.blocks))
                 return ModelContextProjection(blocks=(*delivery.blocks, *projection.blocks))
-            if request.input_origin is ModelContextInputOrigin.REALTIME_SESSION:
-                projection = await handler(request)
-                return ModelContextProjection(blocks=(*projection.blocks, *await self._deliver(ctx)))
         return await self._first_input.project(ctx, request, handler)
 
     async def on_event(self, ctx: RunContext[AgentContext], *, event: AgentStreamEvent) -> None:
@@ -422,7 +425,7 @@ class AcpFileMemoryPrompt:
         """Commit once, before any admitted tools run, or discard an unconfirmed prompt."""
         async with self._delivery_lock:
             if delivered:
-                # ACP does not expose model-response or sibling-batch boundaries.
+                # Neither ACP nor streaming Live dispatch exposes an atomic sibling batch.
                 self._reads.guard_first_reads()
                 if (armed := self._armed) is not None:
                     await self._reads.deliver(armed.versions)

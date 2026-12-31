@@ -19,6 +19,7 @@ from pydantic_ai.tools import AgentNativeTool
 from pydantic_ai.toolsets import AbstractToolset
 
 from a13n_harness.context import AgentContext
+from a13n_harness.errors import DefinitionError
 from a13n_harness.tools.invocation import ToolExecutionBoundaryCapability
 from a13n_harness.tools.surface import ToolSurfaceCapability
 from a13n_harness.tools.tool_search import (
@@ -225,6 +226,11 @@ class _ToolSearchSurfaceCapability(AbstractCapability[AgentContext]):
             raise TypeError("ToolSearchCapability config must be ProxyToolSearchConfig")
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("ToolSearch surface_id must be a nonblank Capability ID")
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            raise DefinitionError("Proxy ToolSearch requires a graph Run.", code="live_capability_unsupported")
+        return self
 
     def get_ordering(self) -> CapabilityOrdering:
         from a13n_harness.capabilities.codeact import CodeActCapability
