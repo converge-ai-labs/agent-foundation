@@ -52,6 +52,8 @@ Hinterlege allgemeingültige Workspace-Anweisungen in `bot/AGENTS.md`. Ist die D
 
 Wiederkehrende Prüfungen verwaltet der Bot in `bot/HEARTBEAT.md`. Bei jedem Heartbeat wird er aufgefordert, `bot/HEARTBEAT.md` zu lesen, sofern die Datei vorhanden ist, und die Checkliste abzuarbeiten. Der Bot kann sie anlegen und bearbeiten, um Prüfungen, Prioritäten und Kriterien für Folgeaktionen festzuhalten oder veraltete Punkte zu entfernen. Du kannst sie ebenfalls bearbeiten. Auch ohne Datei läuft der Heartbeat. Dateiänderungen greifen bei künftigen Heartbeats gemäß Zeitplan.
 
+Um einen bestimmten Prompt nach Zeitplan im Bot auszuführen, öffne **Zeitpläne** in der WebUI und wähle den Bot als Ziel. Du kannst auch einen Agent in einem interaktiven Hauptchat bitten, den Zeitplan mit `target="thread_bot"` zu erstellen. Bitte den Agent, passende Zeitpläne aufzulisten oder ihren Ausführungsverlauf zu prüfen. Ausführungen mit dem Bot als Ziel verlinken auf den Bot-Chat. Öffne ihn, um das Gespräch zu lesen.
+
 Wird ein Hintergrund-Tool oder asynchroner Sub-Agent während eines aktiven Bot-Runs fertig, sendet der Host einen Statushinweis an diesen Run. Ein inaktiver Bot wird dadurch nicht geweckt. Er kann das gespeicherte Ergebnis beim nächsten zulässigen Run prüfen.
 
 Mit `create_project` kann der Bot eine Project-Konfiguration registrieren. Mit `create_thread` kann er ein eigenständiges Arbeitsgespräch starten und dabei die gemeinsame Model-Richtlinie für die Agent-Erstellung nutzen (**Settings → Agents**). Er behandelt Project-Erstellung, Thread-Erstellung, Run-Zulassung und Aufgabenabschluss als getrennte Meilensteine und prüft gespeicherte Thread-Ergebnisse vor einer Abschlussmeldung.
