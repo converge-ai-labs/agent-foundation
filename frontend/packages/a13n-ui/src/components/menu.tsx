@@ -137,6 +137,8 @@ export function MenuItem({
       data-slot="menu-item"
       data-variant={variant}
       {...props}
+      // A composed non-native dialog trigger supplies role="button".
+      role="menuitem"
     />
   );
 }

@@ -103,6 +103,7 @@ export function InviteLinks({
                   subject={item.id}
                   title={t("Revoke invite link")}
                   description={t("The invitation link will stop working.")}
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false} variant="destructive">
                       <ProhibitIcon size={14} />

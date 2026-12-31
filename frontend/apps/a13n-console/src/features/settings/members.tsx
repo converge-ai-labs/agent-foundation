@@ -192,6 +192,7 @@ function Members({
                     <ChangeRole
                       item={item}
                       scope={scope}
+                      triggerNativeButton={false}
                       triggerElement={
                         <MenuItem closeOnClick={false}>
                           <UserSwitchIcon size={14} />
@@ -226,6 +227,7 @@ function Members({
                               "This removes the selected role. Other explicit grants may still allow access.",
                             )
                       }
+                      triggerNativeButton={false}
                       triggerElement={
                         <MenuItem closeOnClick={false} variant="destructive">
                           <UserMinusIcon size={14} />
@@ -340,10 +342,12 @@ function ChangeRole({
   item,
   scope,
   triggerElement,
+  triggerNativeButton,
 }: {
   item: Schema["GrantView"];
   scope: MembershipScope;
   triggerElement?: ReactElement;
+  triggerNativeButton?: boolean;
 }) {
   const { t } = useTranslation(),
     client = useClient(),
@@ -443,6 +447,7 @@ function ChangeRole({
           reload.reset();
         }
       }}
+      triggerNativeButton={triggerNativeButton}
       trigger={
         triggerElement ?? (
           <Button size="sm" variant="outline" type="button">
@@ -576,6 +581,7 @@ function MemberPasswordReset({
     <ModalFrame
       open={open}
       onOpenChange={(value) => (value ? setOpen(true) : close())}
+      triggerNativeButton={false}
       trigger={
         <MenuItem closeOnClick={false}>
           <KeyIcon size={14} aria-hidden="true" />

@@ -230,6 +230,7 @@ function AgentRows({ items }: { items: readonly Agent[] }) {
                   config={revision.config}
                   builtinInstructions={revision.builtin_instructions}
                   version={revision.number}
+                  triggerNativeButton={false}
                   trigger={
                     <MenuItem closeOnClick={false}>
                       <DownloadSimpleIcon aria-hidden="true" />
@@ -317,6 +318,7 @@ function ArchiveAgent({ agent }: { agent: Agent }) {
         "Archived agents leave the default list. Their history remains available.",
       )}
       danger={false}
+      triggerNativeButton={false}
       triggerElement={
         <MenuItem closeOnClick={false} variant="default">
           <ArchiveIcon aria-hidden="true" />

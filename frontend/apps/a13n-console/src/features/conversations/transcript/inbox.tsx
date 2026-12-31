@@ -255,6 +255,7 @@ export function ThreadInbox({
                           description={t(
                             "Remove this message from the inbox permanently.",
                           )}
+                          triggerNativeButton={false}
                           triggerElement={
                             <MenuItem
                               closeOnClick={false}

@@ -150,6 +150,7 @@ export function ApiKeys({
                     "Applications using this key will lose access immediately.",
                   )}
                   danger
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false} variant="destructive">
                       <ProhibitIcon size={14} />

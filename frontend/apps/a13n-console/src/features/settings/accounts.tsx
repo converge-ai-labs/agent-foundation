@@ -113,6 +113,7 @@ export function ServiceAccounts() {
                 )}
                 <AccountEditor
                   account={item}
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false}>
                       <PencilSimpleIcon size={14} />
@@ -126,6 +127,7 @@ export function ServiceAccounts() {
                   description={t(
                     "This revokes its keys and removes workspace access.",
                   )}
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false} variant="destructive">
                       <TrashIcon size={14} />
@@ -297,6 +299,7 @@ export function ServiceAccountDetail({ accountId }: { accountId: string }) {
                   description={t(
                     "This revokes its keys and removes workspace access.",
                   )}
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false} variant="destructive">
                       <TrashIcon size={14} />
@@ -360,9 +363,11 @@ export function ServiceAccountDetail({ accountId }: { accountId: string }) {
 function AccountEditor({
   account,
   triggerElement,
+  triggerNativeButton,
 }: {
   account?: Schema["ServiceAccount"];
   triggerElement?: ReactElement;
+  triggerNativeButton?: boolean;
 }) {
   const { t } = useTranslation(),
     client = useClient(),
@@ -438,6 +443,7 @@ function AccountEditor({
           mutation.reset();
         }
       }}
+      triggerNativeButton={triggerNativeButton}
       trigger={
         triggerElement ?? (
           <Button

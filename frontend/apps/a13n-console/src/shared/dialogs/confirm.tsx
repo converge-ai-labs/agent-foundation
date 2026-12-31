@@ -14,6 +14,7 @@ export function Confirm({
   onSuccess,
   trigger,
   triggerElement,
+  triggerNativeButton,
   danger = false,
   triggerVariant,
   retry,
@@ -26,6 +27,7 @@ export function Confirm({
   onSuccess?: () => void;
   trigger?: ReactNode;
   triggerElement?: ReactElement;
+  triggerNativeButton?: boolean;
   danger?: boolean;
   triggerVariant?: ButtonProps["variant"];
   retry?: () => void;
@@ -48,6 +50,7 @@ export function Confirm({
         setOpen(value);
         if (!mutation.isPending) mutation.reset();
       }}
+      triggerNativeButton={triggerNativeButton}
       trigger={
         triggerElement ?? (
           <Button

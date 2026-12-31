@@ -309,6 +309,7 @@ function VersionActions({
             description={t(
               "Future runs will use this version unless another version is selected.",
             )}
+            triggerNativeButton={false}
             triggerElement={
               <MenuItem closeOnClick={false}>
                 <CheckCircleIcon aria-hidden="true" />
@@ -353,6 +354,7 @@ function VersionActions({
         config={revision.config}
         builtinInstructions={revision.builtin_instructions}
         version={revision.number}
+        triggerNativeButton={false}
         trigger={
           <MenuItem closeOnClick={false}>
             <DownloadSimpleIcon aria-hidden="true" />

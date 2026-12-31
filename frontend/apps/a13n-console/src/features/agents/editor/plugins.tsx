@@ -164,6 +164,7 @@ export function PluginsSection({
                                   draft.removePlugin(plugin.instance_name)
                                 }
                                 onSuccess={() => {}}
+                                triggerNativeButton={false}
                                 triggerElement={
                                   <MenuItem
                                     variant="destructive"

@@ -73,6 +73,7 @@ export function Revisions({
                   description={t(
                     "Future runs will use this version unless another version is selected.",
                   )}
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false}>
                       <CheckCircleIcon aria-hidden="true" />

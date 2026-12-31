@@ -118,6 +118,7 @@ export function SkillMenu({
                   "Archived skills keep their versions for agents that already use them, but cannot publish new versions or be added to agents.",
                 )}
                 danger={false}
+                triggerNativeButton={false}
                 triggerElement={
                   <MenuItem closeOnClick={false} variant="default">
                     <ArchiveIcon />

@@ -73,6 +73,7 @@ export function EnvironmentLifecycleItems({
           subject={name}
           title={t("Start environment")}
           description={t("Resume this environment without starting a run.")}
+          triggerNativeButton={false}
           triggerElement={
             <MenuItem
               closeOnClick={false}
@@ -92,6 +93,7 @@ export function EnvironmentLifecycleItems({
           description={t(
             "This stops the environment when no run is using it. A later run can resume it.",
           )}
+          triggerNativeButton={false}
           triggerElement={
             <MenuItem
               closeOnClick={false}
@@ -113,6 +115,7 @@ export function EnvironmentLifecycleItems({
             "The environment is retired and cannot be used again. A managed environment is destroyed with its files; a registered device keeps running outside the Service. Environments in use by a run, or mounted by a session while still usable, cannot be deleted.",
           )}
           danger
+          triggerNativeButton={false}
           triggerElement={
             <MenuItem closeOnClick={false} variant="destructive">
               <TrashIcon aria-hidden="true" />
