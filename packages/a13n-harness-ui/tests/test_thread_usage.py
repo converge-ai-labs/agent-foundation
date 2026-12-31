@@ -33,7 +33,7 @@ from a13n_harness_ui.storage.migration import DatabaseMigrator
 from a13n_harness_ui.storage.models import ThreadRecord, UsageModelRecord
 from a13n_harness_ui.storage.usage import ThreadUsageRepository
 from alembic import command
-from sqlalchemy import MetaData, Table, create_engine, select, text
+from sqlalchemy import DateTime, MetaData, Table, bindparam, create_engine, select, text
 
 pytestmark = pytest.mark.anyio
 _NOW = datetime(2026, 9, 7, tzinfo=UTC)
@@ -1049,9 +1049,18 @@ async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updat
     try:
         with engine.begin() as connection:
             connection.execute(
-                Table("thread", MetaData(), autoload_with=connection)
-                .insert()
-                .values(
+                text("""
+                    INSERT INTO thread (
+                        thread_id, title, archived, metadata_version, created_at, updated_at,
+                        initial_state_schema_version, initial_state_digest
+                    ) VALUES (
+                        :thread_id, :title, :archived, :metadata_version, :created_at, :updated_at,
+                        :initial_state_schema_version, :initial_state_digest
+                    )
+                    """).bindparams(
+                    bindparam("created_at", type_=DateTime()), bindparam("updated_at", type_=DateTime())
+                ),
+                dict(
                     thread_id="thr_root",
                     title="Retain me",
                     archived=False,
@@ -1060,11 +1069,16 @@ async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updat
                     updated_at=_NOW,
                     initial_state_schema_version="1",
                     initial_state_digest="a" * 64,
-                )
+                ),
             )
-            usage = Table("thread_usage", MetaData(), autoload_with=connection)
             connection.execute(
-                usage.insert(),
+                text("""
+                    INSERT INTO thread_usage (
+                        root_thread_id, origin_thread_id, record_id, run_id, descendant, payload_json, observed_at
+                    ) VALUES (
+                        :root_thread_id, :origin_thread_id, :record_id, :run_id, :descendant, :payload_json, :observed_at
+                    )
+                    """).bindparams(bindparam("observed_at", type_=DateTime())),
                 [
                     dict(
                         root_thread_id="thr_root",

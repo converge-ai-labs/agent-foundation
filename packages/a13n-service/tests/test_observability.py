@@ -407,17 +407,21 @@ def test_the_executable_serves_metrics_in_the_prometheus_format() -> None:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    process = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, "-c", EXPORTER, str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-    )
-    try:
-        assert process.stdout is not None and process.stdout.readline().strip() == "ready"
-        with httpx2.Client(trust_env=False) as client:
-            first, second = (client.get(f"http://127.0.0.1:{port}/metrics").text for _ in range(2))
-    finally:
-        assert process.stdin is not None
-        process.stdin.close()
-        process.wait(timeout=10)
+    ) as process:
+        try:
+            assert process.stdout is not None and process.stdout.readline().strip() == "ready"
+            with httpx2.Client(trust_env=False) as client:
+                first, second = (client.get(f"http://127.0.0.1:{port}/metrics").text for _ in range(2))
+        finally:
+            assert process.stdin is not None
+            process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
 
     assert 'a13n_runs_sealed_total{reason="lease_expired",status="failed"} 1.0' in first
     # Buckets sized for seconds, not the OpenTelemetry defaults sized for milliseconds.

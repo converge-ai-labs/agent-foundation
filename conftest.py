@@ -17,7 +17,13 @@ for _name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
+    # pytest-timeout reads its ini setting in its configure hook. Minimal suites
+    # do not load the plugin, so an unconditional ini key warns there.
+    if config.pluginmanager.hasplugin("timeout"):
+        config.inicfg.setdefault("timeout", "120")
+
     if not config.pluginmanager.hasplugin("xdist"):
         config.addinivalue_line("markers", "xdist_group(name): group tests for pytest-xdist worker scheduling")
 

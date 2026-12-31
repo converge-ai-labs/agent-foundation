@@ -204,7 +204,7 @@ class Transcript:
         block_bytes: int | None = None,
         max_rows: int = 4000,
     ) -> None:
-        self._cache_directory = TemporaryDirectory(prefix="a13n-harness-ui-rows-")
+        self._cache_directory: TemporaryDirectory[str] | None = None
         self.max_bytes = max_bytes
         self.max_blocks = max_blocks
         self.block_bytes = min(block_bytes or max_bytes, max_bytes)
@@ -330,10 +330,17 @@ class Transcript:
             block.revision += 1
             self.dirty = True
 
+    def _row_directory(self) -> str:
+        if self._cache_directory is None:
+            self._cache_directory = TemporaryDirectory(prefix="a13n-harness-ui-rows-")
+        return self._cache_directory.name
+
     def close(self) -> None:
         for block in self.blocks.values():
             block.close()
-        self._cache_directory.cleanup()
+        if self._cache_directory is not None:
+            self._cache_directory.cleanup()
+            self._cache_directory = None
 
     def render(self, width: int) -> None:
         width = max(1, min(4096, width))
@@ -533,7 +540,7 @@ class Transcript:
                                                 if start <= a < b <= start + len(text)
                                             ),
                                         ),
-                                        directory=self._cache_directory.name,
+                                        directory=self._row_directory(),
                                         page_size=min(64, max(1, self.max_rows // 2)),
                                     ),
                                 )
@@ -551,7 +558,7 @@ class Transcript:
                     block.close()
                     block.rows = RowStore(
                         rows(source, block.markdown, block.kind, skills=block.skills),
-                        directory=self._cache_directory.name,
+                        directory=self._row_directory(),
                         page_size=min(64, max(1, self.max_rows // 2)),
                     )
                 if isinstance(block.preview_rows, RowStore):
@@ -563,7 +570,7 @@ class Transcript:
                         # wrapping must not discard continuations or later rows.
                         block.preview_rows = RowStore(
                             preview_rows,
-                            directory=self._cache_directory.name,
+                            directory=self._row_directory(),
                             page_size=min(64, max(1, self.max_rows // 2)),
                         )
                     else:

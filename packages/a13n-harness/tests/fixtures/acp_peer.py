@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import traceback
+from atexit import register
 from itertools import count
 from pathlib import Path
 from threading import Thread
@@ -220,6 +221,22 @@ def host_tool(name, arguments, *, qualified=True, call_id=None):
     return output
 
 
+def close_terminal():
+    global TERMINAL
+    terminal, TERMINAL = TERMINAL, None
+    if terminal is None:
+        return
+    with terminal:
+        terminal.stdin.close()
+        try:
+            terminal.wait(5)
+        except subprocess.TimeoutExpired:
+            terminal.kill()
+            raise
+
+
+register(close_terminal)
+
 for line in sys.stdin.buffer:
     frame = json.loads(line)
     method = frame.get("method")
@@ -330,6 +347,7 @@ for line in sys.stdin.buffer:
         if method == "session/load":
             text("OLD TRANSCRIPT")
         if params.get("mcpServers"):
+            close_terminal()
             (MCP,) = params["mcpServers"]
             MCP.setdefault("type", "stdio")
             if MCP["type"] == "stdio":
@@ -1098,6 +1116,4 @@ for line in sys.stdin.buffer:
     else:
         raise AssertionError(frame)
 
-if TERMINAL is not None:
-    TERMINAL.stdin.close()
-    TERMINAL.wait(5)
+close_terminal()
