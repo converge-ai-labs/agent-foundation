@@ -89,7 +89,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-          cache-suffix: py3.13-deploy
+          cache-suffix: py3.13-deploy-${{ matrix.name }}
 
       - name: Set up Helm
         uses: azure/setup-helm@v5
@@ -99,8 +99,8 @@ jobs:
       - name: Install pinned kind and kubectl
         uses: helm/kind-action@v1
         with:
-          version: v0.30.0
-          kubectl_version: v1.34.1
+          version: v0.33.0
+          kubectl_version: v1.36.4
           install_only: true
 
       - name: Download the checkout sandbox image

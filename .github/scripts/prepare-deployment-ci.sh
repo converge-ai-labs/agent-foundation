@@ -3,7 +3,7 @@ set -euo pipefail
 
 create_cluster() {
   kind create cluster --name a13n-local \
-    --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
+    --image kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed \
     --config deploy/kubernetes/kind-local.yaml --wait 5m &&
     kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all --timeout=60s
 }
