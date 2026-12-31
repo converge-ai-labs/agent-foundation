@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -1291,7 +1292,10 @@ async def test_acp_setup_deadline_applies_before_the_prompt(tmp_path, monkeypatc
             blocked_calls += 1
             # Expire the real setup deadline only after the peer receives the unanswered RPC.
             assert deadline is not None
-            deadline.reschedule(asyncio.get_running_loop().time())
+            when = deadline.when()
+            now = asyncio.get_running_loop().time()
+            assert when is not None and math.isfinite(when) and when > now, "Expected an active ACP setup deadline"
+            deadline.reschedule(now)
             return []
 
         return FramePeer(block_rpc)
