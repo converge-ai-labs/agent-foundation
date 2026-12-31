@@ -72,9 +72,10 @@ async def takeover(
             raise conflict("browser", row.id, "browser_viewer_unsupported")
         if row.control != "automation":
             raise conflict("browser", row.id, "browser_control_pending")
-        row.control_expires_at = await now(session) + timedelta(seconds=lease_seconds(runtime, body.lease_seconds))
+        current = await now(session)
+        row.control_expires_at = current + timedelta(seconds=lease_seconds(runtime, body.lease_seconds))
         row.control = "draining"
-        row.control_due_at = None
+        lease = row.control_due_at = current + claim_window(runtime)
         row.episode += 1
         row.controller_id, row.controller_thread_id = actor.id, thread_id
         row.viewer_id = new_object_id("bview")
@@ -89,9 +90,7 @@ async def takeover(
             .values(suppressed=True)
         )
         service.audit(session, actor, row, "takeover")
-    # Readiness may allocate; the browser gate is already closed.
-    await lifecycle.prepare(runtime, workspace_id, browser_id)
-    await reconcile(runtime, workspace_id, browser_id)
+    await reconcile_reserved(runtime, workspace_id, browser_id, lease, prepare=True)
     return await service.get(runtime, actor, workspace_id, browser_id)
 
 
@@ -107,8 +106,18 @@ async def handback(
         if row.control == "automation":
             return Browser.model_validate(row)
         await return_control(session, row)
+        current = await now(session)
+        lease = None
+        # An active provider claim still has to finish. Keep a new return intent due for maintenance.
+        if (
+            row.control == "returning"
+            and (row.control_due_at is None or row.control_due_at <= current)
+            and (row.claim_until is None or row.claim_until <= current)
+        ):
+            lease = row.control_due_at = current + claim_window(runtime)
         service.audit(session, actor, row, "handback")
-    await reconcile(runtime, workspace_id, browser_id)
+    if lease is not None:
+        await reconcile_reserved(runtime, workspace_id, browser_id, lease)
     return await service.get(runtime, actor, workspace_id, browser_id)
 
 
@@ -148,7 +157,7 @@ async def renew(runtime: Runtime, actor: Principal, workspace_id: str, browser_i
             current + timedelta(seconds=lease_seconds(runtime, body.lease_seconds)),
         )
         row.control_expires_at = new_deadline
-        if new_deadline > previous_deadline:
+        if row.control == "human" and new_deadline > previous_deadline:
             row.control_due_at = current
         await session.flush()
         result = Browser.model_validate(row)
@@ -159,7 +168,7 @@ async def return_control(session: AsyncSession, row: BrowserRow, *, may_have_gra
     """Shared manual/expiry intent; only a proven pre-grant cancellation avoids revocation."""
     if row.control == "draining" and row.claim_id is None and row.viewer is None and not may_have_granted:
         row.control = "automation"
-        row.control_expires_at = None
+        row.control_expires_at = row.control_due_at = None
         row.viewer_id = row.controller_id = row.controller_thread_id = None
         row.claim_id = row.claim_until = None
         row.observation_epoch += 1
@@ -188,6 +197,11 @@ def owns_claim(row: BrowserRow, claim: str, generation: int, episode: int, phase
 
 def maintenance_interval(runtime: Runtime) -> float:
     return min(runtime.settings.providers.operation_scan_seconds, 5.0)
+
+
+def claim_window(runtime: Runtime) -> timedelta:
+    # Provider open and operation have separate budgets; close is shielded for 10s.
+    return timedelta(seconds=2 * runtime.settings.providers.operation_seconds + 25)
 
 
 def recovery_window(runtime: Runtime) -> timedelta:
@@ -242,13 +256,53 @@ async def controller_allowed(session: AsyncSession, runtime: Runtime, row: Brows
     return True
 
 
-async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease: datetime | None = None) -> None:
+async def reconcile_reserved(
+    runtime: Runtime, workspace_id: str, browser_id: str, lease: datetime, *, prepare: bool = False
+) -> None:
+    try:
+        # Readiness may allocate; the Browser gate and dispatch reservation are already committed.
+        if prepare:
+            await lifecycle.prepare(runtime, workspace_id, browser_id)
+        await reconcile(runtime, workspace_id, browser_id, lease=lease)
+    finally:
+        async with transaction(runtime.storage) as session:
+            row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
+            if row.control_due_at == lease:
+                current = await now(session)
+                row.control_due_at = next_control_due(runtime, row, current)
+
+
+def next_control_due(runtime: Runtime, row: BrowserRow, current: datetime) -> datetime | None:
+    if row.control == "automation" or row.status in {"deleted", "lost", "deleting"}:
+        return None
+    retry = current + timedelta(seconds=maintenance_interval(runtime))
+    if row.claim_until is not None and row.claim_until > current:
+        return row.claim_until
+    if row.control == "human" and row.viewer and row.control_expires_at:
+        grant = BrowserViewer.model_validate(lifecycle.reveal(runtime, row, "viewer", row.viewer))
+        due = min(current + timedelta(seconds=30), row.control_expires_at)
+        if grant.expires_at < row.control_expires_at:
+            due = min(due, max(retry, grant.expires_at - recovery_window(runtime)))
+        return due
+    return retry
+
+
+async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, *, lease: datetime | None = None) -> None:
     claim = new_object_id("bclaim")
     from a13n_service.runs.browsers.geometry import record
 
     async with transaction(runtime.storage) as session:
         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
         current = await now(session)
+        if lease is not None and (row.control_due_at != lease or lease <= current):
+            return
+        if (
+            row.control in {"draining", "returning"}
+            and row.control_due_at is not None
+            and row.control_due_at > current
+            and row.control_due_at != lease
+        ):
+            return
         if (
             row.claim_id is not None
             and row.claim_until is not None
@@ -288,15 +342,6 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                     return
         if row.status != "ready" or row.control == "automation":
             return
-        # Only the dispatcher that leased an already-due retry may bypass its reservation.
-        if (
-            row.control == "returning"
-            and row.failure == "browser_viewer_revoke_failed"
-            and row.control_due_at is not None
-            and row.control_due_at > current
-            and row.control_due_at != lease
-        ):
-            return
         if row.claim_until is not None and row.claim_until > current:
             return
         selected = await lifecycle.target(session, runtime, row)
@@ -305,8 +350,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
         assert grant_id is not None and selected.state is not None
         deadline = row.control_expires_at
         row.claim_id = claim
-        # Provider open and operation each have a separate budget; close is shielded for 10s.
-        row.claim_until = current + timedelta(seconds=2 * runtime.settings.providers.operation_seconds + 25)
+        row.claim_until = current + claim_window(runtime)
     granted: ViewerGrant | None = None
     geometry = None
     failure = None
@@ -411,7 +455,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
         row.viewer = None
         row.viewer_id = row.controller_id = row.controller_thread_id = None
         row.control = "automation"
-        row.control_expires_at = None
+        row.control_expires_at = row.control_due_at = None
         row.observation_epoch += 1
         row.last_used_at = await now(session)
         for registration in await session.scalars(
