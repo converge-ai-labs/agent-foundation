@@ -17,6 +17,7 @@ from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from fastmcp import Client
 from fastmcp.client.transports import ClientTransport
 from mcp.types import Tool
+from pydantic_ai._run_context import set_current_run_context
 from pydantic_ai.capabilities import AbstractCapability, Toolset
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.mcp import MCPAppToolResult
@@ -169,7 +170,8 @@ async def open_connections(
                 async with lock:
                     if entered is None:
                         assert prepared is not None
-                        entered = await stack.enter_async_context(prepared)
+                        with set_current_run_context(None):
+                            entered = await stack.enter_async_context(prepared)
                     # A ready client that disconnected is never reopened here.
                     return entered
 

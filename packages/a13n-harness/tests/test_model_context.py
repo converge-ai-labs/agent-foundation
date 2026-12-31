@@ -1015,3 +1015,35 @@ async def test_request_tail_follows_late_input_and_is_observed_once_per_step(mon
     assert await coordinator.before_model_request(ctx, before) is before
     assert await coordinator.prepare_model_request(ctx, before) is before
     assert coordinator.get_wrapper_model(model) is None
+
+
+def test_model_context_does_not_import_anthropic_until_a_model_is_used():
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent("""
+            import sys
+            from a13n_harness.model_context import _is_anthropic_model
+            from pydantic_ai.models.test import TestModel
+
+            assert not any(name == "anthropic" or name.startswith("anthropic.") for name in sys.modules)
+            assert "pydantic_ai.models.anthropic" not in sys.modules
+            assert not _is_anthropic_model(TestModel())
+
+            from pydantic_ai.models.anthropic import AnthropicModel
+            from pydantic_ai.providers.anthropic import AnthropicProvider
+
+            model = AnthropicModel("test", provider=AnthropicProvider(api_key="test"))
+            assert _is_anthropic_model(model)
+        """),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

@@ -5,12 +5,14 @@ import os
 import ssl
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpcore2
 import httpx2
 import pytest
 from a13n_harness import RunConfiguration
+from a13n_harness.models.transport import ContextFreeHTTPTransport
 from a13n_harness.providers.endpoint_policy import EndpointPolicy, EndpointPolicyError
 from a13n_service.infra import outbound
 from a13n_service.infra.errors import ServiceError
@@ -230,7 +232,8 @@ async def test_service_applies_operator_tls_to_both_direct_and_proxy_pools(
         proxy = client._transport_for_url(httpx2.URL("https://target.test"))
         assert direct is not proxy
         for transport in (direct, proxy):
-            context = transport._pool._ssl_context
+            assert isinstance(transport, ContextFreeHTTPTransport)
+            context = transport._transport._pool._ssl_context
             assert context.verify_mode == getattr(ssl, verify_mode)
             assert context.check_hostname is (verify_mode == "CERT_REQUIRED")
 
@@ -244,3 +247,78 @@ async def test_external_envd_verification_uses_guarded_transport(clean_environme
             await verify(server, "test-credential", EndpointPolicy(), device_id=None)
     assert refused.value.code == "provider_endpoint_denied"
     assert requests == []
+
+
+@pytest.mark.parametrize("proxied", [False, True])
+async def test_open_http_releases_run_context_before_cancelled_timers_expire(monkeypatch, proxied):
+    import gc
+    from weakref import ref
+
+    from pydantic_ai import RunContext
+    from pydantic_ai._run_context import get_current_run_context, set_current_run_context
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.usage import RunUsage
+
+    # Cancelled timeouts stay in asyncio's heap behind one live handle.
+    earlier = asyncio.get_running_loop().call_later(60, lambda: None)
+    try:
+        async with proxy_server() as (origin, _):
+            target = origin
+            if proxied:
+                monkeypatch.setenv("HTTP_PROXY", origin)
+                target = "http://target.test"
+            run = RunContext(deps=None, model=TestModel(), usage=RunUsage())
+            run_ref = ref(run)
+            policy = EndpointPolicy(configuration=RunConfiguration(private_network_access="allow_local"))
+            with set_current_run_context(run):
+                async with open_http(policy, timeout=300, max_bytes=4) as client:
+                    assert (await client.get(target)).content == b"body"
+                    assert get_current_run_context() is run
+            del run
+            gc.collect()
+            assert run_ref() is None
+    finally:
+        earlier.cancel()
+
+
+def test_outbound_reuses_os_ca_file_context_and_reloads_when_changed(tmp_path, monkeypatch):
+    import certifi
+
+    cafile = tmp_path / "certs.pem"
+    cafile.write_bytes(Path(certifi.where()).read_bytes())
+    monkeypatch.setattr(outbound.sys, "platform", "linux")
+    monkeypatch.setattr(outbound, "outbound_tls_verify", lambda: True)
+    paths = ssl.get_default_verify_paths()._replace(openssl_cafile=str(cafile), openssl_capath=None)
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "ignored.pem"))
+
+    first = outbound.outbound_ssl_context()
+    assert first.check_hostname and first.verify_mode == ssl.CERT_REQUIRED
+    assert first is outbound.outbound_ssl_context()
+    stamp = cafile.stat().st_mtime_ns
+    os.utime(cafile, ns=(stamp, stamp + 1_000_000_000))
+    assert first is not outbound.outbound_ssl_context()
+
+
+def test_cached_os_roots_refresh_when_a_hash_directory_entry_changes(tmp_path, monkeypatch):
+    import certifi
+
+    cafile = tmp_path / "roots.pem"
+    cafile.write_bytes(Path(certifi.where()).read_bytes())
+    capath = tmp_path / "certs"
+    capath.mkdir()
+    root = capath / "abcdef12.0"
+    monkeypatch.setattr(outbound.sys, "platform", "linux")
+    paths = ssl.get_default_verify_paths()._replace(openssl_cafile=str(cafile), openssl_capath=str(capath))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: paths)
+
+    empty = outbound.outbound_ssl_context(verify=True)
+    root.write_bytes(b"original")  # OpenSSL loads hash entries lazily on connection.
+    before = outbound.outbound_ssl_context(verify=True)
+    assert before is not empty and before is outbound.outbound_ssl_context(verify=True)
+    root.write_bytes(b"replacement")
+    changed = outbound.outbound_ssl_context(verify=True)
+    assert changed is not before
+    root.unlink()
+    reloaded = outbound.outbound_ssl_context(verify=True)
+    assert reloaded is not changed and reloaded is not empty

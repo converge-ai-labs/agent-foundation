@@ -14,7 +14,7 @@ from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError
 
 from .conftest import domain_http
@@ -180,7 +180,7 @@ def assert_imported_wire_order(request):  # type: ignore[no-untyped-def]
 async def _history(service, thread_id: str) -> list:  # type: ignore[no-untyped-def]
     """The imported history as stored; no view returns it."""
     async with transaction(service.runtime.storage) as session:
-        return (await session.get_one(ThreadRow, thread_id)).message_history
+        return (await session.execute(select(ThreadRow.message_history).where(ThreadRow.id == thread_id))).scalar_one()
 
 
 async def test_import_is_initial_only_and_fork_inherits_checkpoint(service, scripted_model, runs_kit):  # type: ignore[no-untyped-def]

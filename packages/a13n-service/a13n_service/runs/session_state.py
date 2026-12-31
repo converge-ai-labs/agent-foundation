@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import aliased
 
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.reads import UnavailableConfiguration
@@ -129,11 +129,7 @@ async def versions(session: AsyncSession, sessions: Sequence[tuple[str, str]]) -
 
 
 async def states(session: AsyncSession, thread_ids: Sequence[str]) -> dict[str, ThreadState]:
-    threads = (
-        await session.scalars(
-            select(ThreadRow).options(defer(ThreadRow.message_history)).where(ThreadRow.id.in_(thread_ids))
-        )
-    ).all()
+    threads = (await session.scalars(select(ThreadRow).where(ThreadRow.id.in_(thread_ids)))).all()
     current = [thread.current_run_id for thread in threads if thread.current_run_id is not None]
     named = {*current, *(thread.last_run_id for thread in threads if thread.last_run_id is not None)}
     rows = (await session.scalars(select(RunRow).where(RunRow.id.in_(named)))).all()

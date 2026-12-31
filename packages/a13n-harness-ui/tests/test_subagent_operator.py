@@ -105,9 +105,11 @@ async def test_saved_children_with_retired_composition_fields_remain_inspectable
         assert await store.objects.read(envelope.ref) == envelope
 
 
-async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(tmp_path: Path) -> None:
+async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(tmp_path: Path, monkeypatch) -> None:
+    from weakref import ref
+
     from a13n_harness import HarnessState
-    from a13n_harness_ui.composition import AgentCompositionResolver
+    from a13n_harness_ui.composition import AgentCompositionResolver, ResolvedRunComposition
     from a13n_harness_ui.configuration import load_harness_ui_configuration
     from a13n_harness_ui.storage.contracts import StoredChildCheckpoint
 
@@ -180,8 +182,32 @@ async def test_latest_child_pages_keep_current_segments_ahead_of_older_history(t
             agent_reconstructor=unavailable,
             environment_service=unavailable,
         )
+        first_for_children = store.child_executions.first_for_children
+        batches = []
+
+        async def batch(child_ids):
+            ids = tuple(child_ids)
+            batches.append(ids)
+            return await first_for_children(ids)
+
+        monkeypatch.setattr(store.child_executions, "first_for_children", batch)
+        read_model = type(store.objects).read_model
+        composition_refs = []
+
+        async def watch_compositions(objects, reference, model_type, *args, **kwargs):
+            value = await read_model(objects, reference, model_type, *args, **kwargs)
+            if model_type is ResolvedRunComposition:
+                assert all(previous() is None for previous in composition_refs)
+                composition_refs.append(ref(value))
+            return value
+
+        monkeypatch.setattr(type(store.objects), "read_model", watch_compositions)
         history = await operator.query_child_executions(parent_thread_id="thread_parent", limit=100)
         assert "execution-resumed" not in {item.execution_id for item in history.executions}
+        assert len(batches) == 1 and len(batches[0]) == 100
+        assert len(composition_refs) == 100
+        assert await operator.query_child_executions(parent_thread_id="thread_parent", limit=100) == history
+        assert batches[-1] == ()
 
         first = await operator.query_child_executions(parent_thread_id="thread_parent", limit=100, latest=True)
         second = await operator.query_child_executions(
@@ -393,7 +419,17 @@ async def test_child_finalization_failure_preserves_checkpoint_without_success(
         done=Event(),
         display=CompactChildDisplay(),
     )
+    observer = subagent_module.HarnessAguiStreamObserver
+    observed = []
+
+    def capture_observer(**kwargs):
+        result = observer(**kwargs)
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(subagent_module, "HarnessAguiStreamObserver", capture_observer)
     await operator._execute_segment(prepared, active, INVALID_SPAN)
+    assert len(observed) == 1 and observed[0].event_count == 0
     finish.assert_awaited_once()
     outcome = finish.await_args.kwargs
     assert outcome["checkpoint"] == checkpoint

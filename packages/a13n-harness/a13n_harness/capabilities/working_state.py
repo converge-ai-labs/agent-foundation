@@ -43,6 +43,7 @@ WORKING_STATE_CAPABILITY_ID = "a13n.working-state"
 _WORKING_STATE_VERSION = "1"
 _TASK_ID_PATTERN = re.compile(r"^task-([1-9][0-9]*)$")
 _JSON_OBJECT_ADAPTER = TypeAdapter(dict[str, JsonValue])
+_NOTES_ADAPTER = TypeAdapter(dict[str, str])
 _EMPTY_JSON_OBJECT = _JSON_OBJECT_ADAPTER.dump_json({})
 _MAX_TASK_SUBJECT_LENGTH = 512
 _MAX_TASK_DESCRIPTION_LENGTH = 16 * 1024
@@ -196,15 +197,16 @@ class WorkingState(BaseModel):
     @field_validator("notes_json", mode="before")
     @classmethod
     def _encode_notes(cls, value: Any) -> bytes:
-        adapter = TypeAdapter(dict[str, str])
-        notes = adapter.validate_json(value) if isinstance(value, bytes) else adapter.validate_python(value)
+        notes = (
+            _NOTES_ADAPTER.validate_json(value) if isinstance(value, bytes) else _NOTES_ADAPTER.validate_python(value)
+        )
         if len(notes) > _MAX_NOTES:
             raise ValueError("working state contains too many notes")
         if any(not key.strip() or "\x00" in key or len(key) > _MAX_NOTE_KEY_LENGTH for key in notes):
             raise ValueError("note keys must be bounded, non-blank, and must not contain NUL")
         if any("\x00" in note or len(note) > _MAX_NOTE_VALUE_LENGTH for note in notes.values()):
             raise ValueError("note values must be bounded and must not contain NUL")
-        return adapter.dump_json(notes)
+        return _NOTES_ADAPTER.dump_json(notes)
 
     @model_validator(mode="after")
     def _validate_task_mode(self) -> WorkingState:
@@ -220,7 +222,7 @@ class WorkingState(BaseModel):
         """Return detached note values."""
         if not isinstance(self.notes_json, bytes):
             raise AssertionError("Working-state notes must be normalized to bytes")
-        return TypeAdapter(dict[str, str]).validate_json(self.notes_json)
+        return _NOTES_ADAPTER.validate_json(self.notes_json)
 
 
 @dataclass(frozen=True, slots=True)

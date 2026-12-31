@@ -198,7 +198,9 @@ class ThreadRow(AppOwned, Stamped, Base):
     origin_tool_call_id: Mapped[str | None]
     # JSON preserves nested key order: native tool parts render objects into model-visible strings.
     # Imported model context is immutable and distinct from checkpoints and executed facts.
-    message_history: Mapped[list] = mapped_column(JSON, default=list, server_default=text("'[]'::jsonb"))
+    message_history: Mapped[list] = mapped_column(
+        JSON, default=list, server_default=text("'[]'::jsonb"), deferred=True, deferred_raiseload=True
+    )
     # The name of the async subagent edge that spawned a child thread, as its parent's graph declared it then.
     subagent: Mapped[str | None]
     agent_snapshot: Mapped[dict | None] = mapped_column(JSONB)

@@ -849,3 +849,41 @@ async def test_native_mcp_app_metadata_survives_parallel_calls_and_state_roundtr
     # The embedded Harness preserves the public payload for its own Host.
     state = HarnessState.model_validate_json(result.state.model_dump_json())
     assert state == result.state
+
+
+@pytest.mark.anyio
+async def test_started_mcp_session_does_not_keep_launching_run_context_alive():
+    import gc
+    from weakref import ref
+
+    from fastmcp import Client, FastMCP
+    from pydantic_ai._run_context import get_current_run_context, set_current_run_context
+    from pydantic_ai.mcp import MCPToolset
+
+    deps = _MCPContextDeps()
+    deps._mcp_startups = {}
+    client = Client(FastMCP("retention"))
+
+    async def prepare(ctx):
+        assert ctx.deps is deps
+
+        async def factory():
+            return MCPToolset(client, id="retention")
+
+        return factory
+
+    run_ctx = _run_context(deps)
+    weak_run = ref(run_ctx)
+    server = mcp.MCPServer(id="retention", prepare=prepare)
+    try:
+        with set_current_run_context(run_ctx):
+            await server.for_run(run_ctx)
+            assert get_current_run_context() is run_ctx
+        assert client.is_connected()
+        del run_ctx
+        gc.collect()
+        assert weak_run() is None
+        assert client.is_connected()
+    finally:
+        for cleanup in deps._cleanups.values():
+            await cleanup()

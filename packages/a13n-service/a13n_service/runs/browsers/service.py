@@ -328,7 +328,7 @@ async def bind(
 ) -> int:
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
-        thread = await get_thread(session, workspace_id, thread_id, lock="acceptance", history=False)
+        thread = await get_thread(session, workspace_id, thread_id, lock="acceptance")
         require_open(thread)
         previous = await desired_bindings(session, thread.id)
         require_match(if_match, thread.id, thread.version)

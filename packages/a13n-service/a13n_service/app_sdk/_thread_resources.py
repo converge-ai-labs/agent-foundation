@@ -61,7 +61,7 @@ async def _lock_shared_tree(session: AsyncSession, root: ThreadRow) -> list[Thre
             )
         ).all()
         for child_id in children:
-            child = await get_thread(session, root.workspace_id, child_id, lock="acceptance", history=False)
+            child = await get_thread(session, root.workspace_id, child_id, lock="acceptance")
             # Dynamic children always inherit their parent Run's mounts and have no named edge.
             if (
                 child.agent_snapshot is not None
@@ -192,7 +192,7 @@ async def update_thread_resources(
     actor = await run_actor(session, runtime, scope, principal_id)
     if isinstance(environment_id, str) and isinstance(environment_template_id, str):
         raise invalid("environment_template_id", "mutually_exclusive_with_environment_id")
-    root = await get_thread(session, workspace_id, root_thread_id, lock="acceptance", history=False)
+    root = await get_thread(session, workspace_id, root_thread_id, lock="acceptance")
     if root.app_id != app_id:
         raise conflict("thread", root.id, "app_owner_mismatch")
     require_open(root)
@@ -290,7 +290,7 @@ async def update_app_egress_secrets(
     removals = set(remove_envs)
     if len(upserts) != len(set_secrets) or upserts.keys() & removals:
         raise invalid("set_secrets", "Credential names must be unique and cannot also be removed")
-    root = await get_thread(session, workspace_id, root_thread_id, lock="acceptance", history=False)
+    root = await get_thread(session, workspace_id, root_thread_id, lock="acceptance")
     if root.app_id != app_id:
         raise conflict("thread", root.id, "app_owner_mismatch")
     require_open(root)

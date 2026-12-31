@@ -8,7 +8,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
-from typing import Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, WrapModelRequestHandler
@@ -29,7 +29,6 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import Model, ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models._prompt_cache import snap_cache_setting, split_cache_setting
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import CacheConfig, ModelSettings, merge_model_settings
 
@@ -45,6 +44,9 @@ from a13n_harness.context import AgentContext
 from a13n_harness.context_breakdown import ContextGroupName
 from a13n_harness.errors import DefinitionError
 from a13n_harness.events import input_events
+
+if TYPE_CHECKING:
+    from pydantic_ai.models.anthropic import AnthropicModelSettings
 
 MODEL_CONTEXT_COORDINATOR_CAPABILITY_ID = "a13n.model-context-coordinator"
 _MAX_BLOCKS = 128
@@ -564,6 +566,13 @@ def _is_openai_responses_model(model: Model) -> bool:
     return isinstance(responses_model, type) and isinstance(model, responses_model)
 
 
+def _is_anthropic_model(model: Model) -> bool:
+    # Any live Anthropic instance has already loaded its defining module.
+    module = sys.modules.get("pydantic_ai.models.anthropic")
+    anthropic_model = getattr(module, "AnthropicModel", None)
+    return isinstance(anthropic_model, type) and isinstance(model, anthropic_model)
+
+
 def _requires_retained_request_context(request: ModelRequestContext) -> bool:
     """Whether the serving model binds continuation or encrypted reasoning to the sent tail."""
     model = _unwrap_model(request.model)
@@ -576,7 +585,7 @@ def _requires_retained_request_context(request: ModelRequestContext) -> bool:
             or effective.get("openai_previous_response_id") is not None
             or bool(model.profile.get("openai_supports_encrypted_reasoning_content", False))
         )
-    if isinstance(model, AnthropicModel):
+    if _is_anthropic_model(model):
         return effective.get("anthropic_previous_message_id") is not None
     return getattr(model, "system", None) == "xai" and effective.get("xai_previous_response_id") is not None
 
@@ -609,9 +618,9 @@ def _request_tail_cache(request: ModelRequestContext) -> tuple[CachePoint | None
     """Move Anthropic's rolling breakpoint ahead of the transient text."""
     model = _unwrap_model(request.model)
     settings = request.model_settings
-    if not isinstance(model, AnthropicModel):
+    if not _is_anthropic_model(model):
         return None, settings
-    effective = cast(AnthropicModelSettings, merge_model_settings(request.model.settings, settings) or {})
+    effective = cast("AnthropicModelSettings", merge_model_settings(request.model.settings, settings) or {})
     overrides: AnthropicModelSettings
     if any(
         key in effective

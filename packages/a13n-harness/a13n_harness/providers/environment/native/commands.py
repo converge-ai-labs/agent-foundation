@@ -26,6 +26,10 @@ from a13n_harness.providers.environment.native.configuration import CommandConfi
 # Native exec returns the bounded stdout of one helper, with no retry after dispatch.
 type Execute = Callable[[list[str], float], Awaitable[str]]
 _OBJECT = TypeAdapter(dict[str, JsonValue])
+_TEXT = TypeAdapter(str)
+_INTEGER = TypeAdapter(int)
+_BOOLEAN = TypeAdapter(bool)
+_PRODUCED = TypeAdapter(tuple[int, int])
 
 
 class FileTransfer(Protocol):
@@ -96,7 +100,7 @@ class NativeCommands:
 
     async def read_range(self, path: str, offset: int, length: int) -> bytes:
         value = await self.files("resolve", {"path": path, "regular_file": True})
-        native = TypeAdapter(str).validate_python(value["path"])
+        native = _TEXT.validate_python(value["path"])
         return await collect_range(self.read_stream(native), offset, length)
 
     async def write_stream(self, path: str, source: BinaryIO) -> None:
@@ -109,7 +113,7 @@ class NativeCommands:
             "print(json.dumps({'mode':stat.S_IMODE(s.st_mode),'uid':s.st_uid}))",
             {"path": path},
         )
-        mode = TypeAdapter(int).validate_python(before["mode"])
+        mode = _INTEGER.validate_python(before["mode"])
         await transfer.write_stream(path, source, mode=mode)
         await self.helper(
             "import json,os,stat,sys; r=json.loads(sys.argv[1]); s=os.lstat(r['path']); "
@@ -167,9 +171,9 @@ class NativeCommands:
         try:
             stdout = base64.b64decode(str(value["stdout"]), validate=True)
             stderr = base64.b64decode(str(value["stderr"]), validate=True)
-            produced = TypeAdapter(tuple[int, int]).validate_python(value["produced"])
-            exit_code = TypeAdapter(int).validate_python(value["exit_code"])
-            timed_out = TypeAdapter(bool).validate_python(value["timed_out"])
+            produced = _PRODUCED.validate_python(value["produced"])
+            exit_code = _INTEGER.validate_python(value["exit_code"])
+            timed_out = _BOOLEAN.validate_python(value["timed_out"])
         except (ValueError, KeyError):
             raise EnvironmentError("Invalid command response.", code="environment_provider_failure") from None
         if request.output_policy.overflow == "fail" and any(n > limit for n in produced):

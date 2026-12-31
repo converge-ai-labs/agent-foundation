@@ -8,6 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Literal
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.commands import (
     BoundProcessHandle,
     CommandRequest,
@@ -265,7 +266,7 @@ class E2BProcesses:
         stdout_offset, stderr_offset = stdout_start_offset or 0, stderr_start_offset or 0
         if wait_seconds and stdout_offset == observation.stdout_end and stderr_offset == observation.stderr_end:
             with suppress(TimeoutError):
-                async with asyncio.timeout(wait_seconds):
+                async with context_free_timeout(wait_seconds):
                     while (
                         not observation.closed
                         and observation.terminal is None
@@ -307,7 +308,7 @@ class E2BProcesses:
         try:
             # The budget includes native inspection and stream attachment, not
             # just waiting for output. Output closure is not process completion.
-            async with asyncio.timeout(timeout_seconds):
+            async with context_free_timeout(timeout_seconds):
                 info = await self.inspect(handle)
                 if info.status.phase in {"exited", "missing"}:
                     return info
@@ -328,7 +329,7 @@ class E2BProcesses:
                     else:
                         observation.changed.clear()
                         try:
-                            async with asyncio.timeout(delay):
+                            async with context_free_timeout(delay):
                                 await observation.changed.wait()
                         except TimeoutError:
                             pass

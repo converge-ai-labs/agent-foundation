@@ -4,12 +4,14 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
 import httpx2
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
 from a13n_harness.environment.errors import EnvironmentProviderOutcomeCertainty as Certainty
 from a13n_harness.http import outbound_tls_verify
 from a13n_harness.providers.environment.native.errors import failure
+
+_JSON_ADAPTER = TypeAdapter(JsonValue)
 
 
 class NativeHTTP:
@@ -105,10 +107,8 @@ class NativeHTTP:
                     raise response_invalid(self.key, mutation=is_mutation(method, params))
             if not data:
                 return None
-            from pydantic import TypeAdapter
-
             try:
-                return TypeAdapter(JsonValue).validate_json(data)
+                return _JSON_ADAPTER.validate_json(data)
             except ValueError:
                 raise response_invalid(self.key, mutation=is_mutation(method, params)) from None
 

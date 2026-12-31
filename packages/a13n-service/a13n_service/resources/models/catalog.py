@@ -9,7 +9,9 @@ is retried for a read at least `RETRY_SECONDS` later.
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from time import monotonic
+from typing import Protocol
 
 import anyio
 from a13n_harness import ModelCapability, model_catalog_updates
@@ -61,12 +63,16 @@ def catalog_channels(definitions: Iterable[ModelProviderDefinition]) -> frozense
     return frozenset(channel for definition in definitions for channel in definition.catalog_providers)
 
 
+class CatalogReader(Protocol):
+    async def read(self) -> ModelCatalog: ...
+
+
 async def read_scoped_catalog(
     storage: Storage,
     actor: Principal,
     workspace_id: str,
     registry: Registry,
-    catalog: "ModelsDevCatalog",
+    catalog: CatalogReader,
     *,
     provider: str | None = None,
     model: str | None = None,
@@ -79,18 +85,23 @@ async def read_scoped_catalog(
         if provider_available(registry, "model", definition.type, selection):
             for channel in definition.catalog_providers:
                 channels[channel].append(definition)
-    snapshot = await catalog.read()
+    if isinstance(catalog, ModelsDevCatalog):
+        snapshot = await catalog.read_enriched()
+        official = None
+    else:
+        snapshot = await catalog.read()
+        official = get_official_model_catalog()
 
     def project() -> ModelCatalog:
-        official = get_official_model_catalog()
         items = []
-        for entry in snapshot.items:
-            channel, name = entry.ref.provider, entry.ref.model
+        for item in snapshot.items:
+            channel, name = item.ref.provider, item.ref.model
             if channel not in channels or (provider is not None and channel != provider):
                 continue
             if model is not None and name != model:
                 continue
-            item = _with_official_characteristics(official, entry)
+            if official is not None:
+                item = _with_official_characteristics(official, item)
             if item.model_api is None:
                 facts = _narrow_provider_characteristics(item.characteristics, name, channels[channel])
                 if facts is not item.characteristics:
@@ -190,6 +201,18 @@ def _with_official_characteristics(official: OfficialModelCatalog, entry: Catalo
     return entry.model_copy(update={"characteristics": HarnessModelCharacteristics.model_validate(facts)})
 
 
+@dataclass(frozen=True, slots=True)
+class _CatalogSnapshot:
+    source: ModelCatalog
+    official: OfficialModelCatalog
+    enriched: ModelCatalog
+
+
+def _enrich(source: ModelCatalog, official: OfficialModelCatalog) -> _CatalogSnapshot:
+    items = [_with_official_characteristics(official, item) for item in source.items]
+    return _CatalogSnapshot(source, official, source.model_copy(update={"items": items}))
+
+
 class ModelsDevCatalog:
     """Owned by an API-serving process, whose lifespan runs `run`; `url` is the catalog document's."""
 
@@ -203,6 +226,8 @@ class ModelsDevCatalog:
     ):
         self.channels, self.policy, self.url, self.clock = channels, policy, url, clock
         self.catalog = ModelCatalog(items=[], status="unavailable")
+        self._snapshot: _CatalogSnapshot | None = None
+        self._snapshot_lock = anyio.Lock()
         self.refresh_after = 0.0
         # `due` is set by a read that finds the catalog old; `refreshed` when the refresh it asked for has ended.
         self.due = anyio.Event()
@@ -228,6 +253,21 @@ class ModelsDevCatalog:
                 ]
             }
         )
+
+    async def read_enriched(self) -> ModelCatalog:
+        """Overlay each official revision once, including refreshes independent of models.dev."""
+        await self.read()
+        official = get_official_model_catalog()
+        snapshot = self._snapshot
+        if snapshot is not None and snapshot.source is self.catalog and snapshot.official is official:
+            return snapshot.enriched
+        async with self._snapshot_lock:
+            # Recheck after waiting for a concurrent read or models.dev refresh.
+            source, official = self.catalog, get_official_model_catalog()
+            snapshot = self._snapshot
+            if snapshot is None or snapshot.source is not source or snapshot.official is not official:
+                snapshot = self._snapshot = await to_thread.run_sync(_enrich, source, official)
+            return snapshot.enriched
 
     async def characteristics(
         self, definition: ModelProviderDefinition, models: tuple[str, ...]
@@ -263,8 +303,13 @@ class ModelsDevCatalog:
                 async with open_http(self.policy, timeout=FETCH_SECONDS, max_bytes=MAX_BYTES) as client:
                     response = await client.get(self.url)
             response.raise_for_status()
+
             # Decoding and reading a few megabytes would stall the event loop.
-            items = await to_thread.run_sync(parse_catalog, response.content, self.channels)
+            def prepare() -> _CatalogSnapshot:
+                items = parse_catalog(response.content, self.channels)
+                return _enrich(ModelCatalog(items=items, status="ready"), get_official_model_catalog())
+
+            snapshot = await to_thread.run_sync(prepare)
         except Exception as error:
             # The refresh task outlives any one failure, whatever it is.
             logger.warning(
@@ -272,8 +317,10 @@ class ModelsDevCatalog:
                 extra={"error_type": type(error).__name__, "exception_details": exception_details(error)},
             )
             status = "unavailable" if self.catalog.status == "unavailable" else "stale"
-            self.catalog = self.catalog.model_copy(update={"status": status})
-            self.refresh_after = self.clock() + RETRY_SECONDS
+            async with self._snapshot_lock:
+                self.catalog = self.catalog.model_copy(update={"status": status})
+                self.refresh_after = self.clock() + RETRY_SECONDS
         else:
-            self.catalog = ModelCatalog(items=items, status="ready")
-            self.refresh_after = self.clock() + REFRESH_SECONDS
+            async with self._snapshot_lock:
+                self.catalog, self._snapshot = snapshot.source, snapshot
+                self.refresh_after = self.clock() + REFRESH_SECONDS

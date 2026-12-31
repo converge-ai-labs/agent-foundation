@@ -23,7 +23,7 @@ ToolPrefix = Annotated[
         strict=True, min_length=1, max_length=MAX_TOOL_PREFIX_LENGTH, pattern=r"^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*$"
     ),
 ]
-_TOOL_PREFIX = TypeAdapter(ToolPrefix)
+_TOOL_PREFIX_ADAPTER = TypeAdapter(ToolPrefix)
 RESERVED_TOOL_PREFIXES = frozenset({"files", "shell", "computer", "browser", "web", "memory", "assets", "platform"})
 
 
@@ -96,7 +96,7 @@ class BoundedPrefixToolset[DepsT](WrapperToolset[DepsT]):
         self, wrapped: AbstractToolset[DepsT], prefix: str, *, max_length: int = MAX_FLAT_TOOL_NAME_LENGTH
     ) -> None:
         super().__init__(wrapped)
-        self.prefix = _TOOL_PREFIX.validate_python(prefix)
+        self.prefix = _TOOL_PREFIX_ADAPTER.validate_python(prefix)
         self.max_length = max_length
 
     @property

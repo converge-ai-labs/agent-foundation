@@ -19,7 +19,6 @@ from sqlalchemy import (
     delete,
     exists,
     func,
-    inspect,
     literal_column,
     or_,
     select,
@@ -390,24 +389,80 @@ def _family_members(session: Session, root_ids: tuple[str, ...]) -> dict[str, st
     return root_by_thread
 
 
+# Activity lists compare detached SQL values on a cache hit. The projection
+# covers the Thread summary and does not load ACP state, external context, or
+# storage-only search and retention fields.
+_ACTIVITY_THREAD_COLUMNS = (
+    ThreadRecord.thread_id,
+    ThreadRecord.memory_scope,
+    ThreadRecord.app_id,
+    ThreadRecord.app_key,
+    ThreadRecord.schedule_id,
+    ThreadRecord.schedule_occurrence_id,
+    ThreadRecord.hidden,
+    ThreadRecord.parent_thread_id,
+    ThreadRecord.created_at,
+    ThreadRecord.updated_at,
+    ThreadRecord.metadata_version,
+    ThreadRecord.title,
+    ThreadRecord.first_input,
+    ThreadRecord.latest_input,
+    ThreadRecord.latest_reply,
+    ThreadRecord.reply_kind,
+    ThreadRecord.activity_at,
+    ThreadRecord.touched_at,
+    ThreadRecord.archived,
+    ThreadRecord.archived_at,
+    ThreadRecord.starred,
+    ThreadRecord.pinned_at,
+    ThreadRecord.unread,
+    ThreadRecord.read_state_version,
+    ThreadRecord.history_revision,
+    ThreadRecord.initial_state_schema_version,
+    ThreadRecord.initial_state_digest,
+    ThreadRecord.continuation_schema_version,
+    ThreadRecord.continuation_digest,
+    ThreadRecord.read_model_schema_version,
+    ThreadRecord.read_model_digest,
+    ThreadRecord.read_model_json,
+    ThreadRecord.git_branch_snapshot,
+    ThreadRecord.last_execution_json,
+    ThreadRecord.completion_version,
+    ThreadRecord.completion_run_id,
+    ThreadRecord.completion_digest,
+    ThreadRecord.completed_at,
+)
+_ACTIVITY_CONFIGURATION_COLUMNS = (
+    ThreadConfigurationRecord.thread_id,
+    *(column for column in ThreadConfigurationRecord.__table__.columns if column.key != "thread_id"),
+)
+_ACTIVITY_THREAD_KEYS = tuple(column.key for column in _ACTIVITY_THREAD_COLUMNS)
+_ACTIVITY_CONFIGURATION_KEYS = tuple(column.key for column in _ACTIVITY_CONFIGURATION_COLUMNS)
+
+
 class ThreadRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
-        self._activity_cache: OrderedDict[str, tuple[dict[str, object], dict[str, object], Thread]] = OrderedDict()
+        self._activity_cache: OrderedDict[str, tuple[tuple[object, ...], Thread]] = OrderedDict()
 
-    def _activity_thread(self, row: ThreadRecord, configuration: ThreadConfigurationRecord) -> Thread:
-        # Compare the SQLite snapshot, not version counters: touches and other
-        # independent mutations do not all advance metadata_version. Fresh SQL
-        # membership and equality also cover writes made by another App.
-        stored = {k: v for k, v in inspect(row).dict.items() if k != "_sa_instance_state"}
-        selected = {k: v for k, v in inspect(configuration).dict.items() if k != "_sa_instance_state"}
-        cached = self._activity_cache.get(row.thread_id)
-        if cached is not None and cached[0] == stored and cached[1] == selected:
-            self._activity_cache.move_to_end(row.thread_id)
-            return cached[2]
-        value = _thread_value(row, _configuration_value(configuration))
-        self._activity_cache[row.thread_id] = (stored, selected, value)
-        self._activity_cache.move_to_end(row.thread_id)
+    def _activity_thread(self, row: tuple[object, ...]) -> Thread:
+        # Touches and independent mutations need not advance metadata_version.
+        # Compare fresh SQLite values, including writes from another App.
+        thread_id = cast(str, row[0])
+        boundary = len(_ACTIVITY_THREAD_KEYS)
+        if row[boundary] is None:
+            raise StoreIntegrityError("Thread configuration is missing.", code="thread_configuration_missing")
+        cached = self._activity_cache.get(thread_id)
+        if cached is not None and cached[0] == row:
+            self._activity_cache.move_to_end(thread_id)
+            return cached[1]
+        thread = ThreadRecord(**dict(zip(_ACTIVITY_THREAD_KEYS, row[:boundary], strict=True)))
+        configuration = ThreadConfigurationRecord(
+            **dict(zip(_ACTIVITY_CONFIGURATION_KEYS, row[boundary:], strict=True))
+        )
+        value = _thread_value(thread, _configuration_value(configuration))
+        self._activity_cache[thread_id] = (row, value)
+        self._activity_cache.move_to_end(thread_id)
         if len(self._activity_cache) > 256:
             self._activity_cache.popitem(last=False)
         return value
@@ -1697,14 +1752,8 @@ class ThreadRepository:
         async with short_session(self._sessions) as session:
             by_project = project_id is not None or project_ids is not None or projectless
             configuration_join = ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id
-            statement = (
-                select(ThreadRecord, ThreadConfigurationRecord)
-                .options(
-                    defer(ThreadRecord.search_text, raiseload=True),
-                    defer(ThreadRecord.external_context_json, raiseload=True),
-                    defer(ThreadRecord.acp_state_json, raiseload=True),
-                )
-                .join(ThreadConfigurationRecord, configuration_join, isouter=not by_project)
+            statement = select(ThreadRecord, ThreadConfigurationRecord).join(
+                ThreadConfigurationRecord, configuration_join, isouter=not by_project
             )
             count_statement = select(func.count()).select_from(ThreadRecord)
             if by_project:
@@ -1816,18 +1865,28 @@ class ThreadRepository:
                         ),
                     ),
                 )
-            records = await session.execute(
-                statement.order_by(order_time.desc(), ThreadRecord.thread_id.desc()).limit(limit)
-            )
+            statement = statement.order_by(order_time.desc(), ThreadRecord.thread_id.desc()).limit(limit)
             values: list[Thread] = []
-            for record, configuration in records:
-                if configuration is None:
-                    raise StoreIntegrityError("Thread configuration is missing.", code="thread_configuration_missing")
-                values.append(
-                    self._activity_thread(record, configuration)
-                    if cache_activity
-                    else _thread_value(record, _configuration_value(configuration))
+            if cache_activity:
+                records = await session.execute(
+                    statement.with_only_columns(
+                        *_ACTIVITY_THREAD_COLUMNS, *_ACTIVITY_CONFIGURATION_COLUMNS, maintain_column_froms=True
+                    )
                 )
+                values.extend(self._activity_thread(tuple(row)) for row in records)
+            else:
+                for record, configuration in await session.execute(
+                    statement.options(
+                        defer(ThreadRecord.search_text, raiseload=True),
+                        defer(ThreadRecord.external_context_json, raiseload=True),
+                        defer(ThreadRecord.acp_state_json, raiseload=True),
+                    )
+                ):
+                    if configuration is None:
+                        raise StoreIntegrityError(
+                            "Thread configuration is missing.", code="thread_configuration_missing"
+                        )
+                    values.append(_thread_value(record, _configuration_value(configuration)))
             total = 0 if count == "none" else int((await session.execute(count_statement)).scalar_one())
             return tuple(values), total
 
@@ -2589,16 +2648,20 @@ class ChildExecutionRepository:
             return None if record is None else _child_value(record)
 
     async def first_for_child(self, child_thread_id: str) -> ChildExecutionHead | None:
+        return (await self.first_for_children((child_thread_id,))).get(child_thread_id)
+
+    async def first_for_children(self, child_thread_ids: Iterable[str]) -> dict[str, ChildExecutionHead]:
+        ids = tuple(dict.fromkeys(child_thread_ids))
+        if not ids:
+            return {}
         async with short_session(self._sessions) as session:
-            record = (
-                await session.execute(
-                    select(ChildExecutionRecord).where(
-                        ChildExecutionRecord.child_thread_id == child_thread_id,
-                        ChildExecutionRecord.segment_index == 0,
-                    )
+            rows = await session.scalars(
+                select(ChildExecutionRecord).where(
+                    ChildExecutionRecord.child_thread_id.in_(ids),
+                    ChildExecutionRecord.segment_index == 0,
                 )
-            ).scalar_one_or_none()
-            return None if record is None else _child_value(record)
+            )
+            return {row.child_thread_id: _child_value(row) for row in rows}
 
     async def select_checkpoint(
         self,

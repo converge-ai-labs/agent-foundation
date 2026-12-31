@@ -245,7 +245,8 @@ async def open_runtime(
     catalog = AppCatalog(tuple(app.manifest for app in apps))
     platform_definitions = tuple(tool for contribute in distribution.platform_tools for tool in contribute())
     validate_artifact_catalog(platform_definitions)
-    await asyncio.to_thread(initialize)
+    if executes:
+        await asyncio.to_thread(initialize)
     storage = open_storage(config.database)
     stack.push_async_callback(storage.close)
     supervisor_storage = None

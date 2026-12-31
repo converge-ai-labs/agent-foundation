@@ -1,8 +1,9 @@
 """Filesystem object store for development and single-host deployments."""
 
-import heapq
 import os
+from collections.abc import Iterator
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
@@ -55,16 +56,28 @@ class LocalObjects:
 
     def _keys(self, prefix: str, limit: int, after: str | None) -> list[str]:
         base = self._path(prefix)
-        if not base.is_dir():
-            return []
-        # Keep only one page in memory, in the same lexicographic order as S3 StartAfter.
-        keys = (
-            str(Path(directory, name).relative_to(self.root))
-            for directory, _, files in os.walk(base)
-            for name in files
-            if not name.startswith(".")
-        )
-        return heapq.nsmallest(limit, (key for key in keys if after is None or key > after))
+
+        def walk(directory: Path | str, parent: str) -> Iterator[str]:
+            try:
+                with os.scandir(directory) as scanner:
+                    entries = []
+                    for entry in scanner:
+                        is_directory = entry.is_dir()
+                        if (is_directory and entry.is_symlink()) or (not is_directory and entry.name.startswith(".")):
+                            continue
+                        # A directory orders by its prefix with a trailing slash, not by its bare name.
+                        key = f"{parent}/{entry.name}" + ("/" if is_directory else "")
+                        if after is None or key > after or (is_directory and after.startswith(key)):
+                            entries.append((key, entry.path, is_directory))
+            except OSError:
+                return  # Match os.walk's handling of unavailable directories.
+            for key, path, is_directory in sorted(entries):
+                if is_directory:
+                    yield from walk(path, key[:-1])
+                else:
+                    yield key
+
+        return list(islice(walk(base, prefix), max(0, limit)))
 
     def _delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)

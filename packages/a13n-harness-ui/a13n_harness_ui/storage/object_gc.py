@@ -1,6 +1,7 @@
 """Bounded checkpoint collection from durable roots and two age observations."""
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -32,6 +33,7 @@ from .objects import OBJECT_GRACE_SECONDS, ImmutableObjectStore, ObjectKind, Obj
 
 _SWEEP_SECONDS = 30
 _BATCH_SIZE = 64
+_EDGE_CACHE_SIZE = 4096
 
 # Unlink outer manifests before their payload families. Within the display
 # chain, visit newer files first without opening any unreachable object.
@@ -52,6 +54,19 @@ _LEAVES = {
     ObjectKind.display_content,
 }
 _OBSERVATIONS = TypeAdapter(dict[str, tuple[int, FiniteFloat]])
+_FAMILY_ORDER = {kind: index for index, kind in enumerate(_MANAGED)}
+
+type _ObjectKey = tuple[ObjectKind, bytes]
+type _FileIdentity = tuple[int, int, int, int, int]
+
+
+def _object_key(ref: ObjectRef) -> _ObjectKey:
+    return ref.object_kind, bytes.fromhex(ref.logical_digest)
+
+
+def _reference(key: _ObjectKey) -> ObjectRef:
+    kind, digest = key
+    return ObjectRef(object_kind=kind, object_schema_version="1", logical_digest=digest.hex())
 
 
 class _SegmentEdges(BaseModel):
@@ -73,11 +88,11 @@ class SweepResult:
 
 @dataclass(slots=True)
 class _Mark:
-    candidates: dict[ObjectRef, int] = field(default_factory=dict)
-    verified: set[ObjectRef] = field(default_factory=set)
+    candidates: dict[_ObjectKey, int] = field(default_factory=dict)
+    verified: set[_ObjectKey] = field(default_factory=set)
     reads: int = 0
     hits: int = 0
-    eligible: list[tuple[ObjectRef, int]] | None = None
+    eligible: list[tuple[_ObjectKey, int]] | None = None
     roots: int = 0
     reclaimed: int = 0
 
@@ -144,8 +159,9 @@ async def _mutate[R, **P](operation: Callable[P, R], *args: P.args, **kwargs: P.
         raise
 
 
-def _edge_key(ref: ObjectRef) -> str:
-    return f"{ref.object_kind.value}:{ref.object_schema_version}:{ref.logical_digest}"
+def _edge_key(key: _ObjectKey) -> str:
+    kind, digest = key
+    return f"{kind.value}:1:{digest.hex()}"
 
 
 class CheckpointPruner:
@@ -164,7 +180,7 @@ class CheckpointPruner:
         self._ledger = root / "cache" / "gc-candidates.json"
         self._grace = unreferenced_grace_seconds
         self._clock = clock
-        self._edges: dict[ObjectRef, tuple[tuple[int, int, int, int, int], tuple[ObjectRef, ...]]] = {}
+        self._edges: OrderedDict[_ObjectKey, tuple[_FileIdentity, tuple[_ObjectKey, ...]]] = OrderedDict()
 
     async def _roots(self) -> tuple[Any, ...]:
         async with short_session(self._sessions) as session:
@@ -238,17 +254,21 @@ class CheckpointPruner:
     def _mark(self, roots: set[ObjectRef], mark: _Mark) -> dict[ObjectRef, str]:
         # Retain every observed reference, but share a traversal with other
         # roots only after all of its dependencies have verified.
+        # A full cache can evict its own upcoming hits in a stable traversal.
+        # Keep a bounded view of its previous entries for the duration of this mark.
+        prior = dict(self._edges) if len(self._edges) == _EDGE_CACHE_SIZE else {}
         failures = {}
-        cache = self._edges if mark.roots else {}
         mark.roots = len(roots)
         for root in roots:
-            if root in mark.verified:
+            root_key = _object_key(root)
+            if root_key in mark.verified:
                 continue
-            seen = {root}
-            pending = [root]
+            seen = {root_key}
+            pending = [root_key]
             while pending:
-                ref = pending.pop()
-                mark.candidates.pop(ref, None)
+                key = pending.pop()
+                ref = _reference(key)
+                mark.candidates.pop(key, None)
                 try:
                     info = self._objects._path_for(ref).stat(follow_symlinks=False)
                     if not S_ISREG(info.st_mode):
@@ -256,14 +276,17 @@ class CheckpointPruner:
                     if ref.object_kind in _LEAVES:
                         continue
                     identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                    old = self._edges.get(ref)
+                    old = self._edges.get(key) or prior.get(key)
                     if old is not None and old[0] == identity:
                         children = old[1]
                         mark.hits += 1
                     else:
-                        children = self._read_edges(ref)
+                        children = tuple(_object_key(child) for child in self._read_edges(ref))
                         mark.reads += 1
-                    cache[ref] = identity, children
+                    self._edges[key] = identity, children
+                    self._edges.move_to_end(key)
+                    if len(self._edges) > _EDGE_CACHE_SIZE:
+                        self._edges.popitem(last=False)
                 except (OSError, ValueError, ObjectIntegrityError) as exc:
                     failures[root] = f"{_failure('mark', exc)} root={root.object_kind} object={ref.object_kind}"
                     continue
@@ -273,7 +296,6 @@ class CheckpointPruner:
                         pending.append(child)
             if root not in failures:
                 mark.verified.update(seen)
-        self._edges = cache
         return failures
 
     def _read_edges(self, ref: ObjectRef) -> tuple[ObjectRef, ...]:
@@ -310,26 +332,19 @@ class CheckpointPruner:
             case ObjectKind.display_page:
                 return read(ref, DisplayPage, None).dependencies()
             case ObjectKind.display_segment:
-                payload = self._objects._read_ref(ref).payload
+                envelope, _ = self._objects._read_ref(ref)
+                payload = envelope.payload
                 previous = _SegmentEdges.model_validate(payload, strict=False).previous
             case _:
                 raise ValueError("Unknown checkpoint edge kind")
         return () if previous is None else (_require(previous, ObjectKind.display_segment),)
 
-    def _old_files(self, cutoff: float) -> dict[ObjectRef, int]:
-        files = {}
-        for kind in _MANAGED:
-            aged = []
-            for ref in self._objects.reference_entries(kind):
-                if ref is not None and ref.object_schema_version == "1":
-                    with suppress(FileNotFoundError):
-                        info = self._objects._path_for(ref).stat(follow_symlinks=False)
-                        if S_ISREG(info.st_mode) and info.st_mtime < cutoff:
-                            aged.append((info.st_mtime_ns, ref.logical_digest, ref))
-            files.update((ref, stamp) for stamp, _, ref in sorted(aged, key=lambda item: item[:2], reverse=True))
-        return files
+    def _old_files(self, cutoff: float) -> dict[_ObjectKey, int]:
+        return {
+            (kind, digest): stamp for kind in _MANAGED for digest, stamp in self._objects.old_file_stamps(kind, cutoff)
+        }
 
-    def _observe(self, candidates: dict[ObjectRef, int], now: float) -> list[tuple[ObjectRef, int]]:
+    def _observe(self, candidates: dict[_ObjectKey, int], now: float) -> list[tuple[_ObjectKey, int]]:
         try:
             old = _OBSERVATIONS.validate_json(self._ledger.read_bytes())
         except (FileNotFoundError, ValueError):
@@ -353,6 +368,7 @@ class CheckpointPruner:
                 stage.replace(self._ledger)
             finally:
                 stage.unlink(missing_ok=True)
+        eligible.sort(key=lambda item: (-_FAMILY_ORDER[item[0][0]], item[1], item[0][1]), reverse=True)
         return eligible
 
     def _advance(self, roots: set[ObjectRef], mark: _Mark, now: float) -> dict[ObjectRef, str]:
@@ -456,7 +472,9 @@ class CheckpointPruner:
                     assert eligible is not None
                     end = len(eligible) if limit is None else min(len(eligible), limit)
                     batch = tuple(
-                        item for item in eligible[offset : min(end, offset + _BATCH_SIZE)] if item[0] in mark.candidates
+                        (_reference(key), stamp)
+                        for key, stamp in eligible[offset : min(end, offset + _BATCH_SIZE)]
+                        if key in mark.candidates
                     )
                     if batch:
                         stage = "unlink"

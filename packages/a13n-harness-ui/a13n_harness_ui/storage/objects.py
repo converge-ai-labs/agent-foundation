@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from itertools import chain, islice
 from pathlib import Path
-from stat import S_ISREG
+from stat import S_ISDIR, S_ISREG
 from threading import BoundedSemaphore, Lock
 from time import sleep, time
 from typing import TYPE_CHECKING, Annotated, TypeVar
@@ -38,6 +40,7 @@ _DIGEST = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 _SUPPORTED_OBJECT_SCHEMA_VERSION = "1"
 _SUPPORTED_PAYLOAD_CODEC_VERSIONS = frozenset({"1", "2"})
 OBJECT_GRACE_SECONDS = 86400
+_GC_FILENAME = re.compile(r"[0-9a-f]{64}\.json\.zst")
 _REFERENCE_READ_AHEAD = 256  # One entry per possible two-digit digest prefix.
 _SMALL_ENVELOPE_BYTES = 1024 * 1024
 _PUBLICATION_BLOCK_BYTES = 1024 * 1024
@@ -208,7 +211,8 @@ class ImmutableObjectStore:
     async def read(self, reference: ObjectRef) -> ObjectEnvelope:
         """Read and verify one exact object reference."""
 
-        return await to_thread.run_sync(self._read_ref, reference)
+        envelope, _ = await to_thread.run_sync(self._read_ref, reference)
+        return envelope
 
     async def publish_model(
         self,
@@ -282,11 +286,14 @@ class ImmutableObjectStore:
     def _read_model(
         self, reference: ObjectRef, model_type: type[_ObjectModelT], context: dict[str, object] | None
     ) -> _ObjectModelT:
-        envelope = self._read_ref(reference)
+        envelope, serialized = self._read_ref(reference)
+        codec = envelope.payload_codec_version
         try:
-            # This transient encoding is not an object identity. The complete
-            # envelope has already passed canonical, finite-JSON and digest checks.
-            serialized = _PAYLOAD_ADAPTER.dump_json(envelope.payload)
+            # Large objects use streaming canonical verification. Bounded reads
+            # can reuse the canonical bytes already used in both verification steps.
+            if serialized is None:
+                serialized = _PAYLOAD_ADAPTER.dump_json(envelope.payload)
+            del envelope
             # Snapshots outlive their writer's schema. Retain unknown fields as
             # opaque data, including configuration extras used in content digests.
             return model_type.model_validate_json(serialized, strict=True, extra="allow", context=context)
@@ -295,7 +302,7 @@ class ImmutableObjectStore:
                 "object_kind": reference.object_kind.value,
                 "object_schema_version": reference.object_schema_version,
                 "object_digest": reference.logical_digest,
-                "payload_codec_version": envelope.payload_codec_version,
+                "payload_codec_version": codec,
                 "payload_model": model_type.__name__,
             }
             if isinstance(exc, ValidationError):
@@ -457,6 +464,26 @@ class ImmutableObjectStore:
                     yield reference if self._path_for(reference) == Path(entry.path) else None
 
         yield from scan(self._layout.objects / kind.value, ())
+
+    def old_file_stamps(self, kind: ObjectKind, cutoff: float) -> Iterator[tuple[bytes, int]]:
+        """Scan only regular, canonically named v1 files in the collector's family."""
+        base = self._layout.objects / kind.value
+        with suppress(FileNotFoundError):
+            version = base / _SUPPORTED_OBJECT_SCHEMA_VERSION
+            if not S_ISDIR(base.lstat().st_mode) or not S_ISDIR(version.lstat().st_mode):
+                return
+            with os.scandir(version) as prefixes:
+                for prefix in prefixes:
+                    if len(prefix.name) != 2 or not prefix.is_dir(follow_symlinks=False):
+                        continue
+                    with suppress(FileNotFoundError), os.scandir(prefix.path) as files:
+                        for entry in files:
+                            if not entry.name.startswith(prefix.name) or not _GC_FILENAME.fullmatch(entry.name):
+                                continue
+                            with suppress(FileNotFoundError):
+                                info = entry.stat(follow_symlinks=False)
+                                if S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                                    yield bytes.fromhex(entry.name[:64]), info.st_mtime_ns
 
     async def count(self) -> int:
         """Count valid object files without instantiating Pydantic models per file."""
@@ -704,7 +731,7 @@ class ImmutableObjectStore:
                     os.utime(target, None)
             else:
                 os.utime(target, None)
-            published = self._read_ref(reference)
+            published, _ = self._read_ref(reference)
         except FileNotFoundError:
             return None
         except ObjectIntegrityError as exc:
@@ -713,15 +740,15 @@ class ImmutableObjectStore:
             raise
         return published
 
-    def _read_ref(self, reference: ObjectRef) -> ObjectEnvelope:
-        envelope = self._read_path(self._path_for(reference))
+    def _read_ref(self, reference: ObjectRef) -> tuple[ObjectEnvelope, bytes | None]:
+        envelope, encoded = self._read_path(self._path_for(reference))
         if envelope.ref != reference:
             raise ObjectIntegrityError(
                 "Immutable object identity does not match the selected reference.",
                 code="object_reference_mismatch",
                 details={"logical_digest": reference.logical_digest},
             )
-        return envelope
+        return envelope, encoded
 
     def _decompress_path(self, path: Path) -> bytes:
         try:
@@ -777,7 +804,7 @@ class ImmutableObjectStore:
             )
         return uncompressed
 
-    def _read_path(self, path: Path) -> ObjectEnvelope:
+    def _read_path(self, path: Path) -> tuple[ObjectEnvelope, bytes | None]:
         uncompressed = self._decompress_path(path)
         try:
             envelope = ObjectEnvelope.model_validate_json(uncompressed, strict=True)
@@ -831,7 +858,7 @@ class ImmutableObjectStore:
                 code="object_digest_mismatch",
                 details={"logical_digest": envelope.logical_digest},
             )
-        return envelope
+        return envelope, encoded
 
     def _path_for(self, reference: ObjectRef) -> Path:
         return (

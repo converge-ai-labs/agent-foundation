@@ -676,3 +676,23 @@ async def test_object_publication_detects_corrupted_staging_frame(tmp_path, monk
     assert slots.acquire(blocking=False)
     slots.release()
     assert list(layout.staging.iterdir()) == []
+
+
+async def test_bounded_verified_read_reuses_canonical_payload_bytes(tmp_path, monkeypatch):
+    from a13n_harness_ui.storage import objects
+    from pydantic import BaseModel, ConfigDict
+
+    class Payload(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        at: datetime
+
+    store, _ = _object_store(tmp_path)
+    envelope = await store.publish(
+        object_kind=ObjectKind.display_segment,
+        object_schema_version="1",
+        payload={"at": "2026-01-02T03:04:05Z", "future": [1, 2]},
+    )
+    monkeypatch.setattr(objects, "_PAYLOAD_ADAPTER", None)
+    restored = await store.read_model(envelope.ref, Payload)
+    assert restored.at == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert restored.model_extra == {"future": [1, 2]}

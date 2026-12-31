@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -928,9 +931,25 @@ def _execute(request: CliRequest) -> None:
         raise click.exceptions.Exit(exit_code)
 
 
+@cache
+def _limit_malloc_arenas() -> None:
+    """Tune glibc in this process without changing the child environment."""
+    if sys.platform != "linux" or "MALLOC_ARENA_MAX" in os.environ:
+        return
+    try:
+        if not os.confstr("CS_GNU_LIBC_VERSION"):
+            return
+        import ctypes
+
+        ctypes.CDLL(None).mallopt(-8, 2)  # glibc M_ARENA_MAX
+    except (AttributeError, ImportError, OSError, ValueError):
+        pass
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the Click command tree from the console-script boundary."""
 
+    _limit_malloc_arenas()
     try:
         exit_code = cli.main(
             args=None if argv is None else list(argv), prog_name="a13n-harness-ui", standalone_mode=False

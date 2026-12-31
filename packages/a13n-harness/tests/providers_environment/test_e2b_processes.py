@@ -585,7 +585,7 @@ async def test_wait_after_output_cap_polls_process_without_reattaching(monkeypat
 
     local_asyncio = SimpleNamespace(**vars(asyncio))
     local_asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: clock)
-    local_asyncio.timeout = capture_deadline
+    monkeypatch.setattr(processes_module, "context_free_timeout", capture_deadline)
     local_asyncio.sleep = advance_poll
     monkeypatch.setattr(processes_module, "asyncio", local_asyncio)
     info = await process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=60)
@@ -614,9 +614,7 @@ async def test_wait_budget_includes_native_requests(slow_operation, monkeypatch)
         deadlines.append(scope)
         return scope
 
-    local_asyncio = SimpleNamespace(**vars(asyncio))
-    local_asyncio.timeout = capture_deadline
-    monkeypatch.setattr(processes_module, "asyncio", local_asyncio)
+    monkeypatch.setattr(processes_module, "context_free_timeout", capture_deadline)
 
     async def slow(*args, **kwargs):
         (scope,) = deadlines
@@ -680,7 +678,7 @@ async def test_stdout_wakeups_do_not_trigger_unbounded_status_queries(monkeypatc
 
     local_asyncio = SimpleNamespace(**vars(asyncio))
     local_asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: 100.0)
-    local_asyncio.timeout = capture_deadline
+    monkeypatch.setattr(processes_module, "context_free_timeout", capture_deadline)
     monkeypatch.setattr(processes_module, "asyncio", local_asyncio)
     monkeypatch.setattr(observation.changed, "wait", observe_wait)
     waiter = asyncio.create_task(process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=60))

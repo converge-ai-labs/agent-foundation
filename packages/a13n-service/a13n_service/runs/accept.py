@@ -62,7 +62,14 @@ from a13n_service.runs.schemas import (
     RunOptionsInput,
     Trigger,
 )
-from a13n_service.runs.search import seed, vector
+from a13n_service.runs.search import (
+    SearchWarmupRequired,
+    needs_warmup,
+    retry_after_search_warmup,
+    seed,
+    vector,
+    warm_for_text,
+)
 from a13n_service.runs.tables import InboxEntryRow, RunRow, SessionRow, ThreadRow
 from a13n_service.runs.threads import lock_thread
 from a13n_service.runs.webhooks import notify_subscribers
@@ -378,12 +385,22 @@ async def start_run(
     *,
     preallocated_id: str | None = None,
     realtime_transport: str | None = None,
+    retry_cold_search: bool = False,
 ) -> RunRow:
     """Create the accepted run. The caller holds the thread lock and has checked eligibility.
 
     Every check that can refuse the source, admission included, runs before any row the caller loaded changes,
     so a refusal rolled back by the caller's savepoint leaves its thread and entries as they were.
     """
+    payload = source.resume.input if source.resume is not None else None
+    if source.entry is not None and source.entry.kind == "message":
+        payload = MessagePayload.model_validate(source.entry.input)
+    search_text = payload.text() if payload is not None else ""
+    if needs_warmup(search_text, runtime.settings.run_search):
+        if retry_cold_search:
+            raise SearchWarmupRequired()
+        # App SDK callers can own the surrounding transaction. Never load the dictionary on their event loop.
+        await warm_for_text(search_text, runtime.settings.run_search)
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
     await require_active_workspace(session, thread.workspace_id)
     principal, revision, options = source.principal, source.revision, source.options
@@ -577,9 +594,6 @@ async def start_run(
         # Preserve that exact value rather than constructing a new binding from later selection.
         frozen = source.entry.input["mount"]
         mounts = [frozen if mount["name"] == frozen["name"] else mount for mount in mounts]
-    payload = source.resume.input if source.resume is not None else None
-    if source.entry is not None and source.entry.kind == "message":
-        payload = MessagePayload.model_validate(source.entry.input)
     if payload is not None:
         await require_readable(
             session,
@@ -674,7 +688,7 @@ async def start_run(
         parent_run_id=parent.id if parent is not None else None,
         search_vector=vector(
             seed(
-                payload.text() if payload else "",
+                search_text,
                 source.entry.id if source.entry else run_id,
                 runtime.settings.run_search,
             ).counts
@@ -741,7 +755,12 @@ async def _source(
 
 
 async def accept(
-    session: AsyncSession, runtime: Runtime, thread: ThreadRow, *, explicit: Source | None = None
+    session: AsyncSession,
+    runtime: Runtime,
+    thread: ThreadRow,
+    *,
+    explicit: Source | None = None,
+    retry_cold_search: bool = False,
 ) -> RunRow | None:
     """Start the thread's next run from its eligible queued source, if any. Rejected entries fail in place.
 
@@ -763,7 +782,7 @@ async def accept(
         try:
             source = await _source(session, runtime, thread, entry, explicit)
             async with session.begin_nested():
-                return await start_run(session, runtime, thread, source)
+                return await start_run(session, runtime, thread, source, retry_cold_search=retry_cold_search)
         except ServiceError as error:
             if budget_exceeded(error):
                 if explicit is not None and entry is explicit.entry:
@@ -783,13 +802,16 @@ async def accept(
 
 async def advance(runtime: Runtime, thread_id: str, *, skip_locked: bool = False) -> None:
     """Successor acceptance in its own transaction after a seal or delivery; the sweep covers a lost call."""
+
+    async def advance_once() -> None:
+        async with transaction(runtime.storage) as session:
+            thread = await lock_thread(session, thread_id, skip_locked=skip_locked)
+            if thread is not None:
+                await accept(session, runtime, thread, retry_cold_search=True)
+
     try:
         with item("advance_threads"):
-            async with transaction(runtime.storage) as session:
-                thread = await lock_thread(session, thread_id, skip_locked=skip_locked)
-                if thread is None:
-                    return
-                await accept(session, runtime, thread)
+            await retry_after_search_warmup(advance_once)
     except Exception as error:
         # The preceding operation is already committed. The sweep retries this independent transaction.
         logger.warning(

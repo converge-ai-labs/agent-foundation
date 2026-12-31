@@ -32,7 +32,7 @@ from a13n_harness.usage import (
 from a13n_logging import get_logger
 from anyio import sleep, to_thread
 from pydantic import Field, TypeAdapter
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -942,10 +942,17 @@ class ThreadUsageRepository:
                 if entries
                 else {}
             )
+            # Model summaries are JSON tuples; the recipe ID is field 4.
             recipe_rows = (
                 (
                     await session.execute(
-                        select(UsageModelRecord.recipe_id, UsageModelRecord.model_id, UsageModelRecord.route)
+                        select(UsageModelRecord.recipe_id, UsageModelRecord.model_id, UsageModelRecord.route).where(
+                            UsageModelRecord.recipe_id.in_(
+                                select(func.json_extract(Entry.summary_json, "$[4]")).where(
+                                    Entry.root_thread_id == thread_id, Entry.kind == "model", _winning_entry()
+                                )
+                            )
+                        )
                     )
                 ).all()
                 if entries

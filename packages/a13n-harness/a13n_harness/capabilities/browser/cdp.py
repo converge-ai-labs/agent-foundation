@@ -20,6 +20,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.protocol import State
 from websockets.uri import get_proxy, parse_uri
 
+from a13n_harness._timeouts import context_free_timeout, context_free_timeout_at
 from a13n_harness.capabilities.browser import (
     BrowserElement,
     BrowserError,
@@ -220,7 +221,7 @@ class Chromium:
         try:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + timeout
-            async with asyncio.timeout_at(deadline):
+            async with context_free_timeout_at(deadline):
                 if endpoint_policy is not None:
                     await authorize_cdp_url(endpoint_policy, url)
                 proxy = get_proxy(parse_uri(url)) if use_proxy else None
@@ -266,7 +267,7 @@ class Chromium:
         from cdp_use import CDPClient
 
         try:
-            async with asyncio.timeout(timeout):
+            async with context_free_timeout(timeout):
                 return await cls._attach_transport(
                     CDPClient("[injected CDP transport]"), transport, verify_browser, discover_targets
                 )
@@ -440,7 +441,7 @@ class Chromium:
         # cancellation during transport.send also removes its pending response.
         request_id = self.client.msg_id + 1 if isinstance(self.client.msg_id, int) else None
         try:
-            async with asyncio.timeout(15):
+            async with context_free_timeout(15):
                 try:
                     return await self.client.send_raw(method, params or {}, page.session if page else None)
                 except _CdpCommandRejected:
@@ -637,7 +638,7 @@ class Chromium:
         dispatch = "not_dispatched"
         outcome = {"verification": "unverified"}
         try:
-            async with asyncio.timeout(timeout):
+            async with context_free_timeout(timeout):
                 method, params = "Page.navigate", {"url": url}
                 navigation = page.navigation
                 if action in {"back", "forward"}:
@@ -717,7 +718,7 @@ class Chromium:
                 if enable_timeout is None:
                     await self.send("Page.enable", page=page)
                 else:
-                    async with asyncio.timeout(enable_timeout):
+                    async with context_free_timeout(enable_timeout):
                         await self.send("Page.enable", page=page)
                 if self.pages.get(target) is not page:
                     raise BrowserError("The browser page detached during attachment.")
@@ -829,7 +830,7 @@ class Chromium:
         """Called with the Host's geometry barrier held, including across sibling tabs."""
         candidates = tuple(candidate for candidate in self.pages.values() if candidate is not page)
         try:
-            async with asyncio.timeout(2):
+            async with context_free_timeout(2):
                 windows = await asyncio.gather(
                     *(self.window(candidate) for candidate in candidates), return_exceptions=True
                 )
@@ -876,7 +877,7 @@ class Chromium:
         previous: tuple[int, int, int, int] | None = None
         clamped = 0
         try:
-            async with asyncio.timeout(3):
+            async with context_free_timeout(3):
                 while True:
                     bounds = (await self.window(page))["bounds"]
                     if bounds.get("windowState", "normal") != "normal":
@@ -1069,7 +1070,7 @@ class Chromium:
         # Some attached Chromium targets cannot establish an isolated world.
         # Geometry is advisory; neither failure nor navigation returns stale rows.
         with suppress(BrowserError, KeyError, ValueError, TimeoutError):
-            async with asyncio.timeout(1):
+            async with context_free_timeout(1):
                 viewport = await self.viewport(page)
         if epoch != page.epoch:
             raise BrowserError("Page or frame changed during observation. Observe again.")
@@ -1621,7 +1622,7 @@ class Chromium:
             root,
         )
         try:
-            async with asyncio.timeout(5):
+            async with context_free_timeout(5):
                 while True:
                     infos = (await self.send("Target.getTargets"))["targetInfos"]
                     for info in infos:
@@ -1651,7 +1652,7 @@ class Chromium:
     async def close_target(self, target: str) -> None:
         await self.send("Target.closeTarget", {"targetId": target})
         try:
-            async with asyncio.timeout(5):
+            async with context_free_timeout(5):
                 while any(item["targetId"] == target for item in (await self.send("Target.getTargets"))["targetInfos"]):
                     await asyncio.sleep(0.025)
         except TimeoutError as exc:

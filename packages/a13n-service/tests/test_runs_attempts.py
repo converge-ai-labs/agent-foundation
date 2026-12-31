@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from a13n_harness.usage import USAGE_CAPABILITY_ID, ModelUsageRecord
@@ -974,6 +974,35 @@ async def test_failed_object_deletion_does_not_block_tool_boundaries_or_successo
             if not task.done():
                 task.cancel()
         await asyncio.gather(running, cleanup, return_exceptions=True)
+
+
+async def test_recovery_reads_only_its_own_state(service, scripted_model, runs_kit, monkeypatch):
+    runtime = service.runtime
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    started = await runs_kit.start_thread(service, agent, "first")
+    scripted_model.say("first answer")
+    await (await runs_kit.attempt(service))
+    accepted = await runs_kit.submit(service, started["thread"]["id"], runs_kit.message(agent, "second"))
+    assert accepted.status_code == 201, accepted.text
+    (lease,) = await claim(runtime, worker_id="worker-test", worker_build="test", limit=1)
+    scripted_model.say("second answer")
+    await execute(runtime, lease, AttemptControl())
+    async with short_session(runtime.storage) as session:
+        own = checkpoints.require_compatible(await session.get_one(RunRow, lease.run_id))
+        parent = checkpoints.require_compatible(await session.get_one(RunRow, started["run"]["id"]))
+        assert own is not None and parent is not None and own != parent
+
+    load = AsyncMock(wraps=checkpoints.load_state)
+    validate = Mock(side_effect=AssertionError("Imported history must not be validated during recovery"))
+    monkeypatch.setattr(checkpoints, "load_state", load)
+    monkeypatch.setattr(execute_module, "HISTORY", SimpleNamespace(validate_python=validate))
+    with _statements(runtime) as statements:
+        plan = await execute_module._plan(runtime, lease)
+    load.assert_awaited_once_with(runtime.objects, own)
+    validate.assert_not_called()
+    assert not any("threads.message_history" in sql for sql in statements)
+    assert "second answer" in str(plan.state.message_history)
 
 
 async def test_environment_handoff_returns_while_process_keeps_the_cancelled_child_owned(

@@ -483,11 +483,18 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         committed = Committed.of(run)
         baseline = await _baseline(session, parent)
         previous = [EnvironmentMount.model_validate(mount) for mount in baseline.environment_mounts] if baseline else []
-        baseline_checkpoint = checkpoints.require_compatible(baseline) if baseline is not None else None
-        baseline_run_id = baseline.id if baseline is not None else None
         pending = Pending.model_validate(parent.pending) if parent is not None and parent.pending is not None else None
+        baseline_checkpoint = (
+            checkpoints.require_compatible(baseline)
+            if baseline is not None and (checkpoint is None or pending is not None)
+            else None
+        )
+        baseline_run_id = baseline.id if baseline is not None else None
         answers = Resume.model_validate(run.resume) if run.resume is not None else None
-        history = HISTORY.validate_python(thread.message_history)
+        history = None
+        if checkpoint is None and baseline_checkpoint is None:
+            raw_history = await session.scalar(select(ThreadRow.message_history).where(ThreadRow.id == thread.id))
+            history = HISTORY.validate_python(raw_history)
         # Until its own first checkpoint the run continues its parent's; a takeover after it repeats its own calls.
         unknown_outcomes = checkpoint is None and parent is not None and parent.status in {"failed", "cancelled"}
         session_id, source_entry_id = run.session_id, run.source_entry_id
@@ -530,17 +537,24 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
             and resolved.config.background_compaction.enabled
             and (not lease.realtime or resolved.compaction_model is not None)
         )
-    own, base, tail = await asyncio.gather(
-        checkpoints.load_state(runtime.objects, checkpoint),
-        checkpoints.load_state(runtime.objects, baseline_checkpoint),
-        checkpoints.load_tail(runtime.objects, tail_pointer, hydrate=True),
-    )
+    own_state = checkpoints.load_state(runtime.objects, checkpoint)
+    run_tail = checkpoints.load_tail(runtime.objects, tail_pointer, hydrate=True)
+    if baseline_checkpoint is None:
+        own, tail = await asyncio.gather(own_state, run_tail)
+        base = None
+    else:
+        own, tail, base = await asyncio.gather(
+            own_state, run_tail, checkpoints.load_state(runtime.objects, baseline_checkpoint)
+        )
     if tail.search is None:
         initial_index = await asyncio.to_thread(
             seed, input_text, source_entry_id or lease.run_id, runtime.settings.run_search
         )
         tail.search = initial_index.state
-    state, resume = _initial(lease.thread_id, base, pending=pending, answers=answers, history=history)
+    if own is not None and pending is None:
+        state, resume = own.harness, None
+    else:
+        state, resume = _initial(lease.thread_id, base, pending=pending, answers=answers, history=history)
     consumed = own is not None and own.resume_input_consumed
     resume_input = (
         Offered(lease.run_id, "message", lease.workspace_id, answers.input.model_dump(mode="json"))

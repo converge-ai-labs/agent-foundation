@@ -693,7 +693,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
     from a13n_service.providers.environment import native as native_env_module
     from a13n_service.runs import mailbox as mailbox_module
     from a13n_service.runs import seal as seal_module
-    from a13n_service.runs import search as search_module
     from a13n_service.runs.environments import execution as env_execution_module
     from a13n_service.runs.environments.clients import routing as client_routing_module
     from a13n_service.runs.worker import Worker as WorkerClass
@@ -702,7 +701,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
     from redis.asyncio import ConnectionPool as AsyncConnectionPool
     from redis.asyncio import Redis as AsyncRedis
 
-    real_search_init = search_module.initialize
     real_runner_heads = migration_runner_module.heads
     real_mailbox_init = mailbox_module.Mailbox.__init__
     real_platform_tool_init = platform_tools_module.PlatformTool.__init__
@@ -821,7 +819,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
     version_cache: dict[str, str] = {}
     validated_artifacts: set[tuple[str, ...]] = set()
     plugin_catalog_cache: dict[tuple[str, ...], Any] = {}
-    search_initialized = False
     dialect_cache: dict[tuple[str, str | None, int | None], Any] = {}
     shared_compiled_cache: Any = sa_util.LRUCache(4096)
     standard_engine_kwargs = frozenset({"pool_size", "max_overflow", "pool_timeout", "connect_args"})
@@ -915,12 +912,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
             cached = real_plugin_catalog(plugin_keys=key)
             plugin_catalog_cache[key] = cached
         return cached
-
-    def cached_search_init() -> None:
-        nonlocal search_initialized
-        if not search_initialized:
-            real_search_init()
-            search_initialized = True
 
     def cached_registry(distribution: Distribution, config: Settings, *, apps=()):
         if apps:
@@ -1100,7 +1091,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
         patch.setattr(app_module, "Redis", _PooledAsyncRedis)
         patch.setattr(app_module, "BlockingConnectionPool", _PooledBlockingConnectionPool)
         patch.setattr(client_routing_module, "Redis", _PooledAsyncRedis)
-        patch.setattr(search_module, "initialize", cached_search_init)
         patch.setattr(migration_runner_module, "heads", cached_runner_heads)
         try:
             yield

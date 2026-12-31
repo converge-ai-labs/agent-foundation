@@ -87,8 +87,8 @@ async def test_creation_replay_and_existing_session(service, scripted_model, run
         assert events[0].details["entry_id"] == first["entry_id"]
         assert events[0].details["execution_origin"]["run_id"] == lease.run_id
         assert "Independent task" not in str(events[0].details)
-        thread = await session.get_one(ThreadRow, first["thread_id"])
-        assert thread.message_history == []
+        history = await session.scalar(select(ThreadRow.message_history).where(ThreadRow.id == first["thread_id"]))
+        assert history == []
 
 
 async def test_inbox_delivery_and_interruption(service, scripted_model, runs_kit):

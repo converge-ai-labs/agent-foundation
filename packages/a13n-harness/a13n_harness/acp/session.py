@@ -14,6 +14,7 @@ from acp import Client, RequestError, connect_to_agent, schema
 from acp.client.connection import ClientSideConnection
 from pydantic import ValidationError
 
+from a13n_harness._timeouts import context_free_timeout
 from a13n_harness.environment.models import EnvironmentError
 
 from .client import AcpEnvironmentClient, AcpRunBinding, ConfigOption
@@ -412,7 +413,7 @@ class AcpSessionRuntime:
         """Wait until the current catalog matches, the peer disconnects, or the deadline expires."""
         changed = self.client._config_options_changed
         with suppress(TimeoutError):
-            async with asyncio.timeout(timeout):
+            async with context_free_timeout(timeout):
                 while self.connected and not predicate(self.config_options):
                     # No suspension between observing the catalog and arming the wait.
                     changed.clear()
@@ -729,7 +730,7 @@ class AcpSessionRuntime:
             self.client._revoke()
             if not self._stopping:
                 with suppress(ConnectionError, TimeoutError):
-                    async with asyncio.timeout(2):
+                    async with context_free_timeout(2):
                         await self.connection.cancel(session_id)
             raise
         finally:

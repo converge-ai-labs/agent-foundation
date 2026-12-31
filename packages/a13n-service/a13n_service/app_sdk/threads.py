@@ -7,7 +7,6 @@ from typing import cast
 from pydantic import JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra import cursors
@@ -123,7 +122,6 @@ async def get_thread_activity(session: AsyncSession, workspace_id: str, thread_i
     found = (
         await session.execute(
             select(ThreadRow, RunRow, pending)
-            .options(defer(ThreadRow.message_history))
             .outerjoin(
                 RunRow,
                 RunRow.id == ThreadRow.last_run_id,
@@ -184,14 +182,10 @@ async def list_child_threads(
         is None
     ):
         raise not_found("session", session_id)
-    query = (
-        select(ThreadRow)
-        .options(defer(ThreadRow.message_history))
-        .where(
-            ThreadRow.workspace_id == workspace_id,
-            ThreadRow.session_id == session_id,
-            ThreadRow.origin == "child",
-        )
+    query = select(ThreadRow).where(
+        ThreadRow.workspace_id == workspace_id,
+        ThreadRow.session_id == session_id,
+        ThreadRow.origin == "child",
     )
     if origin_thread_id is not None:
         query = query.where(ThreadRow.origin_thread_id == origin_thread_id)

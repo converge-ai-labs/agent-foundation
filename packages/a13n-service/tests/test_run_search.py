@@ -1,9 +1,15 @@
 """Lexical matching, retention/recovery and transactional search through the public lists."""
 
+import unicodedata
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from threading import get_ident
+from unittest.mock import AsyncMock
 
 import pytest
 from a13n_service.infra.db import short_session, transaction
+from a13n_service.runs import accept, resume, seal, search, submit
+from a13n_service.runs import execute as execution
 from a13n_service.runs.checkpoints import DisplayWrite, record_display
 from a13n_service.runs.search import Index, SearchState, excerpt, seed, vector, words
 from a13n_service.runs.tables import RunRow
@@ -34,6 +40,139 @@ def test_chinese_normalization_identifiers_and_safe_excerpts() -> None:
     assert excerpt("甲乙丙丁", 4, 4) == ("甲", "丁")
     assert excerpt("hello", 4, 4) == ("hello",)
     assert all(len(term.encode()) < 2048 for term in words("x" * 3000, document=True))
+
+
+def test_non_han_terms_have_pinned_jieba_parity():
+    from jieba import Tokenizer
+
+    jieba = Tokenizer()
+    examples = [
+        "plain ASCII prose, PostgreSQL and HTTPRequest; foo_bar",
+        "C++, C#, abc++ abc# C+++ c## c++17 42c#next, +c++ &c#",
+        "UTF-8 3.13 12% x.y a-b a&b 1_2",
+        "\uff26\uff4f\uff4f \uff23\uff0b\uff0b \uff23\uff03 Café Straße русский 한글 カタカナ عربى 😀",
+        "Title\r\nNew line\tand punctuations /\x00; FOOBar",
+    ]
+    for example in examples:
+        normalized = unicodedata.normalize("NFKC", example).casefold()
+        actual = {word for word in search._non_han_words(normalized) if any(char.isalnum() for char in word)}
+        for cut in (jieba.cut, jieba.cut_for_search):
+            expected = {word for word in cut(normalized, HMM=False) if any(char.isalnum() for char in word)}
+            assert actual == expected, example
+
+
+def test_warmup_normalizes_only_indexable_input_excerpts(monkeypatch):
+    normalize = unicodedata.normalize
+    limits = RunSearch()
+    indexed = []
+
+    def bounded_normalize(form, text):
+        assert len(text.encode()) <= limits.user_head_bytes + limits.user_tail_bytes
+        indexed.append(text)
+        return normalize(form, text)
+
+    monkeypatch.setattr(search, "_TOKENIZER", None)
+    monkeypatch.setattr(unicodedata, "normalize", bounded_normalize)
+    prefix, suffix = "x" * limits.user_head_bytes, "y" * limits.user_tail_bytes
+    assert not search.needs_warmup(f"{prefix}南京{suffix}", limits)
+    assert indexed == [prefix, suffix, prefix[: limits.user_head_bytes // 4], suffix[: limits.user_tail_bytes // 4]]
+    assert search.needs_warmup("\u337f" + prefix + suffix, limits)  # NFKC expands this symbol to Han.
+
+
+def _watch_cold_search(monkeypatch, owner):
+    loop_thread = get_ident()
+    progress = []
+    initialize = search.initialize
+
+    def check_initialize():
+        assert get_ident() != loop_thread
+        assert progress == [] or progress[-1] == "transaction closed"
+        progress.append("dictionary loaded")
+        return initialize()
+
+    @asynccontextmanager
+    async def track_transaction(storage):
+        try:
+            async with transaction(storage) as session:
+                progress.append("transaction opened")
+                yield session
+        finally:
+            progress.append("transaction closed")
+
+    monkeypatch.setattr(search, "_TOKENIZER", None)
+    monkeypatch.setattr(search, "initialize", check_initialize)
+    monkeypatch.setattr(owner, "transaction", track_transaction)
+    return progress
+
+
+@pytest.mark.anyio
+async def test_control_primes_search_before_opening_submission_transaction(
+    service, scripted_model, runs_kit, monkeypatch
+):
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    progress = _watch_cold_search(monkeypatch, submit)
+    started = await runs_kit.start_thread(service, agent, "南京市长江大桥")
+    assert started["run"]["status"] == "accepted"
+    assert progress == ["dictionary loaded", "transaction opened", "transaction closed"]
+
+
+@pytest.mark.anyio
+async def test_control_primes_search_before_opening_resume_transaction(service, scripted_model, runs_kit, monkeypatch):
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(
+        service,
+        scripted_model,
+        client_tools=[
+            {"name": "lookup", "description": "Look up a value", "parameters_json_schema": {"type": "object"}}
+        ],
+    )
+    started = await runs_kit.start_thread(service, agent, "look up a value")
+    scripted_model.call("lookup", {}, call_id="call_lookup")
+    await (await runs_kit.attempt(service))
+    progress = _watch_cold_search(monkeypatch, resume)
+    response = await service.client.post(
+        f"{service.api}/runs/{started['run']['id']}/resume",
+        json={
+            "approvals": {},
+            "calls": {"call_lookup": {"status": "returned", "value": "ok"}},
+            "input": {"content": [{"type": "text", "text": "南京市长江大桥"}]},
+        },
+        headers=runs_kit.fresh_key(),
+    )
+    assert response.status_code == 201, response.text
+    assert progress == ["dictionary loaded", "transaction opened", "transaction closed"]
+
+
+@pytest.mark.anyio
+async def test_queued_cold_search_releases_thread_transaction_before_loading(
+    service, scripted_model, runs_kit, monkeypatch
+):
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    first = await runs_kit.start_thread(service, agent, "first")
+    thread_id = first["thread"]["id"]
+    response = await runs_kit.submit(service, thread_id, runs_kit.message(agent, "南京市长江大桥", delivery="next_run"))
+    assert response.status_code == 201, response.text
+    assert response.json().get("run") is None
+    scripted_model.say("done")
+    with monkeypatch.context() as patch:
+        patch.setattr(execution, "advance", AsyncMock())
+        patch.setattr(seal, "advance", AsyncMock())
+        await (await runs_kit.attempt(service))
+
+    progress = _watch_cold_search(monkeypatch, accept)
+    await accept.advance(service.runtime, thread_id)
+    assert progress == [
+        "transaction opened",
+        "transaction closed",
+        "dictionary loaded",
+        "transaction opened",
+        "transaction closed",
+    ]
+    response = await service.client.get(f"{service.api}/runs", params={"text_query": "南京"})
+    assert response.status_code == 200, response.text
+    assert len(response.json()["items"]) == 1
 
 
 def test_retention_reference_counts_recovery_and_uncommitted_candidates() -> None:

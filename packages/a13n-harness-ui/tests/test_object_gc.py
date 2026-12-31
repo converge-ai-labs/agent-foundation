@@ -418,3 +418,18 @@ async def test_sweep_budget_and_windows_sharing_retry(tmp_path, monkeypatch):
             assert shared.exists()
         assert await gc.prune() == 2 - result.reclaimed
         assert not shared.exists() and not store.objects._path_for(second).exists()
+
+
+async def test_verified_edge_cache_evicts_and_reverifies(tmp_path, monkeypatch):
+    from a13n_harness_ui.storage import object_gc
+
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        await select(store, checkpoint(), legacy=True)
+        monkeypatch.setattr(object_gc, "_EDGE_CACHE_SIZE", 1)
+        cold = await store.checkpoints.sweep(dry_run=True)
+        assert cold.status == "complete" and cold.verified_reads > 1
+        assert len(store.checkpoints._edges) == 1
+        warm = await store.checkpoints.sweep(dry_run=True)
+        assert warm.status == "complete" and warm.verified_reads == cold.verified_reads - 1
+        assert warm.reachable == cold.reachable
+        assert len(store.checkpoints._edges) == 1

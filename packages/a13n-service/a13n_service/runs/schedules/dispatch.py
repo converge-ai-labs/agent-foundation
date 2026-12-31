@@ -20,6 +20,7 @@ from a13n_service.runs.schedules import lifecycle, queries, service, webhooks
 from a13n_service.runs.schedules.schemas import Occurrence, OccurrenceSnapshot
 from a13n_service.runs.schedules.tables import OccurrenceRow, ScheduleRow
 from a13n_service.runs.schemas import Message, NewThread
+from a13n_service.runs.search import retry_after_search_warmup
 from a13n_service.runs.submit import prepare_existing_thread, prepare_thread
 from a13n_service.tenancy.access import principal_for, require_active_workspace, workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope, authorize, execution_authority
@@ -112,7 +113,10 @@ def log_after_commit(
 async def process(runtime: Runtime, schedule_id: str) -> None:
     """One pending submission; competing scans skip the locked Schedule. A failed transaction leaves intent intact."""
     occurrence_id = None
-    try:
+
+    async def process_once() -> None:
+        nonlocal occurrence_id
+        occurrence_id = None
         async with transaction(runtime.storage) as session:
             row = await session.scalar(
                 select(ScheduleRow).where(ScheduleRow.id == schedule_id).with_for_update(skip_locked=True)
@@ -191,7 +195,7 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                     trigger_app_id=item.app_id,
                 )
                 item.session_id = thread.session_id
-            await accept(session, runtime, thread, explicit=source)
+            await accept(session, runtime, thread, explicit=source, retry_cold_search=True)
             assert source.entry is not None
             finished_at = await now(session)
             item.dispatch_attempts += 1
@@ -199,6 +203,9 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
             await lifecycle.finish(session, runtime, row, item, finished_at, status="submitted", reason=None)
             await session.flush()
             log_after_commit(session, row, item, run_id=source.entry.assigned_run_id)
+
+    try:
+        await retry_after_search_warmup(process_once)
     except Exception as error:
         if occurrence_id is None:
             raise

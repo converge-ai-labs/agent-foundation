@@ -13,6 +13,7 @@ from a13n_service.runs.connector_events.triggers.schemas import StoreOnly
 from a13n_service.runs.connector_events.triggers.service import TARGET, account
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import Message, NewThread
+from a13n_service.runs.search import retry_after_search_warmup, warm_for_text
 from a13n_service.tenancy.authorize import WorkspaceScope
 
 logger = get_logger(__name__)
@@ -39,10 +40,13 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
             return
         snapshot, workspace_id, version = dict(event.snapshot), event.workspace_id, event.version
         attempts = event.attempts
-    try:
+
+    async def deliver_once() -> None:
         target = TARGET.validate_python(snapshot["target"])
         if isinstance(target, StoreOnly):
             raise conflict("connector_event", event_id, "execution_target_required")
+        await warm_for_text(target.instruction, runtime.settings.run_search)
+
         async with transaction(runtime.storage) as session:
             admission = await submit.prepare_submission(session, runtime, workspace_id, target.principal_id)
             event = await session.scalar(select(EventRow).where(EventRow.id == event_id).with_for_update())
@@ -94,6 +98,7 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
                     workspace_id,
                     NewThread(session_id=target.session_id, **body.model_dump()),
                     request_key=request_key,
+                    retry_cold_search=True,
                 )
             else:
                 receipt, _ = await submit.submit_message_in_transaction(
@@ -104,6 +109,7 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
                     target.thread_id,
                     body,
                     request_key=request_key,
+                    retry_cold_search=True,
                 )
             event.state, event.failure = "submitted", None
             event.thread_id, event.inbox_id = receipt.thread.id, receipt.entry.id
@@ -112,6 +118,9 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
         metrics.deliveries.add(1, {"state": "submitted"})
         metrics.latency.record(elapsed)
         logger.info("Connector event submitted to Inbox", extra={"event_id": event_id, "thread_id": receipt.thread.id})
+
+    try:
+        await retry_after_search_warmup(deliver_once)
     except Exception as error:
         transient = submission_errors.is_transient(error)
         reason = submission_errors.label(error)
