@@ -160,7 +160,12 @@ export function encodeAudio(blob: Blob) {
 
 const frameSamples = 1024; // dictation-worklet.js flushes a final partial frame on Stop.
 
-type SpeechFrame = { pcm: ArrayBuffer; rms: number; speech: boolean };
+type SpeechFrame = {
+  pcm: ArrayBuffer;
+  rms: number;
+  index: number;
+  speech: boolean;
+};
 
 /** A rolling VAD buffer. Only the current utterance and a few quiet frames hold PCM. */
 export function speechChunks(
@@ -169,12 +174,22 @@ export function speechChunks(
 ): CaptureBuffer<Blob | undefined> {
   const framesFor = (ms: number) =>
     Math.ceil((ms * rate) / 1000 / frameSamples);
-  const preRoll = framesFor(250);
+  // The capture device may use a different sample rate than requested.
+  const maxFrames = Math.min(
+    framesFor(12_000),
+    Math.floor(1_500_000 / (frameSamples * 2)),
+  );
+  const preRoll = Math.min(framesFor(250), Math.floor(maxFrames / 4));
+  const splitWindow = Math.min(framesFor(2000), Math.floor(maxFrames / 3));
+  const stabilityWindow = Math.min(
+    framesFor(3200),
+    Math.floor(maxFrames * 0.75),
+  );
   const minSpeech = framesFor(1500);
   const pause = framesFor(700);
   const padding = framesFor(180);
-  const maxFrames = framesFor(12_000);
-  const splitWindow = framesFor(2000);
+  const recentRms: number[] = [];
+  let index = 0;
   let noise = 0.003;
   let lead: SpeechFrame[] = [];
   let frames: SpeechFrame[] = [];
@@ -182,57 +197,109 @@ export function speechChunks(
   let quiet = 0;
   let streamed = false;
 
+  function rememberLead(frame: SpeechFrame) {
+    lead.push(frame);
+    if (lead.length > preRoll) lead.shift();
+  }
+
+  function keepSilenceAsLead(silence: SpeechFrame[]) {
+    lead = [...silence, ...lead].slice(-preRoll);
+  }
+
+  function recount(through = index - 1) {
+    voiced = frames.filter(({ speech }) => speech).length;
+    const lastVoice = frames.findLast(({ speech }) => speech);
+    if (lastVoice) {
+      quiet = through - lastVoice.index;
+    } else {
+      keepSilenceAsLead(frames);
+      frames = [];
+      quiet = 0;
+    }
+  }
+
   function flush(count: number) {
     const clip = wav(
       frames.slice(0, count).map(({ pcm }) => pcm),
       rate,
     );
     frames = frames.slice(count);
-    voiced = frames.filter(({ speech }) => speech).length;
-    quiet = 0;
-    for (let i = frames.length - 1; i >= 0 && !frames[i].speech; i--) quiet++;
-    if (!voiced) {
-      lead = frames.slice(-preRoll);
-      frames = [];
-      quiet = 0;
-    }
+    recount();
     streamed = true;
     emit(clip);
   }
 
+  function paddedEnd() {
+    return Math.min(
+      frames.length,
+      frames.findLastIndex(({ speech }) => speech) + 1 + padding,
+    );
+  }
+
+  function settlePause() {
+    const end = paddedEnd();
+    if (voiced >= minSpeech) {
+      flush(end);
+    } else {
+      // Keep short phrases together with just padding and the next onset's pre-roll.
+      keepSilenceAsLead(frames.splice(end));
+    }
+  }
+
+  function adaptSteadyNoise(rms: number, current: number) {
+    recentRms.push(rms);
+    if (recentRms.length > stabilityWindow) recentRms.shift();
+    if (recentRms.length < stabilityWindow) return 0;
+    const minimum = Math.min(...recentRms);
+    if (minimum <= noise || Math.max(...recentRms) >= minimum * 2.2) return 0;
+    noise += (minimum - noise) * 0.25;
+    // Reclassify buffered frames from this window after a steady noise floor
+    // rises. A fan starting up must not become a voiced phrase of its own.
+    let revised = false;
+    const floor = minimum * 1.7;
+    const first = current - stabilityWindow + 1;
+    for (let i = frames.length - 1; i >= 0 && frames[i].index >= first; i--) {
+      const frame = frames[i];
+      if (frame.speech && frame.rms < floor) {
+        frame.speech = false;
+        revised = true;
+      }
+    }
+    if (revised) {
+      recount(current - 1);
+      if (quiet >= pause) settlePause();
+    }
+    return floor;
+  }
+
   return {
     push(pcm, rms) {
+      const current = index++;
+      const steadyFloor = adaptSteadyNoise(rms, current);
       const speech =
-        rms >= Math.max(0.008, noise * (quiet || !voiced ? 2.5 : 1.7));
-      const frame = { pcm, rms, speech };
+        rms >=
+        Math.max(0.008, steadyFloor, noise * (quiet || !voiced ? 2.5 : 1.7));
+      const frame = { pcm, rms, index: current, speech };
       if (!speech) noise += (rms - noise) * (rms < noise ? 0.15 : 0.045);
-      if (!voiced && !speech) {
-        lead.push(frame);
-        if (lead.length > preRoll) lead.shift();
-        return;
-      }
       if (speech) {
-        if (!voiced) frames = lead;
+        frames.push(...lead, frame);
         lead = [];
-        frames.push(frame);
         voiced++;
         quiet = 0;
+      } else if (!voiced) {
+        rememberLead(frame);
+        return;
       } else {
         quiet++;
         if (quiet <= pause) frames.push(frame);
-        if (quiet === pause) {
-          if (voiced >= minSpeech) {
-            flush(frames.length - quiet + padding);
-            return;
-          }
-          // Keep short phrases together without retaining an arbitrarily long pause.
-          frames.length -= quiet - padding;
-        }
+        else rememberLead(frame);
+        if (quiet === pause) settlePause();
       }
       if (frames.length >= maxFrames) {
-        // Cut at the lowest energy seam in the last ~2s. Prefer a later seam on ties.
-        let seam = frames.length - 1;
-        for (let i = seam - 1; i >= frames.length - splitWindow; i--) {
+        // Cut at a quiet seam without exceeding the byte cap, even if pre-roll
+        // pushed us past the limit. Prefer a later seam on ties.
+        let seam = maxFrames - 1;
+        for (let i = seam - 1; i >= maxFrames - splitWindow; i--) {
           if (frames[i].rms < frames[seam].rms) seam = i;
         }
         flush(seam + 1);
@@ -243,8 +310,7 @@ export function speechChunks(
         if (!streamed) throw new Error("No sound recorded.");
         return;
       }
-      const trailing = quiet < pause ? Math.max(0, quiet - padding) : 0;
-      const count = frames.length - trailing;
+      const count = paddedEnd();
       if (streamed) flush(count);
       else
         return wav(

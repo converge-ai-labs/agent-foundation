@@ -8,6 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { Dictation } from "./dictation";
 import { TransportContext } from "../transport/context";
 import type { Transport } from "../transport/client";
@@ -255,9 +256,14 @@ function deferred<T>() {
 
 type Reply = { data: { text: string } };
 
-function chunked(post: ReturnType<typeof vi.fn>, tail?: string) {
+function chunked(
+  post: ReturnType<typeof vi.fn>,
+  tail?: string,
+  flushReady?: Promise<void>,
+) {
   let emit!: (wav: Blob) => void;
   const stop = vi.fn(async () => {
+    if (flushReady) await flushReady;
     if (tail) emit(new Blob([tail]));
     return undefined;
   });
@@ -270,8 +276,12 @@ function chunked(post: ReturnType<typeof vi.fn>, tail?: string) {
   return {
     ...setup(post, vi.fn(), true),
     stop,
-    speak: (...pieces: string[]) =>
-      act(() => pieces.forEach((piece) => emit(new Blob([piece])))),
+    speak: (...pieces: (string | Blob)[]) =>
+      act(() =>
+        pieces.forEach((piece) =>
+          emit(typeof piece === "string" ? new Blob([piece]) : piece),
+        ),
+      ),
   };
 }
 
@@ -323,17 +333,22 @@ it("bounds uploads, retries failed audio, and preserves the ordered preview unti
     "Some audio could not be transcribed.",
   );
   expect(screen.getByRole("button", { name: "Stop recording" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  screen.getByRole("button", { name: "Retry" }).focus();
+  await userEvent.setup().keyboard("{Enter}");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(4));
+  expect(stop).not.toHaveBeenCalled();
   expect(post.mock.calls[3][1].body.audio).toEqual(
     post.mock.calls[0][1].body.audio,
   );
   expect(insert).not.toHaveBeenCalled();
   await act(async () => retry.resolve({ data: { text: "First." } }));
   expect(preview.textContent).toBe("First. Second.");
-  expect(fireEvent.keyDown(document.activeElement!, { key: "Enter" })).toBe(
-    false,
+  preview.focus();
+  expect(fireEvent.keyDown(preview, { key: "Enter", isComposing: true })).toBe(
+    true,
   );
+  expect(stop).not.toHaveBeenCalled();
+  await userEvent.setup().keyboard("{Enter}");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(5));
   expect(stop).toHaveBeenCalledOnce();
   await act(async () => tail.resolve({ data: { text: "Tail." } }));
@@ -394,4 +409,107 @@ it("cancels live preview with Escape and ignores an outstanding chunk", async ()
   await act(async () => late.resolve({ data: { text: "Late audio" } }));
   expect(post).toHaveBeenCalledTimes(2);
   expect(insert).not.toHaveBeenCalled();
+});
+
+it("activates the focused Cancel button with Enter without stopping or inserting", async () => {
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "Never inserted." } });
+  const { insert, speak, stop } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak("first");
+  await screen.findByText("Never inserted.");
+  const signal = post.mock.calls[0][1].signal as AbortSignal;
+  screen.getByRole("button", { name: "Cancel voice input" }).focus();
+  await userEvent.setup().keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Voice input" })).toBeTruthy();
+  expect(stop).not.toHaveBeenCalled();
+  expect(signal.aborted).toBe(true);
+  expect(post).toHaveBeenCalledOnce();
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it("keeps the preview and waits for the tail when the page hides during Stop", async () => {
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const flush = deferred<void>();
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "First." } })
+    .mockResolvedValueOnce({ data: { text: "Tail." } })
+    .mockResolvedValueOnce({ data: { text: "First and tail." } });
+  const { insert, speak, stop } = chunked(post, "tail", flush.promise);
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    await screen.findByRole("button", { name: "Stop recording" });
+    speak("first");
+    await screen.findByText("First.");
+    expect(fireEvent.keyDown(document.activeElement!, { key: "Enter" })).toBe(
+      false,
+    );
+    expect(stop).toHaveBeenCalledOnce();
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.getByRole("log").textContent).toBe("First.");
+    expect(post.mock.calls[0][1].signal.aborted).toBe(false);
+    expect(post).toHaveBeenCalledOnce();
+    await act(async () => flush.resolve());
+    await waitFor(() =>
+      expect(insert).toHaveBeenCalledExactlyOnceWith("First and tail.", true),
+    );
+    expect(post.mock.calls[2][1].body.transcript).toBe("First. Tail.");
+  } finally {
+    visibility.mockRestore();
+  }
+});
+
+it("stops capture at the unacknowledged audio limit and preserves the preview and Retry", async () => {
+  const recovered = deferred<Reply>();
+  const post = vi
+    .fn(
+      (
+        route: string,
+        _options: { body: { audio?: string; transcript?: string } },
+      ) =>
+        route === "/api/dictation/finalize"
+          ? Promise.resolve({ data: { text: "Recovered transcript." } })
+          : recovered.promise,
+    )
+    .mockResolvedValueOnce({ data: { text: "First." } })
+    .mockRejectedValueOnce(new Error("Network unavailable"));
+  const { insert, speak, stop } = chunked(post, "dropped tail");
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak(new Blob([new Uint8Array(1_500_000).fill(1)]));
+  await screen.findByText("First.");
+  const wav = new Blob([new Uint8Array(1_500_000)]);
+  speak(wav);
+  await screen.findByRole("button", { name: "Retry" });
+  speak(wav, wav, wav, wav, wav, wav, "later audio");
+  const warning =
+    "Recording stopped: too much audio was waiting to be transcribed.";
+  expect(screen.getByText(warning)).toBeTruthy();
+  expect(stop).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: "Stop recording" })).toBeNull();
+  expect(screen.getByRole("log").textContent).toBe("First.");
+  expect(insert).not.toHaveBeenCalled();
+  await act(async () => recovered.resolve({ data: { text: "Recovered." } }));
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(7));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(insert).toHaveBeenCalledExactlyOnceWith(
+      "Recovered transcript.",
+      true,
+    ),
+  );
+  expect(post).toHaveBeenCalledTimes(9);
+  expect(post.mock.calls[7][1].body.audio).toEqual(
+    post.mock.calls[1][1].body.audio,
+  );
+  expect(post.mock.calls[8][1].body.transcript).toBe(
+    `First.${" Recovered.".repeat(6)}`,
+  );
+  expect(screen.getByText(warning)).toBeTruthy();
 });

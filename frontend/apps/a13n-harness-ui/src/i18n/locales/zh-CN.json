@@ -3995,6 +3995,7 @@
   "No sound recorded.": "没有录到声音。",
   "Microphone unavailable": "麦克风不可用",
   "Recording limit reached": "已达到录音长度上限",
+  "Recording stopped: too much audio was waiting to be transcribed.": "待转录的音频过多，录音已停止。",
   "Microphone disconnected": "麦克风已断开",
   "Clear annotations": "清除全部批注",
   "Not confirmed": "尚未确认",

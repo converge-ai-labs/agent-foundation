@@ -3995,6 +3995,7 @@
   "No sound recorded.": "녹음된 소리가 없습니다.",
   "Microphone unavailable": "마이크 사용 불가",
   "Recording limit reached": "녹음 한도에 도달함",
+  "Recording stopped: too much audio was waiting to be transcribed.": "텍스트 변환을 기다리는 오디오가 너무 많아 녹음을 중지했습니다.",
   "Microphone disconnected": "마이크 연결 끊김",
   "Clear annotations": "주석 지우기",
   "Not confirmed": "확인되지 않음",

@@ -43187,7 +43187,7 @@
         "properties": {
           "audio": {
             "type": "string",
-            "maxLength": 1000000,
+            "maxLength": 2500000,
             "minLength": 1,
             "title": "Audio"
           }

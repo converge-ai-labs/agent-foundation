@@ -1,5 +1,5 @@
 import json
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from contextlib import asynccontextmanager
 from math import inf
 from pathlib import Path
@@ -382,7 +382,7 @@ async def test_codex_incremental_http_separates_recognition_and_cleanup(tmp_path
         for route, body in ((chunk, {"audio": audio}), (finalize, {"transcript": "some words"})):
             assert (await client.post(route, json=body)).status_code == 401
         client.headers["Authorization"] = "Bearer dictation-test-key"
-        for invalid_audio in ("invalid-encoding!!!", "YXNkZg==", "A" * 1_000_004):
+        for invalid_audio in ("invalid-encoding!!!", "YXNkZg==", "A" * 2_500_004):
             invalid = await client.post(chunk, json={"audio": invalid_audio})
             assert invalid.json()["error"]["code"] == "request_invalid"
         result = await client.post(chunk, json={"audio": audio})
@@ -479,3 +479,30 @@ async def test_finalize_http_disconnect_cancels_cleanup(tmp_path, monkeypatch):
                 send,
             )
     assert cancelled.is_set()
+
+
+async def test_dictation_chunk_accepts_full_audio_limit_and_bounds_request(tmp_path, monkeypatch):
+    wav = b64decode(recording().audio).ljust(1_875_000, b"\0")
+    audio = b64encode(wav).decode()
+    assert len(audio) == 2_500_000
+    recognized = []
+
+    async def recognize(body, *args, **kwargs):
+        recognized.append(body)
+        return "Recognized."
+
+    monkeypatch.setattr("a13n_harness_ui.app.recognize_subscription", recognize)
+    async with (
+        dictation_server(tmp_path, backend="codex") as (server, _),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer dictation-test-key"},
+        ) as client,
+    ):
+        path = "/api/dictation/chunk"
+        accepted = await client.post(path, json={"audio": audio})
+        assert accepted.json() == {"text": "Recognized."}
+        rejected = await client.post(path, json={"audio": "A" * (3 * 1024 * 1024)})
+        assert rejected.json()["error"]["code"] == "request_too_large"
+    assert recognized == [wav]

@@ -4045,6 +4045,7 @@
   "No sound recorded.": "No sound recorded.",
   "Microphone unavailable": "Microphone unavailable",
   "Recording limit reached": "Recording limit reached",
+  "Recording stopped: too much audio was waiting to be transcribed.": "Recording stopped: too much audio was waiting to be transcribed.",
   "Microphone disconnected": "Microphone disconnected",
   "Clear annotations": "Clear annotations",
   "Not confirmed": "Not confirmed",

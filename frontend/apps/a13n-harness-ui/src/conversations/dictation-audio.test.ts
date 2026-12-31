@@ -163,10 +163,75 @@ it("splits a monologue at the recent energy minimum and keeps recording beyond 1
   const capture = speechChunks(16_000, (piece) => sizes.push(piece.size));
   const voice = pcm(1800);
   for (let i = 0; i < 188; i++)
-    capture.push(i === 169 ? pcm(300) : voice, i === 169 ? 0.01 : 0.055);
+    capture.push(
+      i === 169 ? pcm(300) : voice,
+      i === 169 ? 0.01 : i % 3 ? 0.055 : 0.15,
+    );
   expect(sizes).toEqual([44 + 170 * 2048]);
-  for (let i = 0; i < 5200; i++) capture.push(voice, 0.055);
+  for (let i = 0; i < 5200; i++) capture.push(voice, i % 3 ? 0.055 : 0.15);
   expect(capture.finish()).toBeUndefined();
   expect(Math.max(...sizes)).toBeLessThan(44 + 235 * 2048); // 15 s upper bound
   expect(sizes.reduce((a, b) => a + b - 44, 0)).toBe(5388 * 2048);
 });
+
+it.each([48_000, 96_000])(
+  "bounds a continuous clip at %i Hz to the API's audio budget",
+  (rate) => {
+    const clips: Blob[] = [];
+    const capture = speechChunks(rate, (clip) => clips.push(clip));
+    const high = pcm(3200),
+      low = pcm(1000);
+    const frames = Math.ceil((rate * 26) / 1024);
+    for (let i = 0; i < frames; i++)
+      capture.push(i % 5 ? high : low, i % 5 ? 0.098 : 0.031);
+    expect(capture.finish()).toBeUndefined();
+    expect(clips.length).toBeGreaterThan(1);
+    for (const clip of clips) {
+      expect(clip.size - 44).toBeLessThanOrEqual(1_500_000);
+      expect(4 * Math.ceil(clip.size / 3)).toBeLessThanOrEqual(2_500_000);
+    }
+    expect(clips.reduce((sum, clip) => sum + clip.size - 44, 0)).toBe(
+      frames * 2048,
+    );
+  },
+);
+
+it("keeps a non-overlapping pre-roll for the next phrase after compressing a long pause", async () => {
+  const clip = vi.fn();
+  const capture = speechChunks(16_000, clip);
+  for (let i = 0; i < 5; i++) capture.push(pcm(1600), 0.05);
+  for (let i = 0; i < 40; i++) capture.push(pcm(i), 0.001);
+  for (let i = 0; i < 4; i++) capture.push(pcm(170 + i), 0.005);
+  capture.push(pcm(2200), 0.067);
+  const samples = await readWav(capture.finish()!);
+  const frames = Array.from(
+    { length: samples.length / 1024 },
+    (_, i) => samples[i * 1024],
+  );
+  expect(frames).toEqual([
+    1600, 1600, 1600, 1600, 1600, 0, 1, 2, 170, 171, 172, 173, 2200,
+  ]);
+  expect(clip).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "rejects steady noise (starts mid-session: %s) without blocking modulated speech",
+  async (midSession) => {
+    const clips: Blob[] = [];
+    const capture = speechChunks(16_000, (clip) => clips.push(clip));
+    const hum = pcm(492);
+    if (midSession) for (let i = 0; i < 60; i++) capture.push(pcm(0), 0);
+    for (let i = 0; i < 375; i++) capture.push(hum, 0.015); // 24 s
+    expect(clips).toHaveLength(0);
+    const quietVoice = pcm(1500),
+      loudVoice = pcm(4300);
+    for (let i = 0; i < 60; i++)
+      capture.push(i % 3 ? quietVoice : loudVoice, i % 3 ? 0.046 : 0.131);
+    for (let i = 0; i < 11; i++) capture.push(hum, 0.015);
+    expect(clips).toHaveLength(1);
+    const samples = await readWav(clips[0]);
+    expect(samples.length).toBe((4 + 60 + 3) * 1024);
+    expect(samples[4 * 1024]).toBe(4300);
+    expect(capture.finish()).toBeUndefined();
+  },
+);

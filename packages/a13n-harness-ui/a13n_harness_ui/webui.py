@@ -2117,7 +2117,7 @@ def create_webui(
 
     @server.post("/api/dictation/chunk", response_model=DictationChunkResult, openapi_extra=_body(DictationChunkInput))
     async def dictate_chunk(request: Request) -> DictationChunkResult:
-        document = await _document(request, DictationChunkInput)
+        document = await _document(request, DictationChunkInput, max_bytes=3 * _MAX_BODY)
         return await while_connected(request, lambda: app().transcribe_dictation_chunk(document))
 
     @server.post("/api/dictation/finalize", response_model=DictationResult, openapi_extra=_body(DictationFinalizeInput))

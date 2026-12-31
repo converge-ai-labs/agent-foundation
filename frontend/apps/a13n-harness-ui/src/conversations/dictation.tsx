@@ -57,6 +57,7 @@ export function Dictation({
   const rail = useRef<HTMLDivElement>(null);
   const previewScroll = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<ChunkPreview>();
+  const [bufferFull, setBufferFull] = useState(false);
   useLayoutEffect(() => {
     const reader = previewScroll.current;
     if (reader) reader.scrollTop = reader.scrollHeight;
@@ -90,7 +91,9 @@ export function Dictation({
     insert: DraftCapture["insert"];
   }>(undefined);
   const sending = useRef(false);
+  const stoppingCapture = useRef(false);
   const captureStopped = useRef(false);
+  const audioLimitReached = useRef(false);
   const retryChunks = useRef<() => void>(undefined);
   const useRaw = useRef<() => void>(undefined);
   useEffect(
@@ -105,7 +108,7 @@ export function Dictation({
   useEffect(
     () =>
       pageLifecycle.subscribe(() => {
-        if (!pageVisible() && controller.current && !captureStopped.current)
+        if (!pageVisible() && controller.current && !stoppingCapture.current)
           reset();
       }),
     [onActive],
@@ -139,10 +142,14 @@ export function Dictation({
     warning?: "cleanup_failed" | null,
   ) {
     const restoreFocus = !!bar.current?.contains(document.activeElement);
+    const messages = [
+      audioLimitReached.current &&
+        t("Recording stopped: too much audio was waiting to be transcribed."),
+      warning && t("Cleanup unavailable; using the original transcript."),
+    ];
     reset();
     insert(text, restoreFocus);
-    if (warning)
-      setNotice(t("Cleanup unavailable; using the original transcript."));
+    setNotice(messages.filter(Boolean).join(" "));
   }
   function reset() {
     cancelAnimationFrame(drawing.current);
@@ -150,7 +157,10 @@ export function Dictation({
     controller.current = null;
     pending.current = undefined;
     sending.current = false;
+    stoppingCapture.current = false;
     captureStopped.current = false;
+    audioLimitReached.current = false;
+    setBufferFull(false);
     retryChunks.current = undefined;
     useRaw.current = undefined;
     setPreview(undefined);
@@ -259,7 +269,18 @@ export function Dictation({
         : undefined;
       if (chunks) retryChunks.current = chunks.retry;
       const stop = chunks
-        ? await recordChunkedAudio(ctl.signal, level, fail, chunks.add)
+        ? await recordChunkedAudio(ctl.signal, level, fail, (wav) => {
+            if (
+              ctl.signal.aborted ||
+              audioLimitReached.current ||
+              chunks.add(wav)
+            )
+              return;
+            // Keep the admitted clips and their Retry actions. No further audio enters the queue.
+            audioLimitReached.current = true;
+            setBufferFull(true);
+            void finish.current?.();
+          })
         : await recordAudio(ctl.signal, level, fail);
       if (ctl.signal.aborted) return;
       if (!pageVisible()) {
@@ -269,6 +290,7 @@ export function Dictation({
       setPhase("recording");
       finish.current = async () => {
         finish.current = undefined;
+        stoppingCapture.current = true;
         setPhase("transcribing");
         try {
           const wav = await stop();
@@ -335,45 +357,58 @@ export function Dictation({
           e.preventDefault();
           e.stopPropagation();
           reset();
-        } else if (e.key === "Enter" && phase === "recording") {
+        } else if (
+          e.key === "Enter" &&
+          phase === "recording" &&
+          !e.nativeEvent.isComposing &&
+          !(e.target instanceof Element && e.target.closest("button"))
+        ) {
           e.preventDefault();
           e.stopPropagation();
           stopRecording();
         }
       }}
     >
-      {preview && (preview.text || preview.busy || preview.failed) && (
-        <div className={styles.preview}>
-          <div
-            ref={previewScroll}
-            className={styles.transcript}
-            role="log"
-            aria-label={t("Live transcript")}
-            tabIndex={preview.text ? 0 : undefined}
-            dir="auto"
-          >
-            {preview.text}
-            {preview.busy && preview.text && (
-              <span
-                className={styles.activity}
-                role="status"
-                aria-label={t("Transcribing…")}
-              />
+      {preview &&
+        (preview.text || preview.busy || preview.failed || bufferFull) && (
+          <div className={styles.preview}>
+            <div
+              ref={previewScroll}
+              className={styles.transcript}
+              role="log"
+              aria-label={t("Live transcript")}
+              tabIndex={preview.text ? 0 : undefined}
+              dir="auto"
+            >
+              {preview.text}
+              {preview.busy && preview.text && (
+                <span
+                  className={styles.activity}
+                  role="status"
+                  aria-label={t("Transcribing…")}
+                />
+              )}
+            </div>
+            {preview.busy && !preview.text && (
+              <span className={styles.previewStatus} role="status">
+                <span className={styles.activity} aria-hidden="true" />
+                {t("Transcribing…")}
+              </span>
+            )}
+            {bufferFull && (
+              <span className={styles.chunkError} role="alert">
+                {t(
+                  "Recording stopped: too much audio was waiting to be transcribed.",
+                )}
+              </span>
+            )}
+            {preview.failed && (
+              <span className={styles.chunkError} role="alert">
+                {t("Some audio could not be transcribed.")}
+              </span>
             )}
           </div>
-          {preview.busy && !preview.text && (
-            <span className={styles.previewStatus} role="status">
-              <span className={styles.activity} aria-hidden="true" />
-              {t("Transcribing…")}
-            </span>
-          )}
-          {preview.failed && (
-            <span className={styles.chunkError} role="alert">
-              {t("Some audio could not be transcribed.")}
-            </span>
-          )}
-        </div>
-      )}
+        )}
       <div className={styles.bar}>
         <Button
           type="button"

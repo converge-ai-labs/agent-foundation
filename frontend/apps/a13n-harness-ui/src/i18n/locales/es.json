@@ -4095,6 +4095,7 @@
   "No sound recorded.": "No se grabó ningún sonido.",
   "Microphone unavailable": "Micrófono no disponible",
   "Recording limit reached": "Se alcanzó el límite de grabación",
+  "Recording stopped: too much audio was waiting to be transcribed.": "Se detuvo la grabación porque había demasiado audio pendiente de transcribir.",
   "Microphone disconnected": "Micrófono desconectado",
   "Clear annotations": "Borrar anotaciones",
   "Not confirmed": "Sin confirmar",

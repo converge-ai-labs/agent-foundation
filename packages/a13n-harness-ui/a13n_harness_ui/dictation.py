@@ -91,7 +91,7 @@ class DictationInput(DictationContext):
 
 
 class DictationChunkInput(BaseModel):
-    audio: str = Field(min_length=1, max_length=1_000_000)
+    audio: str = Field(min_length=1, max_length=2_500_000)
 
 
 class DictationFinalizeInput(DictationContext):
