@@ -516,3 +516,43 @@ it("stops capture at the unacknowledged audio limit and preserves the preview an
   );
   expect(screen.getByText(warning)).toBeTruthy();
 });
+
+it("pauses live preview auto-scroll when the user scrolls up and resumes near bottom", async () => {
+  const first = deferred<Reply>();
+  const second = deferred<Reply>();
+  const third = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise);
+  const { speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  await screen.findByRole("button", { name: "Stop recording" });
+  speak("one");
+  await act(async () => first.resolve({ data: { text: "First segment." } }));
+  const log = await screen.findByRole("log", { name: "Live transcript" });
+  let height = 300;
+  Object.defineProperty(log, "clientHeight", {
+    configurable: true,
+    get: () => 100,
+  });
+  Object.defineProperty(log, "scrollHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  log.scrollTop = 40;
+  fireEvent.scroll(log);
+  height = 420;
+  speak("two");
+  await act(async () => second.resolve({ data: { text: "Second segment." } }));
+  await waitFor(() => expect(log.textContent).toContain("Second segment."));
+  expect(log.scrollTop).toBe(40);
+  log.scrollTop = 310;
+  fireEvent.scroll(log);
+  height = 540;
+  speak("three");
+  await act(async () => third.resolve({ data: { text: "Third segment." } }));
+  await waitFor(() => expect(log.textContent).toContain("Third segment."));
+  expect(log.scrollTop).toBe(540);
+});

@@ -60,11 +60,13 @@ export function Dictation({
   const [elapsed, setElapsed] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
   const previewScroll = useRef<HTMLDivElement>(null);
+  const stickPreviewBottom = useRef(true);
   const [preview, setPreview] = useState<ChunkPreview>();
   const [bufferFull, setBufferFull] = useState(false);
   useLayoutEffect(() => {
     const reader = previewScroll.current;
-    if (reader) reader.scrollTop = reader.scrollHeight;
+    if (reader && stickPreviewBottom.current)
+      reader.scrollTop = reader.scrollHeight;
   }, [preview?.text]);
   useLayoutEffect(() => {
     if (phase === "requesting") bar.current?.focus({ preventScroll: true });
@@ -149,6 +151,7 @@ export function Dictation({
     setBufferFull(false);
     retryChunks.current = undefined;
     useRaw.current = undefined;
+    stickPreviewBottom.current = true;
     setPreview(undefined);
     setError("");
     setNotice("");
@@ -389,6 +392,11 @@ export function Dictation({
           aria-label={hasPreview ? t("Live transcript") : undefined}
           tabIndex={hasTranscript ? 0 : undefined}
           dir="auto"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stickPreviewBottom.current =
+              el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+          }}
         >
           {preview?.text}
           {recording && preview?.busy && hasTranscript && (
