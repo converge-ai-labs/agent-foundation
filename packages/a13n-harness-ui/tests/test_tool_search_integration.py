@@ -7,12 +7,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import uvicorn
 import yaml
 from a13n_harness import RunBindings
 from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
+from a13n_harness.capabilities.browser import BrowserBackend, BrowserUseCapability
 from a13n_harness.codeact.config import CodeActConfig
 from a13n_harness.toolsets.codeact_state import CodeActStateToolset
 from a13n_harness.toolsets.files import FileToolset
@@ -125,7 +127,9 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
     path = _write_source(tmp_path)
     agent_path = tmp_path / "agents/assistant.yaml"
     agent = yaml.safe_load(agent_path.read_text())
-    agent.update(subagents=[], capabilities=[], tools=["knowledge__lookup", "knowledge__remember", "status"])
+    agent.update(
+        subagents=[], capabilities=[], tools=["knowledge__lookup", "knowledge__remember", "web__browser_read", "status"]
+    )
     agent["tool_search"] = {
         "config": {"mode": "proxy"},
         "groups": {
@@ -133,7 +137,8 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
                 "description": "Documents and memory",
                 "mcp_servers": ["mcp-docs"],
                 "harness_plugins": ["plugin-memory"],
-            }
+            },
+            "web": {"description": "Browser automation", "host": "browser"},
         },
     }
     agent_path.write_text(yaml.safe_dump(agent))
@@ -146,6 +151,8 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
     def status() -> str:
         return "ready"
 
+    browser = AsyncMock(spec=BrowserBackend)
+    browser.read.return_value = {"links": ["test link"]}
     async with _http_mcp(server) as url:
         mcp_path = tmp_path / "mcp/docs.yaml"
         mcp = yaml.safe_load(mcp_path.read_text())
@@ -156,7 +163,11 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
         reconstructed = AgentReconstructor(catalog, configuration_root=tmp_path).reconstruct(
             composition,
             subagent_operator=None,
-            root_capabilities=(Capability(toolsets=[FunctionToolset([status])]), ToolSearch(strategy="keywords")),
+            root_capabilities=(
+                Capability(toolsets=[FunctionToolset([status])]),
+                ToolSearch(strategy="keywords"),
+                BrowserUseCapability(browser),
+            ),
         )
         assert binds == []
         assert plugin_events == ["agent", "collect"]
@@ -181,6 +192,7 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
                     ("discover_tools", {"query": "", "group": "knowledge", "detail": "full"}),
                     ("call_tool", {"group": "knowledge", "tool": "lookup", "arguments": {}}),
                     ("call_tool", {"group": "knowledge", "tool": "remember", "arguments": {}}),
+                    ("call_tool", {"group": "web", "tool": "browser_read", "arguments": {"kind": "links"}}),
                     ("status", {}),
                 ]
                 current = step
@@ -205,6 +217,7 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
     assert len(binds) == len(set(binds)) == 2
     assert plugin_events == ["agent", "collect", "run", "run"]
     assert sorted(calls) == ["mcp", "mcp", "plugin", "plugin"]
+    assert browser.read.await_count == 2
     for result in results:
         assert result.output_or_raise() == "done"
         returns = [
@@ -214,7 +227,7 @@ async def test_yaml_to_run_mixed_proxy_uses_real_mcp_and_native_plugin_lifecycle
             for part in message.parts
             if isinstance(part, ToolReturnPart)
         ]
-        assert returns[1:] == ["document", "memory", "ready"]
+        assert returns[1:] == ["document", "memory", {"links": ["test link"]}, "ready"]
         discovered = {item["tool"]: item for item in returns[0]["tools"]}
         assert discovered.keys() == {"lookup", "remember"}
         assert discovered["lookup"]["instructions"] == [instructions]
@@ -451,7 +464,13 @@ async def test_configuration_mutation_reads_back_static_active_dormant_direct_so
     saved_agent = result.configuration.agents["agent-assistant"]
     preview = agent_tool_search_view(result.configuration, saved_agent)
     states = {item.resource_id: item.presentation for item in preview.sources}
-    assert states == {"mcp-docs": "dormant", "plugin-memory": "direct", "dynamic_environment": "direct"}
+    assert states == {
+        "mcp-docs": "dormant",
+        "plugin-memory": "direct",
+        "dynamic_environment": "direct",
+        "browser": "run_conditional",
+        "schedules": "run_conditional",
+    }
     assert saved_agent.tool_search is not None
     assert saved_agent.instructions == "Root authored instructions."
 

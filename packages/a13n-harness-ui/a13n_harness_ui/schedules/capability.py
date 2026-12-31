@@ -65,13 +65,7 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
         self._controller = controller
         self._actor = actor
         self._toolset: FunctionToolset[AgentContext] = FunctionToolset(
-            tools=[
-                self.list_schedules,
-                self.create_schedule,
-                self.update_schedule,
-                self.delete_schedule,
-                self.inspect_schedule_runs,
-            ],
+            tools=[getattr(self, name) for name in self.local_tool_names],
             id=SCHEDULE_TOOLSET_ID,
         )
 
@@ -166,7 +160,7 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
         expires_at: AwareDatetime | None = None,
         max_lateness_seconds: Lateness | None = None,
     ) -> dict[str, JsonValue]:
-        """Edit, pause, or resume an instance Schedule using its version from list_schedules.
+        """Edit, pause, or resume an instance Schedule. List schedules to get its current version.
 
         An interval needs max_runs or expires_at when edited or resumed. To pause without editing,
         supply only schedule_id, expected_version, and state='paused'.
@@ -210,7 +204,7 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
     async def delete_schedule(
         self, schedule_id: str, expected_version: Annotated[int, Field(gt=0)]
     ) -> dict[str, JsonValue]:
-        """Delete an idle Schedule using its version from list_schedules.
+        """Delete an idle Schedule. List schedules to get its current version.
 
         A scheduled Run can request deletion of its own Schedule; cleanup waits for it to settle.
         """
@@ -268,3 +262,8 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
             return bounded
         except HarnessUiError as exc:
             return _error(exc)
+
+    local_tool_names = tuple(
+        operation.__name__
+        for operation in (list_schedules, create_schedule, update_schedule, delete_schedule, inspect_schedule_runs)
+    )

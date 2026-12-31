@@ -10,6 +10,7 @@ from a13n_harness_ui.errors import ConfigurationError
 
 from .models import (
     DEFAULT_CAPABILITY_KEYS,
+    HOST_TOOL_DOMAINS,
     AgentResource,
     AgentToolSearch,
     CapabilitySelection,
@@ -41,10 +42,10 @@ class ToolSearchSourceView(BaseModel):
 
     resource_id: str
     name: str
-    kind: Literal["mcp_server", "harness_plugin", "capability"]
-    enabled: bool
+    kind: Literal["mcp_server", "harness_plugin", "capability", "host"]
+    enabled: bool | None
     group: str | None
-    presentation: Literal["active", "dormant", "direct", "disabled"]
+    presentation: Literal["active", "dormant", "direct", "disabled", "run_conditional"]
 
 
 class AgentToolSearchView(BaseModel):
@@ -187,4 +188,16 @@ def agent_tool_search_view(
                 presentation=("active" if enabled else "dormant") if group else ("direct" if enabled else "disabled"),
             )
         )
+    host_owners = {group.host: name for name, group in proxy.groups.items() if proxy.enabled and group.host is not None}
+    sources.extend(
+        ToolSearchSourceView(
+            resource_id=domain,
+            name=domain,
+            kind="host",
+            enabled=None,
+            group=host_owners.get(domain),
+            presentation="run_conditional",
+        )
+        for domain in HOST_TOOL_DOMAINS
+    )
     return AgentToolSearchView(agent_id=agent.id, tool_search=proxy, sources=tuple(sources))

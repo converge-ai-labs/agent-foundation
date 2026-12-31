@@ -153,6 +153,8 @@ subagents:
 
 Lorsqu’un Agent dispose de nombreux outils, par exemple avec des serveurs MCP volumineux, configurez des groupes `tool_search` sur l’Agent. Les schémas d’outils sont chargés quand l’Agent les recherche, ce qui réduit le nombre de tokens dans les instructions envoyées au modèle sans changer les permissions des outils.
 
+Pour regrouper les outils de l’hôte, choisissez **Navigateur** ou **Planifications** sous **Outils de l’hôte**. Chaque domaine a son propre groupe, sans autre source. Le groupe apparaît uniquement dans les exécutions racines où ces outils sont disponibles. Par exemple, `tool_search.groups.web: {description: Browser automation, host: browser}` crée le groupe `web` pour le navigateur. Dans une liste `tools` explicite, utilisez des noms comme `web__browser_observe`.
+
 ## Référence des fichiers Agent
 
 | Champ                            | Valeur par défaut | Rôle                                                                                              |

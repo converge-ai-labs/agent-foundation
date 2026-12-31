@@ -8,6 +8,7 @@ import {
   SettingsSection,
   SettingsTextField,
   SettingsDisclosure,
+  SettingsChoice,
   SettingsToggle,
 } from "../shell/settings";
 import { useRootConfiguration } from "./root-configuration";
@@ -15,8 +16,12 @@ import { useSelectors } from "../transport/context";
 import { readDocument, updateDocument } from "./documents";
 import styles from "./mcp-tools.module.css";
 
+const HOST_DOMAINS = ["browser", "schedules"] as const;
+type HostDomain = (typeof HOST_DOMAINS)[number];
+
 type Group = {
   description: string;
+  host?: HostDomain;
   mcp_servers?: string[];
   harness_plugins?: string[];
   capabilities?: string[];
@@ -35,12 +40,36 @@ type Search = {
   };
 };
 
-function hasSources(group: Group) {
+function hasCatalogSources(group: Group) {
   return !!(
     group.mcp_servers?.length ||
     group.harness_plugins?.length ||
     group.capabilities?.length
   );
+}
+
+function hostSourceConflict(
+  groups: Record<string, Group>,
+  name: string,
+  host: HostDomain,
+) {
+  if (hasCatalogSources(groups[name])) return { kind: "catalog" } as const;
+  const owner = Object.keys(groups).find(
+    (key) => key !== name && groups[key].host === host,
+  );
+  return owner ? ({ kind: "owner", owner } as const) : null;
+}
+
+export function selectHostDomain(
+  groups: Record<string, Group>,
+  name: string,
+  host: HostDomain | undefined,
+) {
+  if (host && hostSourceConflict(groups, name, host)) return groups;
+  const group = { ...groups[name] };
+  if (host) group.host = host;
+  else delete group.host;
+  return { ...groups, [name]: group };
 }
 
 export function selectSearchServer(
@@ -52,9 +81,9 @@ export function selectSearchServer(
   const groups = structuredClone(plan.groups ?? {});
   if (!selected) {
     for (const [key, group] of Object.entries(groups)) {
-      if (group.mcp_servers)
-        group.mcp_servers = group.mcp_servers.filter((server) => server !== id);
-      if (!hasSources(group)) delete groups[key];
+      if (!group.mcp_servers?.includes(id)) continue;
+      group.mcp_servers = group.mcp_servers.filter((server) => server !== id);
+      if (!hasCatalogSources(group) && !group.host) delete groups[key];
     }
   } else if (
     !Object.values(groups).some((group) => group.mcp_servers?.includes(id))
@@ -63,7 +92,8 @@ export function selectSearchServer(
     const base = (/^[a-z]/i.test(slug) ? slug : `mcp-${slug}`).slice(0, 26);
     let key = base;
     let index = 1;
-    while (groups[key] && hasSources(groups[key])) key = `${base}-${index++}`;
+    while (groups[key] && (groups[key].host || hasCatalogSources(groups[key])))
+      key = `${base}-${index++}`;
     groups[key] = {
       description:
         groups[key]?.description ??
@@ -101,7 +131,7 @@ export function ToolSearchFields({
       <SettingsToggle
         label={t("Search tools on demand")}
         checked={enabled}
-        description={t("Find selected servers’ enabled tools when needed.")}
+        description={t("Find grouped tools on demand.")}
         onCheckedChange={(checked) => {
           let next: Search = { ...plan, enabled: checked };
           if (checked && !raw.tool_search) {
@@ -179,6 +209,7 @@ export function ToolGroups({
   };
   const groups = plan.groups ?? {};
   const config = plan.config ?? {};
+  const hostLabels = { browser: t("Browser"), schedules: t("Schedules") };
   const set = (patch: Partial<Search>) =>
     onChange(updateDocument(source, ["tool_search"], { ...plan, ...patch }));
   const entries = Object.entries(groups);
@@ -252,6 +283,39 @@ export function ToolGroups({
               value={group.description}
               onChange={(description) => change({ description })}
             />
+            <SettingsChoice
+              label={t("Host tools")}
+              description={t(
+                "One Host domain per group. Available on eligible Runs.",
+              )}
+              value={group.host ?? "none"}
+              options={[
+                { value: "none", label: t("None") },
+                ...HOST_DOMAINS.map((host) => {
+                  const conflict = hostSourceConflict(groups, name, host);
+                  return {
+                    value: host,
+                    label: hostLabels[host],
+                    disabled: !!conflict,
+                    hint:
+                      conflict?.kind === "owner"
+                        ? t("Already in {{name}}", { name: conflict.owner })
+                        : conflict?.kind === "catalog"
+                          ? t("Remove other sources first.")
+                          : undefined,
+                  };
+                }),
+              ]}
+              onValueChange={(value) =>
+                set({
+                  groups: selectHostDomain(
+                    groups,
+                    name,
+                    HOST_DOMAINS.find((host) => host === value),
+                  ),
+                })
+              }
+            />
             {(
               [
                 [
@@ -279,6 +343,7 @@ export function ToolGroups({
                     ),
                 )}
                 allowInherit={false}
+                disabled={!!group.host}
                 configureTo={to}
                 onChange={(v) => change({ [key]: v })}
               />

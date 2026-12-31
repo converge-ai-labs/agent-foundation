@@ -103,7 +103,7 @@ async def test_unavailable_ref_is_not_forwarded_to_backend(tool, args, backend_m
         "dispatch": "not_dispatched",
         "verification": "unverified",
         "reason": "reference_unavailable",
-        "message": "Obtain a fresh browser_observe result for this browser.",
+        "message": "Observe this browser again to obtain fresh references.",
     }
     getattr(backend, backend_method).assert_not_called()
 
@@ -391,7 +391,7 @@ async def test_human_control_waits_without_polling_or_replaying_the_pending_acti
     backend.interact.assert_awaited_once()
     backend.observe.assert_not_awaited()
     released.set()
-    assert "fresh browser_observe" in await pending
+    assert "Observe the browser again" in await pending
     backend.interact.assert_awaited_once()  # No silent replay of the pre-takeover action.
     assert "Signed in" in await tools["browser_observe"].function_schema.call({}, None)
 
@@ -443,7 +443,7 @@ async def test_reused_definition_resolves_each_run_backend_and_resets_references
                 "dispatch": "not_dispatched",
                 "verification": "unverified",
                 "reason": "reference_unavailable",
-                "message": "Obtain a fresh browser_observe result for this browser.",
+                "message": "Observe this browser again to obtain fresh references.",
             }
         if calls in (1, 6):
             yield {0: DeltaToolCall(name="browser_observe", json_args="{}", tool_call_id=str(calls))}
@@ -863,7 +863,7 @@ async def test_programming_envelope_preserves_user_values_and_runtime_recovery(t
     assert response == {
         "ok": False,
         "dispatch": "not_dispatched",
-        "error": "Browser runtime changed. The action was not dispatched. List browser_tabs or use browser_observe afresh.",
+        "error": "Browser runtime changed. The action was not dispatched. List tabs or observe the browser again.",
     }
     assert not state.tabs
 

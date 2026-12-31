@@ -76,6 +76,7 @@ from a13n_harness_ui.storage.contracts import (
 )
 from a13n_harness_ui.surfaces import AcpRunModelOverrides, RunModelOverrides
 
+from .host_tool_search import child_tool_allowlist
 from .mcp_presentation import validate_mcp_prefixes
 from .models import (
     AgentCreationChoice,
@@ -426,6 +427,7 @@ class AgentCompositionResolver:
                 root_mcp=selection.mcp_server_ids,
                 budget=budget,
                 depth=1,
+                include_host=parent_node is None,
                 included_subagents=source.document.subagents.include if parent_node is None else (),
                 model_overrides=effective,
                 retained_model=retained_model,
@@ -770,6 +772,7 @@ class AgentCompositionResolver:
         root_mcp: tuple[str, ...] | None,
         budget: list[int],
         depth: int,
+        include_host: bool = False,
         included_subagents: tuple[str, ...] = (),
         model_overrides: RunModelOverrides | None = None,
         retained_model: ResolvedModelRecipe | None = None,
@@ -814,13 +817,14 @@ class AgentCompositionResolver:
             capabilities=capabilities,
             harness_plugins=plugins,
             mcp_servers=mcp,
-            tools=agent.tools,
+            tools=agent.tools if include_host else child_tool_allowlist(agent.tools, agent.tool_search),
             file_understanding=agent.file_understanding,
             tool_search=(
                 agent.tool_search.selected(
                     mcp_servers=self.effective_mcp_server_ids(source, mcp_ids),
                     harness_plugins=plugin_ids,
                     capabilities=tuple(item.capability for item in capabilities),
+                    include_host=include_host,
                 )
                 if agent.tool_search is not None
                 else None
@@ -938,7 +942,7 @@ class AgentCompositionResolver:
                 self.catalog.plugin_catalog(tuple(item.plugin_key for item in source.harness_plugins.values())),
             ),
             mcp_servers=self._mcp_recipes(source, mcp_ids),
-            tools=parent.tools if child.tools is None else child.tools,
+            tools=child_tool_allowlist(parent.tools, parent.tool_search) if child.tools is None else child.tools,
             file_understanding=parent.file_understanding,
             tool_search=(
                 parent.tool_search.selected(
@@ -1000,6 +1004,7 @@ class AgentCompositionResolver:
             root_mcp=None,
             budget=[_MAX_RESOLVED_NODES],
             depth=1,
+            include_host=True,
             included_subagents=source.document.subagents.include,
             model_overrides=model_overrides,
         )
@@ -1022,6 +1027,7 @@ class AgentCompositionResolver:
                         mcp_servers=tuple(item.server_id for item in node.mcp_servers),
                         harness_plugins=tuple(item.plugin_id for item in node.harness_plugins),
                         capabilities=tuple(item.capability for item in capabilities),
+                        include_host=True,
                     )
                     if node.tool_search is not None
                     else None

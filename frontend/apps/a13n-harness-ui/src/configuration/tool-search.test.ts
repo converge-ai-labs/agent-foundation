@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { selectSearchServer } from "./tool-search";
+import { selectHostDomain, selectSearchServer } from "./tool-search";
 it("changes only the selected server and preserves custom groups and proxy settings", () => {
   const original = {
     enabled: false,
@@ -50,4 +50,42 @@ it("retains groups with plugin or capability sources when their last MCP server 
     plugin: { ...plan.groups.plugin, mcp_servers: [] },
     capability: plan.groups.capability,
   });
+});
+
+it("keeps an exclusively grouped Host domain through quick MCP changes", () => {
+  const groups = selectHostDomain(
+    { web: { description: "Browser automation" } },
+    "web",
+    "browser",
+  );
+  const added = selectSearchServer({ groups }, "mcp-web", "Web", true);
+  expect(added.groups).toEqual({
+    web: { description: "Browser automation", host: "browser" },
+    "web-1": {
+      description: "Search and use Web tools.",
+      mcp_servers: ["mcp-web"],
+    },
+  });
+  expect(selectSearchServer(added, "mcp-web", "Web", false).groups).toEqual(
+    groups,
+  );
+});
+
+it("requires a free Host domain and a group without catalog sources", () => {
+  const groups = selectHostDomain(
+    {
+      web: { description: "Browser automation" },
+      cron: { description: "Schedules" },
+      docs: { description: "Docs", mcp_servers: ["mcp-docs"] },
+    },
+    "web",
+    "browser",
+  );
+  expect(selectHostDomain(groups, "cron", "browser")).toBe(groups);
+  expect(selectHostDomain(groups, "docs", "schedules")).toBe(groups);
+  const scheduled = selectHostDomain(groups, "cron", "schedules");
+  expect(scheduled.cron.host).toBe("schedules");
+  expect(selectHostDomain(scheduled, "cron", undefined).cron).toEqual(
+    groups.cron,
+  );
 });
