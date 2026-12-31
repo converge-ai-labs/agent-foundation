@@ -220,8 +220,8 @@ async def test_human_takeover_errors_are_tool_results_and_do_not_crash_the_run()
         assert "Human control" in (result.return_value if isinstance(result, ToolReturn) else result)
 
 
-@pytest.mark.parametrize("grouped", [False, True])
-async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
+@pytest.mark.parametrize("presentation", ["direct", "partial", "grouped"])
+async def test_browser_tools_compose_in_the_native_harness_model_loop(presentation):
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
     from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -237,10 +237,13 @@ async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
         nonlocal calls
         calls += 1
         names = {tool.name for tool in info.function_tools}
-        assert ("browser_observe" in names) is (not grouped)
+        assert ("browser_observe" in names) is (presentation != "grouped")
+        assert ("browser_act" in names) is (presentation == "direct")
+        assert info.instructions.count("<tool-name>browser</tool-name>") == 1
+        assert info.instructions.count("Never repeat an uncertain mutation") == 1
 
         def call(name, arguments, call_id):
-            if grouped:
+            if name not in names:
                 arguments = {"group": "browser", "tool": name, "arguments": arguments}
                 name = "call_tool"
             return {0: DeltaToolCall(name=name, json_args=json.dumps(arguments), tool_call_id=call_id)}
@@ -254,13 +257,17 @@ async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
         yield "Done"
 
     browser = BrowserUseCapability()
+    assert browser.id is not None
+    selection = ToolSearchSelection(
+        "Browser",
+        capabilities=(browser,),
+        tools={browser.id: frozenset({"browser_act"})} if presentation == "partial" else {},
+    )
     executable = HarnessBuilder().build(
         AgentSpec(),
         model=FunctionModel(stream_function=model),
         capabilities=(browser,),
-        tool_search=ToolSearchPlan(groups={"browser": ToolSearchSelection("Browser", capabilities=(browser,))})
-        if grouped
-        else None,
+        tool_search=ToolSearchPlan(groups={"browser": selection}) if presentation != "direct" else None,
         output_type=str,
     )
     result = await executable.run("Click Continue", bindings=RunBindings.embedded(browser_backend=backend))

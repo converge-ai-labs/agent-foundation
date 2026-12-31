@@ -414,15 +414,19 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
 
     def _grouped_instructions(self, ctx: RunContext[AgentContext]) -> str | None:
         tools = ctx.tool_manager.tools if ctx.tool_manager is not None else None
-        names = frozenset(
-            member.tool
-            for tool in (tools or {}).values()
-            if (member := proxy_membership(tool.tool_def)) is not None
-            and isinstance(
-                (metadata := (tool.tool_def.metadata or {}).get(HARNESS_TOOL_METADATA_KEY)), HarnessToolMetadata
-            )
-            and metadata.tool_id == f"browser.{member.tool.removeprefix('browser_')}"
-        )
+        names = set[str]()
+        for tool in (tools or {}).values():
+            metadata = (tool.tool_def.metadata or {}).get(HARNESS_TOOL_METADATA_KEY)
+            if not isinstance(metadata, HarnessToolMetadata):
+                continue
+            namespace, _, operation = metadata.tool_id.partition(".")
+            if namespace != "browser" or operation not in _BROWSER_TOOLS:
+                continue
+            member = proxy_membership(tool.tool_def)
+            if member is None:
+                # The source Toolset renders guidance when one of its operations stays direct.
+                return None
+            names.add(member.tool)
         if not names:
             return None
         owner = ctx.capabilities[BROWSER_USE_CAPABILITY_ID]
@@ -431,7 +435,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
         guidance = owner._guidance()
         if _reference_root(ctx) is None:
             guidance = replace(guidance, fragments=tuple(part for part in guidance.fragments if not part.reference))
-        rendered = guidance._for_names(ctx, names)
+        rendered = guidance._for_names(ctx, frozenset(names))
         return rendered.content if rendered is not None else None
 
     async def _toolset_for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext]:
