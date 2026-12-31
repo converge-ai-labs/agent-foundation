@@ -1219,6 +1219,37 @@ async def test_acp_bridge_forwards_browser_guidance_for_available_tools(reviewer
         assert guidance.count("<tool-name>tool_search</tool-name>") == 1
 
 
+@pytest.mark.parametrize("silence_first", [False, True], ids=["two-live-branches", "silenced-first"])
+async def test_acp_bridge_collects_shared_toolset_guidance_once(reviewer_context, monkeypatch, silence_first):
+    from unittest.mock import AsyncMock
+
+    from a13n_harness.tools.invocation import _SilentInstructionsToolset
+    from a13n_harness.toolsets._instructions import InstructionFunctionToolset
+
+    guidance = "Shared Host toolset guidance."
+    leaf = InstructionFunctionToolset(instructions=guidance)
+
+    @leaf.tool_plain
+    def lookup() -> str:
+        return "found"
+
+    @leaf.tool_plain
+    def list_entries() -> list[str]:
+        return ["found"]
+
+    collect = AsyncMock(wraps=leaf.get_instructions)
+    monkeypatch.setattr(leaf, "get_instructions", collect)
+    first = leaf.filtered(lambda _, tool: tool.name == "lookup")
+    second = leaf.filtered(lambda _, tool: tool.name == "list_entries")
+    bridge = AcpHostToolBridge([], toolsets=[_SilentInstructionsToolset(first) if silence_first else first, second])
+    ctx = RunContext(deps=reviewer_context, model=TestModel(), usage=RunUsage())
+
+    async with bridge.prepare(ctx) as scope:
+        assert await scope.tool_names() == {"lookup", "list_entries"}
+        assert await scope.instructions() == (guidance,)
+    collect.assert_awaited_once()
+
+
 async def test_acp_bridge_never_reads_external_mcp_instructions(reviewer_context, monkeypatch):
     from fastmcp import Client, FastMCP
     from pydantic_ai.mcp import MCPToolset

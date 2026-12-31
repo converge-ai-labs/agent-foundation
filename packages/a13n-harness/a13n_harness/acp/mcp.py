@@ -90,7 +90,7 @@ class AcpHostToolScope:
             if value is not None:
                 texts.append(value.content if isinstance(value, InstructionPart) else str(value))
         if isinstance(ctx.deps, AgentContext) and ctx.deps.toolset_instructions:
-            await _collect_host_toolset_instructions(manager.toolset, ctx, texts)
+            await _collect_host_toolset_instructions(manager.toolset, ctx, texts, seen=set())
         # ACP has no lowered-instruction history. Forward only the Host's startup
         # notice from lowered MCP projections, never the server's instructions.
         texts.extend(
@@ -228,7 +228,7 @@ class AcpHostToolScope:
 
 
 async def _collect_host_toolset_instructions(
-    toolset: AbstractToolset[AgentContext], ctx: RunContext[AgentContext], texts: list[str]
+    toolset: AbstractToolset[AgentContext], ctx: RunContext[AgentContext], texts: list[str], *, seen: set[int]
 ) -> None:
     from a13n_harness.tools.invocation import _SilentInstructionsToolset
     from a13n_harness.toolsets._instructions import InstructionFunctionToolset
@@ -238,23 +238,28 @@ async def _collect_host_toolset_instructions(
     # those would also read external MCP instructions and arbitrary Toolset text.
     if is_mcp_toolset(toolset) or isinstance(toolset, _SilentInstructionsToolset):
         return
+    # Mark instruction authors only after reaching them through a live branch.
+    toolset_id = id(toolset)
     if isinstance(toolset, CapabilityOwnedToolset):
         owner = toolset.capability
         if not owner.defer_loading and owner._effective_authority == "operator":
-            await _collect_host_toolset_instructions(toolset.live, ctx._attributed_to(owner), texts)
+            await _collect_host_toolset_instructions(toolset.live, ctx._attributed_to(owner), texts, seen=seen)
     elif isinstance(toolset, CombinedToolset):
         for child in toolset.toolsets:
-            await _collect_host_toolset_instructions(child, ctx, texts)
+            await _collect_host_toolset_instructions(child, ctx, texts, seen=seen)
     elif isinstance(toolset, DynamicToolset):
         if toolset._toolset is not None:
-            await _collect_host_toolset_instructions(toolset._toolset, ctx, texts)
+            await _collect_host_toolset_instructions(toolset._toolset, ctx, texts, seen=seen)
     elif isinstance(toolset, WrapperToolset):
         if isinstance(toolset, _GroupedToolset) and not toolset._has_direct_tools(ctx):
             return
-        await _collect_host_toolset_instructions(toolset.wrapped, ctx, texts)
-        if isinstance(toolset, ToolSearchSurfaceToolset) and (part := toolset._control_instructions(ctx)) is not None:
-            texts.append(part.content)
-    elif isinstance(toolset, InstructionFunctionToolset):
+        await _collect_host_toolset_instructions(toolset.wrapped, ctx, texts, seen=seen)
+        if isinstance(toolset, ToolSearchSurfaceToolset) and toolset_id not in seen:
+            seen.add(toolset_id)
+            if (part := toolset._control_instructions(ctx)) is not None:
+                texts.append(part.content)
+    elif isinstance(toolset, InstructionFunctionToolset) and toolset_id not in seen:
+        seen.add(toolset_id)
         texts.extend(part.content for part in await toolset.get_instructions(ctx) or ())
 
 
