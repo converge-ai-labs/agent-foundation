@@ -11,7 +11,7 @@ from datetime import timedelta
 import anyio
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import COMPUTER_ACTIONS, EnvironmentError
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import delete, select
 
 from a13n_service.infra import cursors

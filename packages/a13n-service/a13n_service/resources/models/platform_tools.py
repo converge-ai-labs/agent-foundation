@@ -3,8 +3,7 @@
 from typing import Annotated, Literal
 
 from a13n_harness.pricing import ModelPricingEntry as HarnessModelPricingEntry
-from pydantic import Field
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, Field
 
 from a13n_service.infra import reads
 from a13n_service.infra.errors import invalid

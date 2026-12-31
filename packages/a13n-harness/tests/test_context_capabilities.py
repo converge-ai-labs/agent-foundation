@@ -69,7 +69,7 @@ from a13n_harness.providers.environment.direct_local.configuration import (
 )
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState
 from a13n_harness.tool_execution import ToolExecutionRuntime
-from pydantic_ai import ModelRetry, Tool
+from pydantic_ai import ModelRetry, PydanticAIDeprecationWarning, Tool
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import (
@@ -851,34 +851,33 @@ def test_model_retry_retires_only_the_rejected_tool_batch() -> None:
                         ToolCallPart("lookup", {}, tool_call_id="rejected-lookup"),
                     ]
                 )
+                if native:
+                    retry = (
+                        ToolReturnPart("lookup", "Retry the response", "rejected-lookup", outcome="retried")
+                        if tool_retry
+                        else RetryFeedbackPart("Retry the response", retry=RetryInfo(cause="model_retry"))
+                    )
+                else:
+                    with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+                        retry = RetryPromptPart(
+                            "Retry the response",
+                            tool_name="lookup" if tool_retry else None,
+                            tool_call_id="rejected-lookup" if tool_retry else "model-retry",
+                        )
                 history.extend(
                     [
                         rejected,
-                        ModelRequest(
-                            parts=[
-                                (
-                                    ToolReturnPart("lookup", "Retry the response", "rejected-lookup", outcome="retried")
-                                    if tool_retry
-                                    else RetryFeedbackPart("Retry the response", retry=RetryInfo(cause="model_retry"))
-                                )
-                                if native
-                                else RetryPromptPart(
-                                    "Retry the response",
-                                    tool_name="lookup" if tool_retry else None,
-                                    tool_call_id="rejected-lookup" if tool_retry else "model-retry",
-                                )
-                            ]
-                        ),
+                        ModelRequest(parts=[retry]),
                         ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="later-call")]),
                         ModelRequest(parts=[ToolReturnPart("lookup", "done", tool_call_id="later-call")]),
                     ]
                 )
                 # This raw-history guard does not perform Pydantic AI's outgoing/start-of-run repair.
                 # Serialization alone also leaves the calls unchanged; actual Run restoration repairs older calls.
-                before = deepcopy(history)
+                before = ModelMessagesTypeAdapter.dump_json(history)
                 assert _requires_exact_history(history) is (older_pending or tool_retry)
-                assert history == before
-                restored = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(history))
+                assert ModelMessagesTypeAdapter.dump_json(history) == before
+                restored = ModelMessagesTypeAdapter.validate_json(before)
                 assert _requires_exact_history(restored) is (older_pending or tool_retry)
 
 
@@ -896,7 +895,7 @@ def test_model_retry_preserves_unresolved_native_tools(native_completed: bool) -
                 ToolCallPart("lookup", {}, tool_call_id="rejected-call"),
             ]
         ),
-        ModelRequest(parts=[RetryPromptPart("Retry the response", tool_call_id="model-retry")]),
+        ModelRequest(parts=[RetryFeedbackPart("Retry the response", retry=RetryInfo(cause="model_retry"))]),
     ]
 
     assert _requires_exact_history(history) is (not native_completed)
@@ -906,7 +905,9 @@ def test_model_retry_before_a_response_keeps_pending_calls() -> None:
     history: list[ModelMessage] = [
         ModelResponse(parts=[ToolCallPart("lookup", {}, tool_call_id="pending-call")]),
         ModelRequest(parts=[UserPromptPart("Another input")]),
-        ModelRequest(parts=[RetryPromptPart("Retry before requesting a response", tool_call_id="model-retry")]),
+        ModelRequest(
+            parts=[RetryFeedbackPart("Retry before requesting a response", retry=RetryInfo(cause="model_retry"))]
+        ),
     ]
 
     assert _requires_exact_history(history)

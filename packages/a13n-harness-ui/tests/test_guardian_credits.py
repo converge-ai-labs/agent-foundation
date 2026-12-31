@@ -29,7 +29,7 @@ def _sse(response_id, name=None, arguments=None):
     response = {
         "id": response_id,
         "created_at": 1,
-        "model": "gpt-5",
+        "model": "gpt-6.1-sol",
         "object": "response",
         "output": [],
         "parallel_tool_calls": True,
@@ -127,7 +127,7 @@ async def test_parent_and_default_reviewer_are_linked_on_wire_and_metered(codex,
             CodexRequestModel("gpt-5.6-luna", credential_source=_Credentials(), http_client=client)
             if codex
             else OpenAIResponsesModel(
-                "gpt-5",
+                "gpt-6.1-sol",
                 provider=OpenAIProvider(api_key="test", http_client=client),
                 settings={"openai_service_tier": "priority", "service_tier": "priority"},
             )
@@ -191,7 +191,7 @@ async def test_parent_and_default_reviewer_are_linked_on_wire_and_metered(codex,
 
 @pytest.mark.parametrize("profile,response_id", [("shell", None), ("general", "resp_parent"), ("shell", "resp_parent")])
 async def test_review_metadata_is_request_local_and_only_links_shell_with_a_source(profile, response_id):
-    model = OpenAIResponsesModel("gpt-5", provider=OpenAIProvider(api_key="test"))
+    model = OpenAIResponsesModel("gpt-6.1-sol", provider=OpenAIProvider(api_key="test"))
     settings = {
         "extra_headers": {"X-Codex-Guardian": "old", "custom": "kept", "x-codex-routing-hint": "custom-route"},
         "openai_service_tier": "priority",

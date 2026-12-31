@@ -39,9 +39,9 @@ from a13n_harness.pricing import AbstractModelCostCapability, ModelCostInput, Mo
 from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness.usage import ModelUsageRecord, UsageSnapshot
-from pydantic_ai import CallDeferred, RunContext, Tool, ToolReturn
+from pydantic_ai import CallDeferred, PydanticAIDeprecationWarning, RunContext, Tool, ToolReturn
 from pydantic_ai.capabilities import MCP, AbstractCapability, Capability, HandleDeferredToolCalls, ProcessHistory
-from pydantic_ai.exceptions import ModelRetry, UserError
+from pydantic_ai.exceptions import CostNotFoundWarning, ModelRetry, UserError
 from pydantic_ai.messages import (
     BinaryAudio,
     BinaryContent,
@@ -636,10 +636,15 @@ async def test_live_external_result_refreshes_context_before_send() -> None:
     assert returns[0].metadata is not None and returns[0].metadata["source"] == "external"
 
 
-@pytest.mark.parametrize(
-    "retry", [RetryPromptPart(content="Try a different query"), ModelRetry("Try a different query")]
-)
-async def test_live_external_retry_preserves_native_control_signal(retry: RetryPromptPart | ModelRetry) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_live_external_retry_preserves_native_control_signal(legacy: bool) -> None:
+    retry: RetryPromptPart | ModelRetry
+    if legacy:
+        with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+            retry = RetryPromptPart(content="Try a different query")
+    else:
+        retry = ModelRetry("Try a different query")
+
     def lookup() -> str:
         raise CallDeferred()
 
@@ -786,28 +791,30 @@ async def test_live_active_export_does_not_consume_usage_limit_failure(monkeypat
                 response_handled.set()
 
     monkeypatch.setattr(model.connection, "_events", observe_events)
-    async with (
-        asyncio.timeout(5),
-        executable.live(model=model, usage_limits=UsageLimits(cost_limit=Decimal("0.1"))) as live,
-    ):
-        consume = asyncio.create_task(_collect(live))
-        await model.connection.events.put(OutputTranscript("Answer", is_final=True))
-        await model.connection.events.put(SessionUsage(RequestUsage(input_tokens=3, output_tokens=2)))
-        await model.connection.events.put(ResponseDone())
-        await pause.waiting.wait()
-        await response_handled.wait()
-        try:
-            assert live.native_usage.requests == 1
-            assert live.usage.requests == 0
-            first = await live.export_state()
-            second = await live.export_state()
-            assert UsageSnapshot.from_state(first) == UsageSnapshot.from_state(second)
-            assert live.usage.cost == Decimal("0.125")
-        finally:
-            pause.resume.set()
-        # Normal close must not turn an already exceeded limit into success.
-        await live.close()
-        events = await consume
+    # The synthetic model has no upstream price; Harness still enforces the injected price below.
+    with pytest.warns(CostNotFoundWarning, match=r"^A `cost_limit` is set but cannot be enforced"):
+        async with (
+            asyncio.timeout(5),
+            executable.live(model=model, usage_limits=UsageLimits(cost_limit=Decimal("0.1"))) as live,
+        ):
+            consume = asyncio.create_task(_collect(live))
+            await model.connection.events.put(OutputTranscript("Answer", is_final=True))
+            await model.connection.events.put(SessionUsage(RequestUsage(input_tokens=3, output_tokens=2)))
+            await model.connection.events.put(ResponseDone())
+            await pause.waiting.wait()
+            await response_handled.wait()
+            try:
+                assert live.native_usage.requests == 1
+                assert live.usage.requests == 0
+                first = await live.export_state()
+                second = await live.export_state()
+                assert UsageSnapshot.from_state(first) == UsageSnapshot.from_state(second)
+                assert live.usage.cost == Decimal("0.125")
+            finally:
+                pause.resume.set()
+            # Normal close must not turn an already exceeded limit into success.
+            await live.close()
+            events = await consume
     assert model.closed
     result = events[-1].result
     assert result.status == "failed"

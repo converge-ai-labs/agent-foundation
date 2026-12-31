@@ -7,8 +7,7 @@ A row class names its resource kind in `KIND`, which its errors and audit events
 from collections.abc import Sequence
 from typing import ClassVar, Protocol
 
-from pydantic import BaseModel, JsonValue
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.interfaces import ORMOption

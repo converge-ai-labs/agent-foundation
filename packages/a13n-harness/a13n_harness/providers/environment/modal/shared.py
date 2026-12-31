@@ -260,7 +260,7 @@ class ModalReference(NativeReference[ModalEnvironmentConfiguration, ModalState])
                     try:
                         candidate = self._lease.sandbox if self._lease is not None else None
                         if candidate is None:
-                            candidate = await sdk.Sandbox.from_id.aio(self.target.target_id, client=client)
+                            candidate = sdk.Sandbox.from_id(self.target.target_id, client=client)
                             if self._lease is not None:
                                 self._lease.sandbox = candidate
                         self.sandbox = candidate

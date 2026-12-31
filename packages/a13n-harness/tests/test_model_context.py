@@ -41,7 +41,7 @@ from a13n_harness.model_context import (
     _validate_projection,
     user_prompt_content,
 )
-from pydantic_ai import RunContext
+from pydantic_ai import PydanticAIDeprecationWarning, RunContext
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import (
@@ -418,7 +418,8 @@ async def test_enqueued_input_projection_preserves_contiguous_tool_results(monke
     notice = UserPromptPart("new input")
     parts = (results[0], notice, results[1]) if placement == "between" else (*results, notice)
     if placement == "retry":
-        parts = (*parts, RetryPromptPart("retry"))
+        with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+            parts = (*parts, RetryPromptPart("retry"))
     elif placement == "feedback":
         parts = (*parts, RetryFeedbackPart("retry", retry=RetryInfo(cause="model_retry")))
     elif placement == "retried":
@@ -676,7 +677,8 @@ async def test_exact_boundaries_skip_projection_without_history_mutation() -> No
 
     retry = ModelRequest(
         parts=(
-            RetryPromptPart(
+            ToolReturnPart(
+                outcome="retried",
                 content="try again",
                 tool_name="lookup",
                 tool_call_id="call-1",

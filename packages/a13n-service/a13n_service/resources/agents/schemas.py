@@ -15,6 +15,7 @@ from a13n_harness.tools.client import ClientToolDefinition
 from a13n_harness.tools.identity import source_tool_id, source_tool_prefix
 from a13n_harness.tools.tool_search import ToolSearchConfiguration, validate_group
 from pydantic import (
+    MISSING,
     BaseModel,
     ConfigDict,
     Field,
@@ -25,7 +26,6 @@ from pydantic import (
     field_serializer,
     model_validator,
 )
-from pydantic.experimental.missing_sentinel import MISSING
 from pydantic_ai.usage import UsageLimits
 
 from a13n_service.execution_policy import ExecutionOverride

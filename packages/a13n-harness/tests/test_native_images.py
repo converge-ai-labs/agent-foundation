@@ -81,7 +81,9 @@ async def test_native_image_stream_saves_final_image_and_resumes_without_bytes(t
             output_type=str,
             model=model,
             capabilities=(
-                NativeImageGenerationCapability(saver=save, tool=ImageGenerationTool(quality="low")),
+                NativeImageGenerationCapability(
+                    saver=save, tool=ImageGenerationTool(provider_settings={"openai": {"quality": "low"}})
+                ),
                 NativeTool(WebSearchTool()),
             ),
         )

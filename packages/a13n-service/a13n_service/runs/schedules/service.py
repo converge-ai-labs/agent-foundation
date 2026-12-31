@@ -4,8 +4,7 @@ import hashlib
 from datetime import datetime
 from typing import Literal
 
-from pydantic import ValidationError
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

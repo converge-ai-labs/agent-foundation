@@ -9,8 +9,7 @@ password or email address ends the account's other login sessions and outstandin
 from typing import Literal
 
 from a13n_logging import get_logger
-from pydantic import JsonValue, SecretStr
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, JsonValue, SecretStr
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

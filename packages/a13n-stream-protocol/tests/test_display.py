@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
-import httpx
+import httpx2
 import pytest
 from a13n_harness import HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
 from a13n_stream_protocol import DESKTOP_OVERLAY_EVENT, AguiObservationError, HarnessAguiObserver
@@ -520,8 +520,8 @@ async def test_responses_raw_reasoning_stream_and_serialized_cuts(provider_name:
         ]
     )
     body = "".join(f"data: {json.dumps({**event, 'sequence_number': i})}\n\n" for i, event in enumerate(sse))
-    transport = httpx.MockTransport(
-        lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+    transport = httpx2.MockTransport(
+        lambda _: httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
     )
     display = DisplayFold("run")
     sources: list[HarnessEvent] = []
@@ -530,7 +530,7 @@ async def test_responses_raw_reasoning_stream_and_serialized_cuts(provider_name:
         f"\n\n{chunk}" if i and entry != entries[i - 1] else chunk
         for i, (entry, chunk) in enumerate(zip(entries, chunks, strict=True))
     ]
-    async with httpx.AsyncClient(transport=transport) as client:
+    async with httpx2.AsyncClient(transport=transport) as client:
         model: OpenAIResponsesModel
         if provider_name == "bedrock-mantle":
             model = BedrockMantleResponsesModel(

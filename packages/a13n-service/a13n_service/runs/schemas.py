@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from a13n_harness.configuration import PrivateNetworkAccess, RunConfiguration, RunConfigurationInput
 from a13n_harness.environment.models import EnvironmentPermissionSet
 from pydantic import (
+    MISSING,
     AfterValidator,
     AwareDatetime,
     BaseModel,
@@ -20,7 +21,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.app_provenance import AppIdFilter
 from a13n_service.execution_policy import ExecutionOverride

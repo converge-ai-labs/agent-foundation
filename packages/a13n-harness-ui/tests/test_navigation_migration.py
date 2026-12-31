@@ -2,7 +2,7 @@
 
 from a13n_harness_ui.storage.migration import DatabaseMigrator
 from alembic import command
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, text
 
 
 def test_navigation_migration_preserves_order_old_writers_and_incoming_references(tmp_path):
@@ -53,8 +53,13 @@ def test_navigation_migration_preserves_order_old_writers_and_incoming_reference
             )
             legacy.commit()
             assert legacy.execute(text("SELECT starred FROM thread")).scalars().all() == [False, False, False]
-        assert "ix_thread_touched_at" in {item["name"] for item in inspect(engine).get_indexes("thread")}
         with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = 'ix_thread_touched_at'")
+                )
+                == "ix_thread_touched_at"
+            )
             assert connection.execute(
                 text("SELECT parent_thread_id, initial_state_digest FROM thread WHERE thread_id = 'child'")
             ).one() == ("root", "2" * 64)

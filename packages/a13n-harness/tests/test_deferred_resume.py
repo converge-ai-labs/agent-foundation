@@ -383,14 +383,16 @@ async def test_deferred_call_ids_can_be_reused_in_later_responses() -> None:
 @pytest.mark.parametrize("retry", [False, True])
 async def test_deferred_resume_still_rejects_results_integrated_after_the_pending_response(retry: bool) -> None:
     from a13n_harness import HarnessState
-    from pydantic_ai.messages import RetryPromptPart
 
     executable = _build([])
     suspended = await executable.run("go")
     assert suspended.state is not None and suspended.deferred is not None
     call = suspended.deferred.approvals[0].target_call
-    result_part = (RetryPromptPart if retry else ToolReturnPart)(
-        content="already handled", tool_name=call.tool_name, tool_call_id=call.tool_call_id
+    result_part = ToolReturnPart(
+        content="already handled",
+        tool_name=call.tool_name,
+        tool_call_id=call.tool_call_id,
+        outcome="retried" if retry else "success",
     )
     integrated = HarnessState.new(message_history=[*suspended.state.message_history, ModelRequest(parts=[result_part])])
     with pytest.raises(RunError) as error:

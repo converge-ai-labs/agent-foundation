@@ -3,8 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from a13n_service.infra.errors import PublicInputError
 from a13n_service.providers.secret_stores.definition import ProfileName

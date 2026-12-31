@@ -1285,12 +1285,13 @@ async def test_codex_official_dialect_and_cached_credentials_are_used_without_ga
             openai_store=True,
         )
         for _ in range(2):
-            if streaming:
-                async with model.request_stream([], settings, ModelRequestParameters()) as stream:
-                    async for _ in stream:
-                        pass
-            else:
-                await model.request([], settings, ModelRequestParameters())
+            with pytest.warns(UserWarning, match=r"^Sampling parameters \['temperature', 'top_p'\] are not supported"):
+                if streaming:
+                    async with model.request_stream([], settings, ModelRequestParameters()) as stream:
+                        async for _ in stream:
+                            pass
+                else:
+                    await model.request([], settings, ModelRequestParameters())
         with pytest.raises(UserError):
             await model.count_tokens([], None, ModelRequestParameters())
         async with model:

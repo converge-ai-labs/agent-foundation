@@ -270,6 +270,10 @@ async def test_invalidating_a_thread_cancels_pending_prediction(tmp_path, monkey
 async def test_prediction_does_not_retry_failed_provider_request(tmp_path, monkeypatch):
     root = _write_configuration(tmp_path)
     root.write_text(root.read_text() + "auto_chat_title: false\ninput_prediction: {enabled: true}\n")
+    model_file = tmp_path / "models/primary.yaml"
+    source = yaml.safe_load(model_file.read_text(encoding="utf-8"))
+    source["route"] = "openai-responses:gpt-6.1-sol"
+    model_file.write_text(yaml.safe_dump(source), encoding="utf-8")
     monkeypatch.setenv("OPENAI_API_KEY", "local-fixture-key")
     calls = []
     finished = asyncio.Event()
@@ -471,13 +475,13 @@ async def test_acp_prediction_uses_bounded_context_and_standalone_stream(
 @pytest.mark.parametrize(
     "route, policy, stable_prefix, affinity_enabled",
     [
-        ("anthropic:claude-sonnet-4-5", "{anthropic: 1h}", True, True),
+        ("anthropic:claude-sonnet-5-5", "{anthropic: 1h}", True, True),
         ("openrouter:anthropic/claude-sonnet-4.6", "{anthropic: 1h}", True, True),
         ("openai-responses:gpt-6.2-sol", "{openai: 12h}", True, True),
         ("openai-responses:gpt-6.2-sol", "{openai: 12h}", True, False),
         ("openai-responses:gpt-6.2-sol", "{openai: 12h}", False, True),
         ("openai-responses:gpt-6.2-sol", "false", True, True),
-        ("anthropic:claude-sonnet-4-5", "false", True, True),
+        ("anthropic:claude-sonnet-5-5", "false", True, True),
     ],
 )
 async def test_acp_prediction_cache_and_affinity_reach_the_provider_request(
@@ -552,7 +556,8 @@ async def test_acp_prediction_cache_and_affinity_reach_the_provider_request(
             (prefix,) = cached
             assert prefix["cache_control"]["ttl"] == "1h" and prefix["text"].startswith("<memory-context")
         if route.startswith("anthropic"):
-            assert body["thinking"]["type"] == "enabled" and body["thinking"]["budget_tokens"] == 2048
+            assert body["thinking"]["type"] == "adaptive"
+            assert body["output_config"]["effort"] == "low"
             assert body["max_tokens"] == 4096
 
 

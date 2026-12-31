@@ -7,7 +7,7 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from packaging.version import Version
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession

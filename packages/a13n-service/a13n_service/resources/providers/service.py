@@ -20,8 +20,7 @@ from a13n_harness.providers.model.definition import ModelProviderDefinition
 from a13n_harness.providers.model.oauth.google_ai_plan import SCHEME as GOOGLE_SCHEME
 from a13n_harness.providers.model.types import ProviderConfiguration
 from a13n_harness.providers.web.definition import WebProviderDefinition
-from pydantic import JsonValue, ValidationError
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, JsonValue, ValidationError
 from sqlalchemy import ColumnElement, SQLColumnExpression, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

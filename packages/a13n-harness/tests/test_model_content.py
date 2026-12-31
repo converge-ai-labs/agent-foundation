@@ -64,7 +64,7 @@ async def test_native_google_mapping_preserves_provider_options(kind: str, shape
         assert request_input_content(request)[0].metadata.display is False
         outbound = request.parts[0].content[0]
     provider = GoogleProvider(api_key="test-key")
-    model = GoogleModel("gemini-2.5-flash", provider=provider)
+    model = GoogleModel("gemini-3.8-flash", provider=provider)
     try:
         mapped = await model._map_file_to_part(outbound)
         validated = types.Content(role="user", parts=[mapped])
@@ -104,7 +104,7 @@ async def test_native_google_operations_need_no_application_metadata_cleaning(op
     media = BinaryContent(b"image", media_type="image/png")
     annotation = ContentMetadata(display=False, source_id="test", harness_ui={"attachment": {"name": "photo.png"}})
     history: list[ModelMessage] = [input_request([ContentItem(media, annotation)])]
-    native = GoogleModel("gemini-2.5-flash", provider=GoogleProvider(api_key="test-key", http_client=client))
+    native = GoogleModel("gemini-3.8-flash", provider=GoogleProvider(api_key="test-key", http_client=client))
     model = RequestHeadersModel(native, common_headers={"x-test": "yes"})
     try:
         if operation == "count_tokens":
@@ -143,7 +143,7 @@ async def test_harness_native_google_request_with_optional_history_repair(repair
         )
 
     client = create_model_http_client(transport=httpx2.MockTransport(handle))
-    native = GoogleModel("gemini-2.5-flash", provider=GoogleProvider(api_key="test-key", http_client=client))
+    native = GoogleModel("gemini-3.8-flash", provider=GoogleProvider(api_key="test-key", http_client=client))
     image = BytesIO()
     Image.new("RGB", (1, 1)).save(image, format="PNG")
     media = BinaryContent(image.getvalue(), media_type="image/png")

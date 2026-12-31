@@ -15,6 +15,7 @@ from a13n_harness.providers.environment.daytona.shared import DaytonaVolumes
 from a13n_harness.providers.environment.e2b.configuration import VolumeMounts
 from a13n_harness.providers.environment.modal.shared import ModalVolumes
 from pydantic import (
+    MISSING,
     AfterValidator,
     BaseModel,
     ConfigDict,
@@ -23,7 +24,6 @@ from pydantic import (
     SecretStr,
     StringConstraints,
 )
-from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.crypto import Envelope
 from a13n_service.infra.ids import ObjectId
