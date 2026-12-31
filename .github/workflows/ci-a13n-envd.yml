@@ -264,6 +264,8 @@ jobs:
                       components = ""
                       if key == "linux-x86_64":
                           components = "clippy" if variant == "vm" else "clippy, rustfmt"
+                      elif key in ("windows", "macos"):
+                          components = "clippy"
                       prefix = "slim-" if variant == "slim" else ""
                       suffix = "-vm" if variant == "vm" else ""
                       matrix.append({
@@ -495,8 +497,9 @@ jobs:
         if: matrix.name == 'macOS' && matrix.envd-variant == 'slim'
         run: python3 crates/a13n-envd/tests/sandbox_macos.py target/debug/a13n-envd --https-smoke
 
-      - name: Lint desktop and VM paths
-        if: matrix.runner == 'ubuntu-24.04' && matrix.envd-variant != 'slim'
+      - name: Lint selected Envd features
+        if: matrix.linux == false || (matrix.runner == 'ubuntu-24.04' && matrix.envd-variant != 'slim')
+        shell: bash
         env:
           FEATURES: ${{ matrix.features }}
         run: cargo clippy --locked --package a13n-envd --no-default-features --features "$FEATURES" --all-targets -- -D warnings

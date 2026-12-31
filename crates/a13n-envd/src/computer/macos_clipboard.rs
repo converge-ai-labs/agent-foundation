@@ -1,6 +1,13 @@
 //! Eager text on the general pasteboard; Objective-C objects stay worker-local.
 #![allow(unsafe_code, reason = "AppKit pasteboard type is an external static")]
-use super::{clipboard::*, *};
+use super::{
+    clipboard::{
+        MAX_NATIVE_BYTES, check,
+        native::{effect, empty},
+        read::{invalid_text, oversize, text},
+    },
+    *,
+};
 use objc2::{exception, rc::autoreleasepool, sel};
 use objc2_app_kit::{NSPasteboard, NSPasteboardAccessBehavior, NSPasteboardTypeString};
 use objc2_foundation::{NSObjectProtocol, NSString};

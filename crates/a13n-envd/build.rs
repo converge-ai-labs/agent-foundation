@@ -122,7 +122,7 @@ fn stage_microsandbox_runtime(output: &std::path::Path) -> Result<(), Box<dyn st
     if !bundle_verified(&bundle, sha256).unwrap_or(false) {
         fs::create_dir_all(&cache).map_err(|error| fail(&error))?;
         let temporary = bundle.with_extension(format!("{}.tmp", std::process::id()));
-        println!("cargo:warning=downloading Microsandbox runtime v{PREBUILT_VERSION} from {url}");
+        println!("downloading Microsandbox runtime v{PREBUILT_VERSION} from {url}");
         let download = (|| -> io::Result<()> {
             let response = http_client().get(&url).call().map_err(Error::other)?;
             let mut reader = response.into_body().into_reader();
