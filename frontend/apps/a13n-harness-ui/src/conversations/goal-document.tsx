@@ -200,7 +200,9 @@ export function GoalDocumentSheet({
   const consequence = !editable
     ? undefined
     : status === "waiting"
-      ? t("Save keeps the Coordinator waiting. Save & notify wakes it now.")
+      ? t(
+          "Save & notify wakes the Coordinator now. Save only keeps it waiting.",
+        )
       : status === "suspended"
         ? t("Applies when you resume.")
         : t("Applies on the next request.");
@@ -238,7 +240,7 @@ export function GoalDocumentSheet({
             return;
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat) void save(false);
+          if (!event.repeat) void save(notifyAvailable);
         }}
       >
         <header className={styles.header}>
@@ -401,19 +403,19 @@ export function GoalDocumentSheet({
               <Button
                 variant="outline"
                 disabled={!canSave}
-                loading={saving === "notify"}
-                onClick={() => void save(true)}
+                loading={saving === "save"}
+                onClick={() => void save(false)}
               >
-                {t("Save & notify")}
+                {t("Save only")}
               </Button>
             )}
             {editable && (
               <Button
                 disabled={!canSave}
-                loading={saving === "save"}
-                onClick={() => void save(false)}
+                loading={saving === (notifyAvailable ? "notify" : "save")}
+                onClick={() => void save(notifyAvailable)}
               >
-                {t("Save")}
+                {notifyAvailable ? t("Save & notify") : t("Save")}
               </Button>
             )}
           </div>

@@ -385,13 +385,20 @@ async def test_drain_timeout_recovers_the_exact_model_boundary(tmp_path, monkeyp
     install_model(monkeypatch, model)
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
         thread = await app.create_thread()
-        await app.submit_thread(thread_id=thread.thread_id, prompt="Wait", mode="goal" if edit_goal else "normal")
+        receipt = await app.submit_thread(
+            thread_id=thread.thread_id, prompt="Wait", mode="goal" if edit_goal else "normal"
+        )
         with fail_after(10):
             await started.wait()
         before_edit = (await app.get_thread(thread.thread_id)).continuation_id
         if edit_goal:
+            operation = await app.get_root_operation(receipt.receipt_id)
+            assert operation.goal is not None and operation.goal.goal_id is not None
             edited = await app.edit_thread_goal(
-                thread_id=thread.thread_id, objective="Inspect the revised output", expected_revision=1
+                thread_id=thread.thread_id,
+                objective="Inspect the revised output",
+                expected_revision=1,
+                expected_goal_id=operation.goal.goal_id,
             )
             assert edited.thread.goal is not None and edited.thread.goal.revision == 2
     assert app._restart.committing and not app._restart.errors

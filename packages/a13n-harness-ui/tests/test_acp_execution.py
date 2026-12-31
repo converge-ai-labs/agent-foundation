@@ -1080,8 +1080,13 @@ async def test_acp_goal_edit_during_old_marker_requires_delivery_before_verifica
         thread = await app.create_thread()
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="finish-steering-goal", mode="goal")
         await offered.wait()
+        operation = await app.get_root_operation(receipt.receipt_id)
+        assert operation.goal is not None and operation.goal.goal_id is not None
         await app.edit_thread_goal(
-            thread_id=thread.thread_id, objective="Inspect the revised output.", expected_revision=1
+            thread_id=thread.thread_id,
+            objective="Inspect the revised output.",
+            expected_revision=1,
+            expected_goal_id=operation.goal.goal_id,
         )
         release.set()
         result = await app.wait_root_operation(receipt.receipt_id)

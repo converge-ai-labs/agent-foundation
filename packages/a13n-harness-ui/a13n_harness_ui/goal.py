@@ -105,6 +105,7 @@ def revised_goal(goal: GoalState, objective: str, *, expected_revision: int, exp
     if (
         not goal.active
         or expected_revision != goal.revision
+        or (expected_goal_id is None and goal.status in {"working", "checking", "auditing"})
         or (expected_goal_id is not None and goal.goal_id != expected_goal_id)
     ):
         raise StoreConflictError("The Goal changed. Reload it before saving.", code="goal_edit_conflict")

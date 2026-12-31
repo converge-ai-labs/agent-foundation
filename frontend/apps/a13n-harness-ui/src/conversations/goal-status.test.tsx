@@ -357,7 +357,7 @@ async function openEditor() {
   return within(sheet);
 }
 
-it.each(["Save", "Save & notify"] as const)(
+it.each(["Save only", "Save & notify"] as const)(
   "saves a waiting objective using %s",
   async (button) => {
     const save = vi.fn().mockResolvedValue(undefined);
@@ -391,36 +391,42 @@ it.each(["Save", "Save & notify"] as const)(
   },
 );
 
-it("keeps the textarea and draft across Preview and a disconnect, then Mod+S saves quietly", async () => {
-  const save = vi.fn().mockResolvedValue(undefined);
-  const view = render(<GoalFixture onSave={save} />);
-  const sheet = await openEditor();
-  const input = sheet.getByRole<HTMLTextAreaElement>("textbox");
-  fireEvent.change(input, { target: { value: "# Edited draft" } });
-  fireEvent.click(sheet.getByRole("button", { name: "Preview" }));
-  expect(sheet.getByRole("heading", { name: "Edited draft" })).toBeTruthy();
-  view.rerender(<GoalFixture onSave={save} writable={false} />);
-  expect(
-    sheet.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
-  ).toBe(true);
-  fireEvent.click(sheet.getByRole("button", { name: "Edit" }));
-  expect(sheet.getByRole("textbox")).toBe(input);
-  expect(input.value).toBe("# Edited draft");
-  view.rerender(<GoalFixture onSave={save} />);
-  fireEvent.click(sheet.getByRole("button", { name: "Preview" }));
-  const preview = sheet.getByRole("button", { name: "Preview" });
-  fireEvent.keyDown(preview, { key: "s", ctrlKey: true, isComposing: true });
-  fireEvent.keyDown(preview, { key: "s", ctrlKey: true, repeat: true });
-  expect(save).not.toHaveBeenCalled();
-  fireEvent.keyDown(preview, { key: "s", metaKey: true });
-  expect(save).toHaveBeenCalledExactlyOnceWith(
-    "thread-one",
-    expect.objectContaining({ notify: false }),
-  );
-  await waitFor(() =>
-    expect(screen.queryByRole("dialog", { name: "Goal" })).toBeNull(),
-  );
-});
+it.each(["waiting", "working", "checking", "auditing", "suspended"] as const)(
+  "keeps the %s draft across Preview and a disconnect, then Mod+S uses the primary action",
+  async (status) => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    const goal = { ...waiting, status };
+    const view = render(<GoalFixture goal={goal} onSave={save} />);
+    const sheet = await openEditor();
+    const input = sheet.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(input, { target: { value: "# Edited draft" } });
+    fireEvent.click(sheet.getByRole("button", { name: "Preview" }));
+    expect(sheet.getByRole("heading", { name: "Edited draft" })).toBeTruthy();
+    view.rerender(<GoalFixture goal={goal} onSave={save} writable={false} />);
+    expect(
+      sheet.getByRole<HTMLButtonElement>("button", {
+        name: status === "waiting" ? "Save & notify" : "Save",
+      }).disabled,
+    ).toBe(true);
+    fireEvent.click(sheet.getByRole("button", { name: "Edit" }));
+    expect(sheet.getByRole("textbox")).toBe(input);
+    expect(input.value).toBe("# Edited draft");
+    view.rerender(<GoalFixture goal={goal} onSave={save} />);
+    fireEvent.click(sheet.getByRole("button", { name: "Preview" }));
+    const preview = sheet.getByRole("button", { name: "Preview" });
+    fireEvent.keyDown(preview, { key: "s", ctrlKey: true, isComposing: true });
+    fireEvent.keyDown(preview, { key: "s", ctrlKey: true, repeat: true });
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.keyDown(preview, { key: "s", metaKey: true });
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      "thread-one",
+      expect.objectContaining({ notify: status === "waiting" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Goal" })).toBeNull(),
+    );
+  },
+);
 
 it("guards dirty close and allows an explicit discard", async () => {
   render(<GoalFixture />);
@@ -459,7 +465,7 @@ it("compares the draft and latest revision after a conflict, then saves against 
   fireEvent.change(sheet.getByRole("textbox"), {
     target: { value: "# My authored change" },
   });
-  fireEvent.click(sheet.getByRole("button", { name: "Save" }));
+  fireEvent.click(sheet.getByRole("button", { name: "Save only" }));
   await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
   await act(async () =>
     view.rerender(
@@ -475,7 +481,8 @@ it("compares the draft and latest revision after a conflict, then saves against 
     sheet.getByText("Revision 4 is available. Your draft is kept."),
   ).toBeTruthy();
   expect(
-    sheet.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled,
+    sheet.getByRole<HTMLButtonElement>("button", { name: "Save only" })
+      .disabled,
   ).toBe(true);
   expect(
     sheet.getByRole("heading", { name: "My authored change" }),
@@ -496,7 +503,7 @@ it("compares the draft and latest revision after a conflict, then saves against 
   fireEvent.change(sheet.getByRole("textbox"), {
     target: { value: "# Manually merged" },
   });
-  fireEvent.click(sheet.getByRole("button", { name: "Save" }));
+  fireEvent.click(sheet.getByRole("button", { name: "Save only" }));
   expect(save).toHaveBeenLastCalledWith(
     "thread-one",
     expect.objectContaining({
@@ -526,5 +533,5 @@ it("pauses saves when the live revision changes and keeps the draft if the Goal 
   expect(
     sheet.getByRole("heading", { name: "Unsubmitted revision" }),
   ).toBeTruthy();
-  expect(sheet.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(sheet.queryByRole("button", { name: "Save only" })).toBeNull();
 });

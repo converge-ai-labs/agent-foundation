@@ -283,23 +283,23 @@ The tables group commands by task. “Busy” means the parser allows the comman
 
 ### Conversation and input
 
-| Command                    | Busy | Use                                                                                 |
-| -------------------------- | ---- | ----------------------------------------------------------------------------------- |
-| `/new`                     | No   | Start a new conversation; retain saved history.                                     |
-| `/btw [question]`          | Yes  | Open a temporary side conversation.                                                 |
-| `/resume [thread-id]`      | No   | Search, preview, name, or reopen a saved conversation.                              |
-| `/history`                 | No   | Browse retained messages; also available with Ctrl+T.                               |
-| `/notes`                   | No   | Read saved notes within display budgets.                                            |
-| `/goal [task description]` | Yes  | Start goal-driven work, or inspect the current Goal when used without an objective. |
-| `/goal-edit [--notify]`    | Yes  | Edit the current objective in your editor. `--notify` wakes a waiting Coordinator.  |
-| `/goal-cancel`             | Yes  | End a waiting Goal.                                                                 |
-| `/attach path`             | Yes  | Add a file or image to the draft.                                                   |
-| `/paste-image`             | Yes  | Read an image from the TUI Host's clipboard.                                        |
-| `/recover`                 | No   | Restore an unsent prompt.                                                           |
-| `/review request-id`       | No   | Inspect a pending request against the selected continuation.                        |
-| `/steer message`           | Yes  | Send guidance to a steerable root operation.                                        |
-| `/cancel`                  | Yes  | Stop the active Run.                                                                |
-| `/quit`, `/exit`           | Yes  | Exit the TUI; retain saved conversation state.                                      |
+| Command                    | Busy | Use                                                                                     |
+| -------------------------- | ---- | --------------------------------------------------------------------------------------- |
+| `/new`                     | No   | Start a new conversation; retain saved history.                                         |
+| `/btw [question]`          | Yes  | Open a temporary side conversation.                                                     |
+| `/resume [thread-id]`      | No   | Search, preview, name, or reopen a saved conversation.                                  |
+| `/history`                 | No   | Browse retained messages; also available with Ctrl+T.                                   |
+| `/notes`                   | No   | Read saved notes within display budgets.                                                |
+| `/goal [task description]` | Yes  | Start goal-driven work, or inspect the current Goal when used without an objective.     |
+| `/goal-edit [--save-only]` | Yes  | Edit the objective. Saving wakes a waiting Coordinator; `--save-only` keeps it waiting. |
+| `/goal-cancel`             | Yes  | End a waiting Goal.                                                                     |
+| `/attach path`             | Yes  | Add a file or image to the draft.                                                       |
+| `/paste-image`             | Yes  | Read an image from the TUI Host's clipboard.                                            |
+| `/recover`                 | No   | Restore an unsent prompt.                                                               |
+| `/review request-id`       | No   | Inspect a pending request against the selected continuation.                            |
+| `/steer message`           | Yes  | Send guidance to a steerable root operation.                                            |
+| `/cancel`                  | Yes  | Stop the active Run.                                                                    |
+| `/quit`, `/exit`           | Yes  | Exit the TUI; retain saved conversation state.                                          |
 
 `/steer` preserves its trailing message, including quotes and line breaks. Steering follows global `input.steering_mode`: immediate interruption or cooperative handoff by default, or `queued` for the next safe boundary. `/cancel` also suppresses automatic tool-completion wake until new input; it does not replace separate tool cancellation.
 

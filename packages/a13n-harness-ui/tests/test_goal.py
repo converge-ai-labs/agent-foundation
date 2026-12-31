@@ -403,7 +403,12 @@ async def test_goal_http_receipt_tracks_private_check_and_verified_outcome(
             assert (active["goal"]["status"], active["goal"]["iteration"]) == ("checking", 1)
             if edit:
                 update = await api.patch(
-                    prefix + "/goal", json={"objective": "Verify the revised requirements", "expected_revision": 1}
+                    prefix + "/goal",
+                    json={
+                        "objective": "Verify the revised requirements",
+                        "expected_revision": 1,
+                        "expected_goal_id": active["goal"]["goal_id"],
+                    },
                 )
                 assert update.status_code == 200, update.text
                 accepted = update.json()["thread"]["goal"]
@@ -622,7 +627,7 @@ async def test_native_goal_edit_merges_from_last_delivered_revision_and_rejects_
     second = original.replace("Inspect all results.", "Inspect current results.")
     third = second.replace("Use first review.", "Use final review.")
     files = ThreadFiles(tmp_path)
-    goal = GoalCapability(GoalView(objective=original), files=files, thread_id="thread_goal")
+    goal = GoalCapability(GoalView(objective=original, goal_id="goal_test"), files=files, thread_id="thread_goal")
     calls = []
 
     async def model(messages, info):
@@ -648,7 +653,7 @@ async def test_native_goal_edit_merges_from_last_delivered_revision_and_rejects_
 
     async def edit():
         await first_request.wait()
-        v2 = await goal.edit(second, expected_revision=1, expected_goal_id=None)
+        v2 = await goal.edit(second, expected_revision=1, expected_goal_id="goal_test")
         v3 = await goal.edit(third, expected_revision=2, expected_goal_id=v2.goal_id)
         assert v3.revision == 3 and v3.delivered_revision == 0
         assert (files.directory("thread_goal") / v3.goal_file_path).read_text() == third
@@ -678,7 +683,7 @@ async def test_native_goal_rejects_an_edit_after_the_last_continuation_decision(
             output = await super().after_output_process(ctx, output_context=output_context, output=output)
             if not ctx.partial_output:
                 try:
-                    await self.edit("Undeliverable objective", expected_revision=1, expected_goal_id=None)
+                    await self.edit("Undeliverable objective", expected_revision=1, expected_goal_id="goal_test")
                 except StoreConflictError as error:
                     rejected.append(error.code)
             return output
@@ -689,7 +694,7 @@ async def test_native_goal_rejects_an_edit_after_the_last_continuation_decision(
         yield "Verified the original work.\n[GOAL_COMPLETE]"
 
     objective = "Check the original work"
-    goal = FinalReplyGoal(GoalView(objective=objective))
+    goal = FinalReplyGoal(GoalView(objective=objective, goal_id="goal_test"))
     executable = HarnessBuilder().build(
         AgentSpec(), output_type=str, model=FunctionModel(stream_function=model), capabilities=(goal,)
     )
@@ -698,6 +703,70 @@ async def test_native_goal_rejects_an_edit_after_the_last_continuation_decision(
     assert requests == 1 and rejected == ["goal_edit_conflict"]
     assert final is not None and final.status == "verified" and final.objective == objective
     assert final.revision == final.delivered_revision == 1
+
+
+async def test_late_goal_edit_cannot_change_a_new_revision_one_on_the_same_thread(tmp_path, monkeypatch):
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.thread_files import ThreadFiles
+
+    first_objective = "Verify the original checkout"
+    second_objective = "Verify the new account flow"
+    projecting, allow_projection = Event(), Event()
+    running, allow_completion = Event(), Event()
+    original_project = ThreadFiles.project_goal
+
+    async def hold_second_projection(self, thread_id, goal_id, revision, objective):
+        if objective == second_objective:
+            projecting.set()
+            await allow_projection.wait()
+        return await original_project(self, thread_id, goal_id, revision, objective)
+
+    async def model(messages, info):
+        if second_objective in _text(messages):
+            running.set()
+            await allow_completion.wait()
+        yield "All checks passed.\n[GOAL_COMPLETE]"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    monkeypatch.setattr(ThreadFiles, "project_goal", hold_second_projection)
+    root = _write_configuration(tmp_path)
+    with fail_after(15):
+        async with asgi_app(tmp_path, configuration_path=root) as (api, app):
+            thread = await app.create_thread()
+            prefix = f"/api/threads/{thread.thread_id}"
+            first = await app.submit_thread(thread_id=thread.thread_id, prompt=first_objective, mode="goal")
+            finished = await app.wait_root_operation(first.receipt_id)
+            assert finished.goal is not None and finished.goal.status == "verified"
+            old_id = finished.goal.goal_id
+            assert old_id is not None
+
+            second = await app.submit_thread(thread_id=thread.thread_id, prompt=second_objective, mode="goal")
+            op_path = f"/api/operations/{second.receipt_id}"
+            try:
+                await projecting.wait()
+                preparing = (await api.get(op_path)).json()
+                assert preparing["status"] == "preparing"
+                current = preparing["goal"]
+                goal_id = current["goal_id"]
+                assert goal_id.startswith("goal_") and goal_id != old_id and current["revision"] == 1
+                allow_projection.set()
+                await running.wait()
+                for stale_identity in ({}, {"expected_goal_id": None}, {"expected_goal_id": old_id}):
+                    late = await api.patch(
+                        prefix + "/goal",
+                        json={"objective": "Late edit for the first Goal", "expected_revision": 1, **stale_identity},
+                    )
+                    assert late.status_code == 409 and late.json()["error"]["code"] == "goal_edit_conflict", late.text
+                active = (await api.get(op_path)).json()["goal"]
+                assert (active["goal_id"], active["revision"], active["objective"]) == (goal_id, 1, second_objective)
+            finally:
+                allow_projection.set()
+                allow_completion.set()
+            settled = await app.wait_root_operation(second.receipt_id)
+            assert settled.goal is not None and settled.goal.goal_id == goal_id
 
 
 async def test_expired_interaction_resumes_the_goal_revision_committed_under_its_fence(tmp_path, monkeypatch):

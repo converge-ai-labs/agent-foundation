@@ -2758,7 +2758,7 @@ class CliShell:
             self._restore_draft()
             self.launch(self.backend.execute(self.renderer, response=response, flush=self.flush), kind="run")
 
-    async def _goal_command(self, name: str, *, notify: bool) -> None:
+    async def _goal_command(self, name: str, *, save_only: bool) -> None:
         backend = self.backend
         thread_id = backend.thread_id if backend is not None else None
         if backend is None or thread_id is None:
@@ -2767,6 +2767,8 @@ class CliShell:
         detail = await backend.app.get_thread(thread_id)
         operation = await backend.app.active_root_operation(thread_id)
         goal = operation.goal if operation is not None else detail.thread.goal
+        if save_only and (goal is None or goal.status != "waiting"):
+            raise ValueError("Use --save-only only for a waiting Goal.")
         if goal is None:
             self.emit("No Goal. Use /goal <task description> to start one.")
         elif name == "goal":
@@ -2783,8 +2785,6 @@ class CliShell:
         elif not goal.active:
             raise ValueError("This Goal has ended. Use /goal <task description> to start a new one.")
         else:
-            if notify and goal.status != "waiting":
-                raise ValueError("Use --notify only for a waiting Goal.")
             async with in_terminal():
                 objective = await edit_prompt(goal.objective, InlineAttachments())
             if objective == goal.objective:
@@ -2796,7 +2796,7 @@ class CliShell:
                     expected_revision=goal.revision,
                     expected_goal_id=goal.goal_id,
                     expected_continuation_id=detail.continuation_id if operation is None else None,
-                    notify=notify,
+                    notify=goal.status == "waiting" and not save_only,
                 )
             except (Exception, asyncio.CancelledError):
                 if self._recoverable is None:
@@ -2821,7 +2821,7 @@ class CliShell:
             else:
                 self.send_prompt(argument, goal=True)
         elif name in {"goal", "goal-edit", "goal-cancel"}:
-            await self._goal_command(name, notify=argument == "--notify")
+            await self._goal_command(name, save_only=argument == "--save-only")
         elif name == "questions":
             if self.backend is None:
                 self.emit("Questions are unavailable while preparing.")

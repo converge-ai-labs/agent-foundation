@@ -602,7 +602,9 @@ def test_goal_command_preserves_multiline_objective_and_rejects_busy():
     assert any(name == "/goal" for name, _ in registry.completions("/go"))
     assert registry.parse("/goal   ").arguments == ()
     assert registry.parse("/goal", busy=True).arguments == ()
-    assert registry.parse("/goal-edit --notify", busy=True).arguments == ("--notify",)
+    assert registry.parse("/goal-edit --save-only", busy=True).arguments == ("--save-only",)
+    with pytest.raises(ValueError, match="--save-only"):
+        registry.parse("/goal-edit --notify")
     assert registry.parse("/goal-cancel").arguments == ()
     with pytest.raises(ValueError, match="Usage"):
         registry.parse("/goal-edit edit")
@@ -611,7 +613,8 @@ def test_goal_command_preserves_multiline_objective_and_rejects_busy():
 
 
 @pytest.mark.anyio
-async def test_goal_shell_inspects_live_then_edits_and_cancels_waiting(monkeypatch):
+@pytest.mark.parametrize("save_only", [False, True])
+async def test_goal_shell_inspects_live_then_edits_and_cancels_waiting(monkeypatch, save_only):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
@@ -638,8 +641,11 @@ async def test_goal_shell_inspects_live_then_edits_and_cancels_waiting(monkeypat
         monkeypatch.setattr(shell, "emit", emit)
         await shell.command(shell.registry.parse("/goal", busy=True))
         assert emit.call_args.args[0] == f"Goal working · rev 2 · Agent received rev 1\n{live.objective}"
+        with pytest.raises(ValueError, match="Use --save-only only for a waiting Goal"):
+            await shell.command(shell.registry.parse("/goal-edit --save-only"))
+        editor.assert_not_awaited()
         app.active_root_operation.return_value = None
-        await shell.command(shell.registry.parse("/goal-edit --notify"))
+        await shell.command(shell.registry.parse("/goal-edit --save-only" if save_only else "/goal-edit"))
         assert editor.await_args.args[0] == saved.objective
         app.edit_thread_goal.assert_awaited_once_with(
             thread_id="thread-one",
@@ -647,7 +653,7 @@ async def test_goal_shell_inspects_live_then_edits_and_cancels_waiting(monkeypat
             expected_revision=1,
             expected_goal_id="goal_one",
             expected_continuation_id=detail.continuation_id,
-            notify=True,
+            notify=not save_only,
         )
         assert emit.call_args.args[0] == "Goal objective saved (rev 2)."
         await shell.command(shell.registry.parse("/goal-cancel"))

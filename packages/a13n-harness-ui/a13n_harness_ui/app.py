@@ -4994,7 +4994,11 @@ class HarnessUiApp:
                 configuration = await self._configurations.current()
                 if configuration is None:
                     raise AppStateError("No accepted configuration is selected.", code="configuration_not_accepted")
-                goal = GoalView(objective=objective, max_iterations=configuration.document.max_goal_iterations)
+                goal = GoalView(
+                    objective=objective,
+                    goal_id=f"goal_{uuid4().hex}",
+                    max_iterations=configuration.document.max_goal_iterations,
+                )
 
             async def prepare_prompt() -> RunInputValue:
                 nonlocal draft_clear

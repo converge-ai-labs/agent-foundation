@@ -63,6 +63,6 @@ tools:
   ```text
   /goal Refactor the database connection pool, run the test suite, and resolve any regressions.
   ```
-  单独输入 `/goal` 可查看目标和版本，输入 `/goal-edit` 可在 `VISUAL` 或 `EDITOR` 中编辑目标，输入 `/goal-cancel` 可结束等待中的 Goal。使用 `/goal-edit --notify` 保存时，会立即唤醒等待中的协调者。如果保存失败，处理完待响应的交互后，输入 `/recover` 把编辑过的文本恢复到输入框。
-- **在 WebUI 中使用 Goal：** 输入 `/` 选择 Goal、Worktree 或协调模式，也可以输入 `/goal ` 来启用 Goal 模式。写好目标后发送。打开输入框上方的 **Goal** 可查看智能体收到的版本。选择 **编辑目标**，在侧栏中编辑 Markdown。协调者等待时，**保存**会在下次唤醒时生效，**保存并通知**会立即唤醒协调者。对话中的标签只记录智能体的报告，完成结果以 Goal 面板为准。
+  单独输入 `/goal` 可查看目标和版本，输入 `/goal-edit` 可在 `VISUAL` 或 `EDITOR` 中编辑目标，输入 `/goal-cancel` 可结束等待中的 Goal。使用 `/goal-edit` 保存会立即唤醒等待中的协调者。若要让它继续等待，请用 `/goal-edit --save-only`。如果保存失败，处理完待响应的交互后，输入 `/recover` 把编辑过的文本恢复到输入框。
+- **在 WebUI 中使用 Goal：** 输入 `/` 选择 Goal、Worktree 或协调模式，也可以输入 `/goal ` 来启用 Goal 模式。写好目标后发送。打开输入框上方的 **Goal** 可查看智能体收到的版本。选择 **编辑目标**，在侧栏中编辑 Markdown。协调者等待时，**保存并通知**会立即唤醒它；选择**仅保存**，修改会在下次唤醒时生效。对话中的标签只记录智能体的报告，完成结果以 Goal 面板为准。
 - **直接执行宿主机命令：** 以感叹号 `!` 开头（如 `!git status`、`!pytest -q`）即可在本地目录直接执行 Shell 命令，不消耗模型 Token。

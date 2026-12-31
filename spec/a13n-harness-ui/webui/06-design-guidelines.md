@@ -95,7 +95,7 @@ Active draft modes appear as **Coordinator**, **Goal**, and **Worktree** buttons
 
 A waiting Goal uses the same selected pill as a draft mode and the static **Waiting for workers** phase in the inspection row. Its popover keeps **End Goal** in the footer, separate from the header's close icon. A staged-mode conflict uses the composer's inline recovery notice and keeps **Clear draft mode** visible.
 
-The compact Goal popover stays read-only. The Goal document drawer uses the attachment drawer's right-side geometry and safe areas, with a single prose editing or Markdown preview surface between the toolbar and footer. Use one primary **Save** action and a secondary **Save & notify** action when the Coordinator is waiting. Keep **End Goal** outside the document drawer.
+The compact Goal popover stays read-only. The Goal document drawer uses the attachment drawer's right-side geometry and safe areas, with a single prose editing or Markdown preview surface between the toolbar and footer. Use **Save** as the primary action outside the waiting phase. When the Coordinator is waiting, use primary **Save & notify** and secondary **Save only**. Keep **End Goal** outside the document drawer.
 
 While Send waits on a readiness check, its disabled control explains why and loading indicators stay inline. For ACP option loading, refresh and updates, the spinner belongs in Agent & Model. Errors and action-required notices appear above the editor with their recovery actions.
 

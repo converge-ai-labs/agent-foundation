@@ -74,10 +74,10 @@ COMMANDS = (
     ),
     Command(
         "goal-edit",
-        "Edit the current objective in your editor.",
-        "[--notify]",
+        "Edit the current objective; saving wakes a waiting Coordinator.",
+        "[--save-only]",
         maximum=1,
-        choices=("--notify",),
+        choices=("--save-only",),
         busy=True,
     ),
     Command("goal-cancel", "End a waiting Goal.", busy=True),
