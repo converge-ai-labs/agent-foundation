@@ -19,11 +19,11 @@ import {
 import { dictationChunks, type ChunkPreview } from "./dictation-chunks";
 import styles from "./dictation.module.css";
 
-const barWeights = [0.45, 0.72, 0.92, 1, 0.92, 0.72, 0.45];
+const barWeights = [0.5, 0.85, 1, 0.85, 0.5];
 const quietRms = barWeights.map(() => 0);
 
 function equalizerHeight(rms: number, latest: number, weight: number) {
-  return 4 + Math.round(14 * weight * (0.65 * latest + 0.35 * rms));
+  return 3 + Math.round(10 * weight * (0.65 * latest + 0.35 * rms));
 }
 
 type DraftCapture = {
@@ -423,49 +423,20 @@ export function Dictation({
         )}
       </div>
       <div className={styles.bar}>
-        <div className={styles.indicator}>
-          {recording ? (
-            <>
-              <div className={styles.equalizer} aria-hidden="true">
-                {barWeights.map((weight, index) => {
-                  const height = equalizerHeight(
-                    recentRms[index],
-                    latest,
-                    weight,
-                  );
-                  return (
-                    <i
-                      key={index}
-                      data-active={height > 4 || undefined}
-                      style={{ height }}
-                    />
-                  );
-                })}
-              </div>
-              <span className={styles.timer} aria-hidden="true">
-                {Math.floor(elapsed / 60)}:
-                {String(elapsed % 60).padStart(2, "0")}
-              </span>
-              {hasTranscript && !preview?.busy && (
-                <span role="status" className="sr-only">
-                  {t("Recording")}
-                </span>
-              )}
-            </>
-          ) : (
-            (phase === "requesting" ||
-              transcribing ||
-              phase === "polishing") && (
-              <span
-                className={styles.processing}
-                role={processingLabel ? "status" : undefined}
-              >
-                <CircleNotch aria-hidden className={styles.spin} />
-                {processingLabel}
-              </span>
-            )
-          )}
-        </div>
+        {recording && hasTranscript && !preview?.busy && (
+          <span role="status" className="sr-only">
+            {t("Recording")}
+          </span>
+        )}
+        {(phase === "requesting" || transcribing || phase === "polishing") && (
+          <span
+            className={styles.processing}
+            role={processingLabel ? "status" : undefined}
+          >
+            <CircleNotch aria-hidden className={styles.spin} />
+            {processingLabel}
+          </span>
+        )}
         <div className={styles.actions}>
           {preview?.failed && (
             <Button
@@ -512,18 +483,38 @@ export function Dictation({
             >
               {t("Retry")}
             </Button>
-          ) : recording ? (
-            <Button
-              type="button"
-              size="icon-sm"
-              className={styles.primary}
-              aria-label={t("Stop recording")}
-              onClick={stopRecording}
-            >
-              <Stop weight="fill" />
-            </Button>
           ) : (
-            <span className={styles.primarySlot} aria-hidden="true" />
+            recording && (
+              <Button
+                type="button"
+                size="sm"
+                className={styles.recording}
+                aria-label={t("Stop recording")}
+                onClick={stopRecording}
+              >
+                <span className={styles.equalizer} aria-hidden="true">
+                  {barWeights.map((weight, index) => {
+                    const height = equalizerHeight(
+                      recentRms[index],
+                      latest,
+                      weight,
+                    );
+                    return (
+                      <i
+                        key={index}
+                        data-active={height > 3 || undefined}
+                        style={{ height }}
+                      />
+                    );
+                  })}
+                </span>
+                <span className={styles.timer} aria-hidden="true">
+                  {Math.floor(elapsed / 60)}:
+                  {String(elapsed % 60).padStart(2, "0")}
+                </span>
+                <Stop aria-hidden weight="fill" className={styles.stopIcon} />
+              </Button>
+            )
           )}
         </div>
       </div>

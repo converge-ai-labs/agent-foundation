@@ -278,6 +278,9 @@
   --dictation-action-inset: 6px;
   --dictation-primary-size: 24px;
   --dictation-equalizer-gap: 2px;
+  --dictation-pill-gap: 5px;
+  --dictation-pill-padding: 8px;
+  --dictation-stop-size: 9px;
 }
 .form button[data-size^="icon"] {
   width: 24px;

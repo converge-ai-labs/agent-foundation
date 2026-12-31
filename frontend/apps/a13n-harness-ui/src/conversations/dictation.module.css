@@ -53,46 +53,43 @@
 .bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding-block-start: var(--dictation-action-inset, 8px);
 }
-.indicator {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding-inline-start: var(--dictation-text-inline-inset, 8px);
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-xs);
-}
 .equalizer {
-  display: flex;
+  display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--dictation-equalizer-gap, 3px);
-  height: 20px;
+  gap: var(--dictation-equalizer-gap, 2px);
+  height: 14px;
 }
 .equalizer i {
-  width: 3px;
-  min-height: 4px;
-  max-height: 18px;
+  width: 2px;
+  min-height: 3px;
+  max-height: 13px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--a13n-secondary) 42%, transparent);
+  background: color-mix(in srgb, var(--a13n-canvas) 52%, transparent);
   transition: height 90ms ease-out;
 }
 .equalizer i[data-active] {
-  background: color-mix(in srgb, var(--a13n-text) 62%, transparent);
+  background: var(--a13n-canvas);
 }
 .timer {
+  font-size: var(--a13n-text-xs);
+  line-height: 1;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  opacity: 0.84;
 }
 .processing {
   min-width: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
   overflow-wrap: anywhere;
 }
 .spin {
@@ -106,30 +103,38 @@
   align-items: center;
   flex: none;
   gap: 6px;
-  margin-inline-start: auto;
 }
-.panel .actions :is(.primary, .cancel, .primarySlot) {
+.panel .actions .cancel {
   inline-size: var(--dictation-icon-size);
   block-size: var(--dictation-icon-size);
   border-radius: 50%;
   padding: 0;
 }
-.panel .actions .primary {
+.panel .actions .recording {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dictation-pill-gap, 7px);
+  height: var(--dictation-primary-size, 32px);
+  min-height: var(--dictation-primary-size, 32px);
+  padding-inline: var(--dictation-pill-padding, 11px);
   border: 0;
+  border-radius: 999px;
   background: var(--a13n-text);
   color: var(--a13n-canvas);
   box-shadow: none;
 }
-.panel .actions .primary:hover {
-  opacity: 0.85;
+.panel .actions .recording:hover {
+  opacity: 0.86;
 }
-.panel .actions .primary:focus-visible {
+.panel .actions .recording:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.panel .actions .primary svg {
-  width: 12px;
-  height: 12px;
+.panel .actions .stopIcon {
+  width: var(--dictation-stop-size, 11px);
+  height: var(--dictation-stop-size, 11px);
+  flex: none;
 }
 .panel .actions .raw {
   border-radius: 999px;
@@ -157,15 +162,12 @@
   .panel {
     --dictation-icon-size: 44px;
   }
-  .panel .actions .primary {
-    /* Match Send's visual disc within its larger touch target. */
-    background: radial-gradient(
-      circle calc(var(--dictation-primary-size, 32px) / 2) at center,
-      var(--a13n-text) 99%,
-      transparent 100%
-    );
+  .panel .actions .recording::after {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
   }
-  .panel .actions button {
+  .panel .actions button:not(.recording) {
     min-inline-size: 44px;
     min-block-size: 44px;
   }
