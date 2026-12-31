@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from unittest.mock import AsyncMock
 
@@ -21,6 +22,7 @@ from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from .acp_execution_support import _latest_reply_text, _ui_peer_config
 from .test_app import _settings, _write_configuration
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
@@ -428,6 +430,73 @@ async def test_app_detached_codeact_completion_resumes_once_and_keeps_late_state
         with pytest.raises(Exception, match="unavailable"):
             await app.cancel_tool_execution(other.thread_id, execution_id)
         assert app._tool_executions.state(other.thread_id) is not app._tool_executions.state(thread.thread_id)
+
+
+async def test_acp_detached_codeact_wakes_idle_peer_and_persists_late_store(tmp_path, monkeypatch):
+    from a13n_harness.acp.mcp import _ACP_HOST_TOOL
+
+    settings = _settings(tmp_path / "data")
+    config = _ui_peer_config(tmp_path, "fetch-codeact-completions")
+    config.write_text(config.read_text() + "tools:\n  execution: {foreground_wait_seconds: 0.2}\n")
+    finish, acknowledged = Event(), Event()
+    acknowledgements = []
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJX0AAAAASUVORK5CYII="
+    )
+
+    async def slow():
+        await finish.wait()
+        return ToolReturn(return_value=42, content=[BinaryContent(data=png, media_type="image/png")])
+
+    install_slow_tool(monkeypatch, slow)
+
+    async def call(app, code):
+        prompt = "codeact-mcp:" + json.dumps({"name": "run_code", "arguments": {"code": code}})
+        operation = await app.submit_thread(thread_id=thread_id, prompt=prompt)
+        outcome = await app.wait_root_operation(operation.receipt_id)
+        assert outcome.status is RootOperationStatus.completed, outcome
+        raw = json.loads(await _latest_reply_text(app, thread_id))
+        assert not raw["isError"], raw
+        return json.loads(raw["content"][0]["text"])
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+        runtime = app._tool_executions.runtime
+        original_ack = runtime.acknowledge_delivery
+        original_deliver = app._tool_executions.deliver
+
+        async def ack(owner_id, execution_id):
+            await original_ack(owner_id, execution_id)
+            acknowledgements.append((owner_id, execution_id))
+            acknowledged.set()
+
+        async def deliver(*args):
+            assert not _ACP_HOST_TOOL.get()
+            return await original_deliver(*args)
+
+        monkeypatch.setattr(runtime, "acknowledge_delivery", ack)
+        monkeypatch.setattr(app._tool_executions, "deliver", deliver)
+        with fail_after(15):
+            receipt = await call(app, 'value = await slow(); await store(key="late", value=value); value')
+            assert receipt["type"] == "tool_execution_receipt"
+            execution_id = receipt["execution_id"]
+            assert await app.active_root_operation(thread_id) is None
+            assert not (await runtime.info(thread_id, execution_id)).delivery_acknowledged
+            finish.set()
+            await acknowledged.wait()
+            while (active := await app.active_root_operation(thread_id)) is not None:
+                outcome = await app.wait_root_operation(active.receipt.receipt_id)
+                assert outcome.status is RootOperationStatus.completed, outcome
+        raw = json.loads(await _latest_reply_text(app, thread_id))
+        assert not raw["isError"], raw
+        assert [part for part in raw["content"] if part["type"] == "image"] == [
+            {"type": "image", "data": base64.b64encode(png).decode(), "mimeType": "image/png"}
+        ]
+        assert acknowledgements == [(thread_id, execution_id)]
+        assert (await runtime.info(thread_id, execution_id)).delivery_acknowledged
+
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        assert await call(app, 'await load(key="late")') == 42
 
 
 async def test_clear_context_replaces_codeact_owner_and_isolates_late_writes(tmp_path, monkeypatch):
@@ -1062,7 +1131,7 @@ async def test_tool_wait_policy_is_captured_and_old_compositions_default_inline(
     assert restored == captured
     path.write_text('schema_version: "1"\n')
     defaults = _resolve(await load_harness_ui_configuration(path)).tool_execution
-    assert defaults.mode == "inline" and defaults.foreground_wait_seconds == 5.0
+    assert defaults.mode == "auto" and defaults.foreground_wait_seconds == 5.0
     rebuilt = AgentReconstructor().reconstruct(restored, subagent_operator=_UnusedOperator())
     capability = next(
         item for item in rebuilt.executable.definition.capabilities if isinstance(item, ToolExecutionCapability)

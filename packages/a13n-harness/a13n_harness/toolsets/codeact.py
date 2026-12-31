@@ -382,7 +382,12 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         return await self.wrapped.__aexit__(*args)
 
     async def get_tools(self, ctx: RunContext[AgentContext]) -> dict[str, ToolsetTool[AgentContext]]:
-        allow_owned_handoff = self.allow_owned_handoff and not _ACP_HOST_TOOL.get()
+        allow_owned_handoff = self.allow_owned_handoff
+        if _ACP_HOST_TOOL.get():
+            # A bare ACP bridge can execute CodeAct without an owned runtime.
+            allow_owned_handoff = (
+                allow_owned_handoff and ctx.deps.tool_execution is not None and ctx.deps.codeact_state is not None
+            )
         if (
             allow_owned_handoff
             and ctx.deps.tool_execution is not None

@@ -743,7 +743,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         except asyncio.CancelledError:
             result = await runtime.result(ctx.deps.thread_id, record.execution_id)
         if result is not None and result.record.result_available:
-            return state.delivered_result(ctx.tool_call_id, result.record, result.result)
+            return state.delivered_result(runtime, ctx.tool_call_id, result.record, result.result)
         if result is not None and result.retry_prompt is not None:
             raise ModelRetry(result.retry_prompt)
         if result is not None and result.record.terminal:

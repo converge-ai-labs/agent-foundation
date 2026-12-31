@@ -7,8 +7,9 @@ import json
 import secrets
 import sys
 from base64 import b64encode
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine, Sequence
 from contextlib import asynccontextmanager
+from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass, replace
 from inspect import isawaitable, signature
 from pathlib import Path
@@ -30,7 +31,13 @@ from pydantic_ai.toolsets.prepared import PreparedToolset
 from pydantic_core import to_jsonable_python
 
 from a13n_harness._mcp_types import is_mcp_toolset
-from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, _ACP_HOST_TOOL, TOOL_EXECUTION_METADATA_KEY
+from a13n_harness._tool_execution import (
+    _ACP_EXTERNAL_CALL,
+    _ACP_HOST_TOOL,
+    _ACP_TOOL_DELIVERY,
+    TOOL_EXECUTION_METADATA_KEY,
+    _AcpToolDelivery,
+)
 from a13n_harness.capabilities.memory import FILE_MEMORY_CAPABILITY_ID, FileMemoryCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.mcp import _UnavailableMCP
@@ -40,6 +47,7 @@ from a13n_harness.model_context import (
     ModelContextInputOrigin,
     ModelContextProjectionRequest,
     ModelContextRequestKind,
+    _NoticeBoundary,
     _project_model_context,
 )
 from a13n_harness.tools.prefix import MAX_ACP_EXPORT_TOOL_NAME_LENGTH, compact_tool_name
@@ -54,6 +62,14 @@ _MCP_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 _STDIO_URL = "A13N_ACP_MCP_URL"
 _STDIO_TOKEN = "A13N_ACP_MCP_TOKEN"
 _STDIO_SCRIPT = Path(__file__).with_name("_stdio.py")
+
+# The pinned SDK creates the request and response tasks in the receive loop's
+# context. This slot follows that outer request, independent of its toolCallId.
+_ACP_MCP_REQUEST: ContextVar[tuple[str | int | None, _AcpToolDelivery] | None] = ContextVar(
+    "a13n_acp_mcp_request", default=None
+)
+
+_ACP_PROMPT_REVOKED: ContextVar[asyncio.Event | None] = ContextVar("a13n_acp_prompt_revoked", default=None)
 
 
 @dataclass(frozen=True)
@@ -105,11 +121,17 @@ class AcpHostToolScope:
         *,
         history: ModelContextHistory | None = None,
         exclude_sources: Collection[str] = (),
+        completion_ids: Collection[str] = (),
+        defer_confirmation: Callable[[Callable[[], None]], None] | None = None,
     ) -> tuple[ModelContextBlock, ...]:
         request = ModelContextProjectionRequest(
             kind=ModelContextRequestKind.INPUT,
             input_origin=ModelContextInputOrigin.ACP_PROMPT,
             history=history or ModelContextHistory(),
+            _notices=_NoticeBoundary(
+                completion_ids=frozenset(completion_ids),
+                receipt_statuses=tuple(self._bridge._confirmed_receipts.items()),
+            ),
         )
         manager = await self._manager()
         assert manager.ctx is not None
@@ -120,13 +142,17 @@ class AcpHostToolScope:
             if excluded
             else projection.blocks
         )
-        projection._confirm(blocks)
+        if defer_confirmation is None:
+            projection._confirm(blocks)
+        else:
+            defer_confirmation(lambda: projection._confirm(blocks))
         if (memory := FileMemoryCapability.acp_prompt(self.context)) is not None:
             memory.arm(request, None if FILE_MEMORY_CAPABILITY_ID in excluded else blocks)
         return blocks
 
     async def reset_prompt_memory(self) -> None:
-        """Start a fresh memory view after opening a new conversation or losing peer context."""
+        """Reset the prompt evidence scoped to the peer's retained conversation."""
+        self._bridge._confirmed_receipts = {}
         if (memory := FileMemoryCapability.acp_prompt(self.context)) is not None:
             await memory.reset()
 
@@ -178,7 +204,12 @@ class AcpHostToolScope:
         ]
 
     async def _call(
-        self, params: dict[str, Any], anchor: str | None, *, anchor_verified: bool = False
+        self,
+        params: dict[str, Any],
+        anchor: str | None,
+        *,
+        anchor_verified: bool = False,
+        delivery: _AcpToolDelivery | None = None,
     ) -> dict[str, Any]:
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
@@ -208,6 +239,17 @@ class AcpHostToolScope:
         )
         token = _ACP_EXTERNAL_CALL.set((display_id, verified) if external else None)
         host_tool_token = _ACP_HOST_TOOL.set(True)
+        if delivery is not None:
+            receipts = self._bridge._confirmed_receipts
+
+            def confirm_receipt(receipt: tuple[str, str]) -> None:
+                key, status = receipt
+                receipts[key] = status
+                if len(receipts) > 128:
+                    del receipts[next(iter(receipts))]
+
+            delivery.on_receipt = confirm_receipt
+        delivery_token = _ACP_TOOL_DELIVERY.set(delivery)
         try:
             result = await manager.handle_call(
                 ToolCallPart(tool.name, arguments, tool_call_id=call_id),
@@ -220,6 +262,7 @@ class AcpHostToolScope:
         except UnexpectedModelBehavior:
             return _tool_result("The host could not complete the tool call.", error=True)
         finally:
+            _ACP_TOOL_DELIVERY.reset(delivery_token)
             _ACP_HOST_TOOL.reset(host_tool_token)
             _ACP_EXTERNAL_CALL.reset(token)
         if isinstance(result, ToolDenied):
@@ -313,10 +356,12 @@ class AcpHostToolBridge:
         self._capabilities = tuple(capabilities)
         self._toolsets = tuple(toolsets)
         self._scope: AcpHostToolScope | None = None
+        self._bound_context: Context | None = None
         self._turn_id: str | None = None
         self._tool_call_started = False
-        self._calls: set[asyncio.Task[dict[str, Any]]] = set()
+        self._calls: set[asyncio.Task[Any]] = set()
         self._active_names: dict[str, str | None] = {}
+        self._confirmed_receipts: dict[str, str] = {}
         self._tool_catalog: list[dict[str, Any]] = []
         self._advertised_tool_names: set[str] = set()
         self._token: str | None = None
@@ -336,6 +381,7 @@ class AcpHostToolBridge:
         if isinstance(context.deps, AgentContext):
             from a13n_harness.capabilities.codeact import CodeActCapability
             from a13n_harness.capabilities.interaction import AsyncUserInteractionCapability
+            from a13n_harness.capabilities.tool_execution import ToolExecutionCapability
             from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
             from a13n_harness.tools.client import ClientToolsCapability
             from a13n_harness.tools.invocation import ToolExecutionBoundaryCapability
@@ -343,7 +389,10 @@ class AcpHostToolBridge:
             from a13n_harness.toolsets.async_deferred import AsyncDeferredToolset
 
             selected = tuple(_build_run_capabilities(composition).values())
-            if any(isinstance(item, DynamicEnvironmentCapability | CodeActCapability) for item in selected) or (
+            if any(
+                isinstance(item, DynamicEnvironmentCapability | CodeActCapability | ToolExecutionCapability)
+                for item in selected
+            ) or (
                 context.deps.tool_execution is not None
                 and (
                     any(isinstance(item, AsyncUserInteractionCapability | ClientToolsCapability) for item in selected)
@@ -388,6 +437,7 @@ class AcpHostToolBridge:
             self._server_id = None
             self._tool_catalog = []
             self._advertised_tool_names.clear()
+            self._confirmed_receipts = {}
 
     @property
     def advertised_tool_names(self) -> frozenset[str]:
@@ -403,15 +453,21 @@ class AcpHostToolBridge:
         self._tool_catalog = await scope._describe_tools()
         self._advertised_tool_names.update(tool["name"] for tool in self._tool_catalog)
 
-    def _bind(self, scope: AcpHostToolScope, turn_id: str) -> None:
+    def _bind(self, scope: AcpHostToolScope, turn_id: str, *, revoked: asyncio.Event | None = None) -> None:
         self._require_scope(scope)
         if self._turn_id is not None:
             raise AcpError("acp_mcp_busy", "The host tool bridge already has an active turn.")
         self._tool_call_started = False
         self._scope, self._turn_id = scope, turn_id
+        self._bound_context = copy_context()
+        self._bound_context.run(_ACP_PROMPT_REVOKED.set, revoked if revoked is not None else asyncio.Event())
 
     def _revoke(self) -> None:
         self._scope = None
+        if self._bound_context is not None:
+            if (revoked := self._bound_context.get(_ACP_PROMPT_REVOKED)) is not None:
+                revoked.set()
+            self._bound_context = None
         for task in self._calls:
             if not task.cancelling():
                 task.cancel()
@@ -438,7 +494,14 @@ class AcpHostToolBridge:
         if isinstance(update, schema.ToolCallStart) or (name is not None and update.tool_call_id in self._active_names):
             self._active_names[update.tool_call_id] = name
 
-    async def _dispatch(self, method: str, params: dict[str, Any], call_id: str | None = None) -> dict[str, Any]:
+    async def _dispatch(
+        self,
+        method: str,
+        params: dict[str, Any],
+        call_id: str | None = None,
+        *,
+        delivery: _AcpToolDelivery | None = None,
+    ) -> dict[str, Any]:
         if method == "initialize":
             version = params.get("protocolVersion")
             return {
@@ -452,7 +515,12 @@ class AcpHostToolBridge:
             # Session initialization and active prompt discovery share the
             # same endpoint; a live Run's scope owns its current catalogue.
             scope = self._scope
-            tools = await scope._describe_tools() if scope is not None else self._tool_catalog
+            context = self._bound_context
+            tools = (
+                await self._run_bound_call(context, scope._describe_tools())
+                if scope is not None and context is not None
+                else self._tool_catalog
+            )
             self._advertised_tool_names.update(tool["name"] for tool in tools)
             return {"tools": tools}
         if method != "tools/call":
@@ -470,15 +538,22 @@ class AcpHostToolBridge:
                 matches = [key for key, active_name in self._active_names.items() if active_name in names]
             if len(matches) == 1:
                 call_id = matches[0]
-        task = asyncio.create_task(scope._call(params, call_id, anchor_verified=anchor_verified))
+        context = self._bound_context
+        assert context is not None
+        return await self._run_bound_call(
+            context, scope._call(params, call_id, anchor_verified=anchor_verified, delivery=delivery)
+        )
+
+    async def _run_bound_call[T](self, context: Context, call: Coroutine[Any, Any, T]) -> T:
+        task = asyncio.create_task(call, context=context.copy())
         self._calls.add(task)
         try:
             result = await task
-            if self._scope is not scope:
+            if self._bound_context is not context:
                 raise _inactive_host_tool_run()
             return result
         except asyncio.CancelledError:
-            if self._scope is not scope:
+            if self._bound_context is not context:
                 raise _inactive_host_tool_run() from None
             raise
         finally:
@@ -494,11 +569,14 @@ class AcpHostToolBridge:
         method: str,
         params: dict[str, Any],
         tool_call_id: str | None,
+        delivery: _AcpToolDelivery | None = None,
     ) -> schema.MessageMcpResponse:
         if self._server_id is None or server_id != self._server_id:
             raise RequestError.resource_not_found()
         try:
-            return schema.McpResultResponse(result=await self._dispatch(method, params, tool_call_id or None))
+            return schema.McpResultResponse(
+                result=await self._dispatch(method, params, tool_call_id or None, delivery=delivery)
+            )
         except RequestError as error:
             return schema.McpErrorResponse(error=schema.McpError.model_validate(error.to_error_obj()))
 
@@ -558,10 +636,16 @@ class AcpHostToolBridge:
         try:
             if message["method"] == "tools/call" and self._turn_id != turn_id:
                 raise _inactive_host_tool_run()
-            result = await self._dispatch(message["method"], params)
+            delivery = _AcpToolDelivery()
+            result = await self._dispatch(message["method"], params, delivery=delivery)
         except RequestError as exc:
             return _rpc_error(request_id, exc.code, str(exc), exc.data)
-        return web.json_response({"jsonrpc": "2.0", "id": request_id, "result": result})
+        response = web.json_response({"jsonrpc": "2.0", "id": request_id, "result": result})
+        await response.prepare(request)
+        await response.write_eof()
+        if result.get("isError") is False:
+            await delivery.commit()
+        return response
 
 
 def _rpc_error(request_id: Any, code: int, message: str, data: Any = None) -> web.Response:

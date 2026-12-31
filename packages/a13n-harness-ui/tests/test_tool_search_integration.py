@@ -241,7 +241,7 @@ async def test_openviking_tools_coexist_with_files_and_codeact_state(tmp_path, p
     path = _write_source(tmp_path)
     path.write_text(
         path.read_text().replace("[mcp-docs]", "[mcp-openviking]")
-        + "tools: {enable_codeact: false, enable_ask_user_question: false}\n"
+        + "tools: {enable_codeact: false, enable_ask_user_question: false, execution: {mode: inline}}\n"
     )
     agent_path = tmp_path / "agents/assistant.yaml"
     agent = yaml.safe_load(agent_path.read_text())
@@ -318,7 +318,7 @@ async def test_acp_session_mcp_prefix_disambiguates_host_and_sibling_sources(tmp
     assert [source.id for source in session_capabilities] == ["session-mcp.github", "session-mcp.GitHub"]
 
     path = _write_source(tmp_path)
-    path.write_text(path.read_text().replace("[mcp-docs]", "[mcp-github]"))
+    path.write_text(path.read_text().replace("[mcp-docs]", "[mcp-github]") + "tools: {execution: {mode: inline}}\n")
     agent_path = tmp_path / "agents/assistant.yaml"
     agent = yaml.safe_load(agent_path.read_text())
     agent.update(subagents=[], capabilities=[], harness_plugins=[])

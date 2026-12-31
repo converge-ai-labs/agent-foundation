@@ -4514,7 +4514,7 @@
   "Background compaction": "Background compaction",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.",
   "CodeAct execution": "CodeAct execution",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
   "Instance shell review override": "Instance shell review override",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.",

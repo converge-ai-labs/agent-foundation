@@ -275,3 +275,36 @@ def test_reset_replaces_patch_baselines_with_authoritative_snapshot() -> None:
         assert "Old attempt" in _source(renderer)
     finally:
         renderer.transcript.close()
+
+
+def test_terminal_renders_late_acp_host_receipt_as_handoff() -> None:
+    from a13n_stream_protocol.acp import AcpRunStream
+    from acp import schema
+
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    stream.update(schema.ToolCallStart(tool_call_id="call", title="Run code", name="mcp__harness-host__run_code"))
+    stream.update(schema.ToolCallProgress(tool_call_id="call", status="completed"))
+    receipt = {
+        "type": "tool_execution_receipt",
+        "execution_id": "exec-late",
+        "tool_name": "run_code",
+        "status": "running",
+        "header": "Tool notification · run_code · execution_id=exec-late · running",
+        "message": "Running in the background.",
+    }
+    stream.update(
+        schema.ToolCallProgress(
+            tool_call_id="call",
+            raw_output={"isError": False, "content": [{"type": "text", "text": json.dumps(receipt)}]},
+        )
+    )
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    renderer = StreamRenderer(Status())
+    try:
+        render_snapshot(renderer, fold)
+        renderer.transcript.render(100)
+        assert "execution handed off | exec-late" in _text(renderer.transcript)
+    finally:
+        renderer.transcript.close()

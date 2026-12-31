@@ -867,21 +867,25 @@ async def test_multimodal_session_steering_and_prompt_block_separation(tmp_path)
         ]
 
 
-async def test_stdio_mcp_forwarder_uses_isolated_script_without_package_import():
+async def test_stdio_mcp_forwarder_uses_isolated_script_without_package_import(reviewer_context):
     import json
     import subprocess
 
     from a13n_harness.acp import _stdio
+    from a13n_harness.capabilities import ToolExecutionCapability
 
     toolset: FunctionToolset[AgentContext] = FunctionToolset()
 
-    @toolset.tool_plain
+    @toolset.tool_plain(metadata={"a13n.tool-execution": "owned"})
     async def echo(value: str) -> str:
         return f"echo:{value}"
 
-    bridge = AcpHostToolBridge([], toolsets=[toolset])
-    deps = cast(AgentContext, SimpleNamespace(run_id="run-owner", thread_id="thread-owner"))
-    ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
+    from a13n_harness.tool_execution import ToolExecutionConfig, ToolExecutionRuntime
+
+    bridge = AcpHostToolBridge([ToolExecutionCapability(ToolExecutionConfig(mode="auto"))], toolsets=[toolset])
+
+    runtime = ToolExecutionRuntime()
+    ctx = RunContext(deps=replace(reviewer_context, tool_execution=runtime), model=TestModel(), usage=RunUsage())
     expected_script = str(Path(_stdio.__file__))
 
     async with asyncio.timeout(12), bridge._connection(), bridge.prepare(ctx) as scope:
@@ -921,7 +925,7 @@ async def test_stdio_mcp_forwarder_uses_isolated_script_without_package_import()
                 await proc.stdin.drain()
 
                 listed = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-                assert [tool["name"] for tool in listed["result"]["tools"]] == ["echo"]
+                assert "echo" in {tool["name"] for tool in listed["result"]["tools"]}
 
                 called = await rpc(
                     {
@@ -932,6 +936,9 @@ async def test_stdio_mcp_forwarder_uses_isolated_script_without_package_import()
                     }
                 )
                 assert called["result"] == {"content": [{"type": "text", "text": "echo:fast"}], "isError": False}
+
+                (record,) = await runtime.summarize(ctx.deps.thread_id)
+                assert record.delivery_acknowledged
 
                 proc.stdin.close()
                 await proc.stdin.wait_closed()
@@ -991,6 +998,8 @@ async def test_stdio_mcp_forwarder_uses_isolated_script_without_package_import()
                 assert await module_proc.stderr.read() == b""
         finally:
             await bridge._unbind()
+
+    assert await runtime.close() == ()
 
 
 async def test_request_permission_merges_prior_tool_call_metadata():

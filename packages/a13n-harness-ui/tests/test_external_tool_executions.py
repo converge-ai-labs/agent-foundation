@@ -809,14 +809,14 @@ async def test_questions_do_not_mount_outside_interactive_roots(tmp_path, monkey
     bind_model(monkeypatch, stream)
     config = (bot_configuration if role == "bot" else _write_configuration)(tmp_path)
     base_config = config.read_text()
-    config.write_text(base_config + "tools: {ask_user_question_mode: async}\n")
+    config.write_text(base_config + "tools: {ask_user_question_mode: async, execution: {mode: inline}}\n")
     async with open_harness_ui_app(
         settings(tmp_path), configuration_path=config, host_mode="webui", unattended=role == "unattended"
     ) as app:
         for mode in ("async", "sync"):
             catalogs.clear()
             if mode == "sync":
-                config.write_text(base_config + "tools: {ask_user_question_mode: sync}\n")
+                config.write_text(base_config + "tools: {ask_user_question_mode: sync, execution: {mode: inline}}\n")
                 await app.reload_configuration()
             if role == "bot":
                 bot = await ready(app)

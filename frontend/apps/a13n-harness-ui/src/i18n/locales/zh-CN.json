@@ -4463,7 +4463,7 @@
   "Background compaction": "后台压缩",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "为原生智能体在后台执行上下文压缩。关闭后仍保留同步压缩。",
   "CodeAct execution": "CodeAct 执行",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "允许原生智能体使用 run_code 等 CodeAct 工具。关闭后即使单个智能体启用了 CodeAct 也会被禁用。",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "允许智能体使用 run_code 等 CodeAct 工具。关闭后即使单个智能体启用了 CodeAct 也会被禁用。",
   "Instance shell review override": "实例级 Shell 审查覆盖",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "已启用（已为兼容模型配置 Guardian 审查），覆盖单个智能体的 Shell 审查规则。",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "已启用，使用审查模型 {{model}}，覆盖单个智能体的 Shell 审查规则。",

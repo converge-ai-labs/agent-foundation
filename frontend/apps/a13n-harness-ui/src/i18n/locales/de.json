@@ -4514,7 +4514,7 @@
   "Background compaction": "Kontextkomprimierung im Hintergrund",
   "Run context compaction in the background for native agents. Turning this off keeps synchronous compaction available.": "Komprimiert bei nativen Agents den Kontext im Hintergrund. Bei deaktivierter Option bleibt synchrone Komprimierung verfügbar.",
   "CodeAct execution": "CodeAct-Ausführung",
-  "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "Erlaubt nativen Agents CodeAct-Tools wie run_code. Beim Deaktivieren wird CodeAct auch für Agents abgeschaltet, die es aktiviert haben.",
+  "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.": "Erlaubt Agents CodeAct-Tools wie run_code. Beim Deaktivieren wird CodeAct auch für Agents abgeschaltet, die es aktiviert haben.",
   "Instance shell review override": "Instanzweite Shell-Prüfung",
   "Enabled (Guardian configured for compatible models). Overrides per-agent shell review rules.": "Aktiviert (Guardian für kompatible Modelle konfiguriert). Ersetzt die Shell-Prüfregeln einzelner Agents.",
   "Enabled using reviewer {{model}}. Overrides per-agent shell review rules.": "Mit Prüfer {{model}} aktiviert. Ersetzt die Shell-Prüfregeln einzelner Agents.",

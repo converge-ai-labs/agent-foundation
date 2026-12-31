@@ -159,6 +159,7 @@ class _NoticeBoundary:
     completion_ids: frozenset[str] = frozenset()
     result_call_ids: tuple[str, ...] = ()
     confirmations: list[tuple[ModelContextBlock | None, Callable[[], None]]] = field(default_factory=list)
+    receipt_statuses: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_request(cls, message: ModelRequest) -> _NoticeBoundary:

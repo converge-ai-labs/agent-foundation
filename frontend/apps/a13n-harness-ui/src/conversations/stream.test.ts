@@ -2475,6 +2475,75 @@ it("applies transient progress without advancing the suffix and clears it at sco
   expect(display.gap).toBe(false);
 });
 
+it("renders a late ACP Host receipt as background work, not a running call", () => {
+  const display = new FocusDisplay();
+  display.accept(snapshot(0));
+  display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
+  const call = "acp-run-code";
+  const receipt = {
+    type: "tool_execution_receipt",
+    execution_id: "exec-late",
+    tool_name: "run_code",
+    status: "running",
+    header: "Tool notification · run_code · execution_id=exec-late · running",
+    message: "Running in the background.",
+  };
+  display.accept(
+    toolFrame(
+      101,
+      1,
+      {
+        type: "TOOL_CALL_START",
+        toolCallId: call,
+        toolCallName: "run_code",
+      },
+      call,
+    ),
+  );
+  display.accept(
+    toolFrame(
+      102,
+      2,
+      { type: "TOOL_CALL_END", toolCallId: call },
+      call,
+      "completed",
+    ),
+  );
+  display.accept(
+    rawFrame(
+      103,
+      3,
+      {
+        type: "CUSTOM",
+        name: "a13n.acp.tool",
+        value: { toolCallId: call, hostTool: true, rawOutput: receipt },
+      },
+      {
+        changes: [
+          update(call, 3, "completed", {
+            set: {
+              result: JSON.stringify(receipt),
+              acp: { hostTool: true, status: "completed" },
+            },
+          }),
+        ],
+      },
+    ),
+  );
+  const block = display.blocks.get(call)!;
+  expect(
+    describeTool({ ...block, name: "run_code", live: true }),
+  ).toMatchObject({
+    phase: "Moved to background",
+    running: false,
+    executionReceipt: {
+      execution_id: "exec-late",
+      tool_name: "run_code",
+      status: "running",
+    },
+  });
+});
+
 it("preserves post-compaction acpContext across compact display snapshot replay", () => {
   const replayed = new FocusDisplay();
   replayed.accept(snapshot(0));

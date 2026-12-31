@@ -1443,7 +1443,7 @@ export function ResourceFields({
                 <SettingsSection variant="grouped" title={t("Tool execution")}>
                   <ChoiceField
                     label={t("Automatic background execution")}
-                    value={text(["tools", "execution", "mode"]) || "inline"}
+                    value={text(["tools", "execution", "mode"]) || "auto"}
                     options={[
                       { value: "inline", label: t("Shell only") },
                       { value: "auto", label: t("All eligible tools") },
@@ -1494,7 +1494,7 @@ export function ResourceFields({
                       controlId="tools-enable-codeact"
                       stackOnNarrow={false}
                       description={t(
-                        "Allow native agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
+                        "Allow agents to use CodeAct tools such as run_code. Turning this off disables CodeAct even for agents that enable it.",
                       )}
                     >
                       <Switch

@@ -7,7 +7,7 @@ With Host-held tool execution, a fast command returns its result; expiry or imme
 
 Do not reissue it.
 
-A Host-held execution delivers its result automatically when it finishes, even after your turn ends. Continue with other work meanwhile; wait or read output only when your next step needs it now. When only background work remains, you can end your turn and tell the user what still runs.
+A Host-held execution can finish after your turn ends. Its completion notice usually carries only status and the execution ID. Continue independent work; call `tool_execution_wait` or `tool_execution_result` when you need the retained result. When only background work remains, you can end your turn and tell the user what still runs.
 
 Recovery is best-effort; never assume missing commands succeeded or restart them automatically.
 
