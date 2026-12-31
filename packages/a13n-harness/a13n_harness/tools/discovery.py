@@ -84,7 +84,8 @@ class ToolDiscoveryCapability(AbstractCapability[AgentContext]):
         existing = ctx.deps._run_capability(_DISCOVERY_ID)
         if existing is not None:
             return existing
-        owner = ToolDiscoveryCapability()
+        owner_type = ToolDiscoveryCapability if ctx.realtime else _GraphToolDiscovery
+        owner = owner_type()
         owner._state = await ctx.deps.state.read(_DISCOVERY_ID, _DiscoveryState, version="1") or _DiscoveryState()
         owner._saved = owner._state.model_dump_json()
         ctx.deps._record_run_capability(_DISCOVERY_ID, owner)
@@ -135,16 +136,6 @@ class ToolDiscoveryCapability(AbstractCapability[AgentContext]):
                 self._unprepared_completions.append(completed)
             elif tool_identity(definition).tool_id == completed.tool_id:
                 await self._record_call(ctx, definition)
-
-    async def before_model_request(
-        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
-    ) -> ModelRequestContext:
-        for completed in self._unprepared_completions:
-            definition = ctx.tools.get(completed.name)
-            if definition is not None and tool_identity(definition).tool_id == completed.tool_id:
-                await self._record_call(ctx, definition)
-        self._unprepared_completions.clear()
-        return request_context
 
     async def _record_call(self, ctx: RunContext[AgentContext], tool_def: ToolDefinition) -> None:
         if not (
@@ -217,6 +208,18 @@ class ToolDiscoveryCapability(AbstractCapability[AgentContext]):
         selected_ids = {id(item) for item in selected}
         self._evicted = tuple(item for item in snapshot if id(item) not in selected_ids)
         return _discovery_messages(native, proxy, call_id), native
+
+
+class _GraphToolDiscovery(ToolDiscoveryCapability):
+    async def before_model_request(
+        self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
+    ) -> ModelRequestContext:
+        for completed in self._unprepared_completions:
+            definition = ctx.tools.get(completed.name)
+            if definition is not None and tool_identity(definition).tool_id == completed.tool_id:
+                await self._record_call(ctx, definition)
+        self._unprepared_completions.clear()
+        return request_context
 
 
 def _completed_deferred_tool(ctx: RunContext[AgentContext], part: ToolReturnPart) -> _CalledTool | None:

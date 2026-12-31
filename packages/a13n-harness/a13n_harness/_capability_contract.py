@@ -14,7 +14,7 @@ from pydantic_ai.capabilities import MCP, AbstractCapability, Instrumentation, R
 
 from a13n_harness._mcp_types import is_exact_mcp_server
 from a13n_harness.capabilities.browser import BROWSER_USE_CAPABILITY_ID, BrowserUseCapability
-from a13n_harness.capabilities.codeact import CODEACT_CAPABILITY_ID, CodeActCapability
+from a13n_harness.capabilities.codeact import CODEACT_CAPABILITY_ID, CodeActCapability, _GraphCodeAct
 from a13n_harness.capabilities.context import (
     FILE_CONTEXT_CAPABILITY_ID,
     HANDOFF_CAPABILITY_ID,
@@ -41,8 +41,13 @@ from a13n_harness.capabilities.lifecycle import (
     LifecycleEventCapability,
     _LifecycleEventActiveCapability,
 )
-from a13n_harness.capabilities.object_store import ObjectStoreCapability
-from a13n_harness.capabilities.skills import SKILLS_CAPABILITY_ID, SkillsCapability, _SkillsRunCapability
+from a13n_harness.capabilities.object_store import ObjectStoreCapability, _GraphObjectStore
+from a13n_harness.capabilities.skills import (
+    SKILLS_CAPABILITY_ID,
+    SkillsCapability,
+    _GraphSkillsRun,
+    _SkillsRunCapability,
+)
 from a13n_harness.capabilities.steering import STEERING_CAPABILITY_ID, SteeringCapability
 from a13n_harness.capabilities.subagents import (
     SUBAGENT_CAPABILITY_ID,
@@ -57,7 +62,7 @@ from a13n_harness.capabilities.tool_search import (
     _ToolSearchGroupCapability,
     _ToolSearchSurfaceCapability,
 )
-from a13n_harness.capabilities.video_url import VIDEO_URL_CAPABILITY_ID, VideoUrlCapability
+from a13n_harness.capabilities.video_url import VIDEO_URL_CAPABILITY_ID, VideoUrlCapability, _GraphVideoUrl
 from a13n_harness.capabilities.web import WEB_CAPABILITY_ID, WebCapability
 from a13n_harness.capabilities.working_state import (
     WORKING_STATE_CAPABILITY_ID,
@@ -85,10 +90,18 @@ from a13n_harness.models.structured_output import (
 from a13n_harness.objects import OBJECT_STORE_CAPABILITY_ID
 from a13n_harness.pricing import MODEL_COST_CAPABILITY_ID, AbstractModelCostCapability
 from a13n_harness.tools.client import CLIENT_TOOLS_CAPABILITY_ID, ClientToolsCapability
-from a13n_harness.tools.invocation import TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID, ToolExecutionBoundaryCapability
-from a13n_harness.tools.permissions import TOOL_PERMISSIONS_CAPABILITY_ID, ToolPermissionsCapability
+from a13n_harness.tools.invocation import (
+    TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID,
+    ToolExecutionBoundaryCapability,
+    _GraphToolExecutionBoundary,
+)
+from a13n_harness.tools.permissions import (
+    TOOL_PERMISSIONS_CAPABILITY_ID,
+    ToolPermissionsCapability,
+    _GraphToolPermissions,
+)
 from a13n_harness.tools.surface import TOOL_SURFACE_CAPABILITY_ID, ToolSurfaceCapability
-from a13n_harness.usage import USAGE_CAPABILITY_ID, UsageCapability, _RunUsageCapability
+from a13n_harness.usage import USAGE_CAPABILITY_ID, UsageCapability, _GraphRunUsage, _RunUsageCapability
 
 _DEFINITION_OWNERS: dict[str, tuple[type[AbstractCapability[AgentContext]], ...]] = {
     BROWSER_USE_CAPABILITY_ID: (BrowserUseCapability,),
@@ -405,37 +418,20 @@ def _validate_capability_source(
 def _validate_finalized_capability_provenance(ctx: RunContext[AgentContext]) -> None:
     """Reject protected Capability replacement after native for_run finalization."""
     provenance = ctx.deps._capability_provenance
+    # Keep declaration and build checks independent of the exact per-mode Run owners.
     expected = {
         **{
             owner_id: (types, provenance.definition_ids)
             for owner_id, types in _DEFINITION_OWNERS.items()
             if owner_id != WORKSPACE_OUTLINE_CAPABILITY_ID
         },
-        TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID: (
-            (ToolExecutionBoundaryCapability,),
-            None,
-        ),
-        MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID: (
-            (MessageIntegrityFilterCapability,),
-            None,
-        ),
-        VIDEO_URL_CAPABILITY_ID: (
-            (VideoUrlCapability,),
-            None,
-        ),
-        LIFECYCLE_EVENT_CAPABILITY_ID: (
-            (_LifecycleEventActiveCapability,),
-            None,
-        ),
+        TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID: ((ToolExecutionBoundaryCapability,), None),
+        MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID: ((MessageIntegrityFilterCapability,), None),
+        VIDEO_URL_CAPABILITY_ID: ((VideoUrlCapability,), None),
+        LIFECYCLE_EVENT_CAPABILITY_ID: ((_LifecycleEventActiveCapability,), None),
         _PREFIX_CAPTURE_ID: ((_PrefixCapture,), provenance.run_ids),
-        USAGE_CAPABILITY_ID: (
-            (_RunUsageCapability,),
-            None,
-        ),
-        MODEL_COST_CAPABILITY_ID: (
-            (AbstractModelCostCapability,),
-            None,
-        ),
+        USAGE_CAPABILITY_ID: ((_RunUsageCapability,), None),
+        MODEL_COST_CAPABILITY_ID: ((AbstractModelCostCapability,), None),
     }
     # Source admission permits custom protected IDs only for explicitly scoped
     # ToolSearch surfaces. Retain their provenance even if run binding drops one.
@@ -443,7 +439,7 @@ def _validate_finalized_capability_provenance(ctx: RunContext[AgentContext]) -> 
         expected[surface_id] = ((_ToolSearchSurfaceCapability,), provenance.definition_ids)
     video = ctx.capabilities.get(VIDEO_URL_CAPABILITY_ID)
     file_understanding = ctx.capabilities.get(FILE_UNDERSTANDING_CAPABILITY_ID)
-    if isinstance(video, VideoUrlCapability) and video.file_understanding:
+    if not ctx.realtime and isinstance(video, VideoUrlCapability) and video.file_understanding:
         expected[FILE_UNDERSTANDING_CAPABILITY_ID] = ((FileUnderstandingCapability,), None)
     elif file_understanding is not None:
         raise DefinitionError("File understanding requires its build-time policy.", code="capability_scope_invalid")
@@ -451,6 +447,35 @@ def _validate_finalized_capability_provenance(ctx: RunContext[AgentContext]) -> 
         FileUnderstandingCapability,
         *(capability_type for item in expected.values() for capability_type in item[0]),
     )
+    # Match reserved IDs against the original base types above even when a
+    # graph-specific subclass is required at its own ID below.
+    if ctx.realtime:
+        expected[SKILLS_CAPABILITY_ID] = ((_SkillsRunCapability,), provenance.definition_ids)
+        for graph_id in (
+            LIFECYCLE_EVENT_CAPABILITY_ID,
+            MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID,
+            HANDOFF_CAPABILITY_ID,
+            COMPACTION_CAPABILITY_ID,
+        ):
+            if graph_id in ctx.capabilities:
+                raise DefinitionError(
+                    "A graph-only Capability was bound to Live.",
+                    code="capability_scope_invalid",
+                    details={"capability_id": graph_id, "source": "run_finalized"},
+                )
+            del expected[graph_id]
+    else:
+        expected.update(
+            {
+                TOOL_EXECUTION_BOUNDARY_CAPABILITY_ID: ((_GraphToolExecutionBoundary,), None),
+                VIDEO_URL_CAPABILITY_ID: ((_GraphVideoUrl,), None),
+                USAGE_CAPABILITY_ID: ((_GraphRunUsage,), None),
+                CODEACT_CAPABILITY_ID: ((_GraphCodeAct,), provenance.definition_ids),
+                OBJECT_STORE_CAPABILITY_ID: ((_GraphObjectStore,), provenance.definition_ids),
+                TOOL_PERMISSIONS_CAPABILITY_ID: ((_GraphToolPermissions,), provenance.definition_ids),
+                SKILLS_CAPABILITY_ID: ((_GraphSkillsRun,), provenance.definition_ids),
+            }
+        )
     for capability_id, capability in ctx.capabilities.items():
         if capability.id is not None:
             _validate_capability_id(

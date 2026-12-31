@@ -65,7 +65,10 @@ from .test_computer_environment import COMPUTER_ACTIONS, Computer
 from .test_environment_core import _Binding
 from .test_live import _call, _collect, _Model
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 
 class _ScreenComputer(Computer):

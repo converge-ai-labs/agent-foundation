@@ -210,7 +210,8 @@ class FileMemoryCapability(_MemoryCatalogCapability):
                     "File memory has an incompatible run replacement.", code="capability_type_mismatch"
                 )
             return existing
-        replacement = _FileMemoryRun(self, ctx.deps)
+        owner_type = _FileMemoryRun if ctx.realtime else _GraphFileMemoryRun
+        replacement = owner_type(self, ctx.deps)
         ctx.deps._record_run_capability(FILE_MEMORY_CAPABILITY_ID, replacement)
         return replacement
 
@@ -272,17 +273,6 @@ class _FileMemoryRun(FileMemoryCapability):
         if ctx.deps is not self._context:
             raise DefinitionError("File memory cannot cross logical runs.", code="capability_scope_invalid")
         return self
-
-    async def after_model_request(
-        self,
-        ctx: RunContext[AgentContext],
-        *,
-        request_context: ModelRequestContext,
-        response: ModelResponse,
-    ) -> ModelResponse:
-        if self._first_input.is_own(ctx):
-            await self._reads.deliver()
-        return response
 
     async def wrap_model_context(
         self,
@@ -378,6 +368,19 @@ class _FileMemoryRun(FileMemoryCapability):
             )
             for name, content in contents
         )
+
+
+class _GraphFileMemoryRun(_FileMemoryRun):
+    async def after_model_request(
+        self,
+        ctx: RunContext[AgentContext],
+        *,
+        request_context: ModelRequestContext,
+        response: ModelResponse,
+    ) -> ModelResponse:
+        if self._first_input.is_own(ctx):
+            await self._reads.deliver()
+        return response
 
 
 @dataclass(slots=True)

@@ -22,6 +22,7 @@ from opentelemetry.trace import INVALID_SPAN, NoOpTracerProvider, Span, Status, 
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, Instrumentation
 from pydantic_ai.models.instrumented import InstrumentationSettings
 
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness._json import redact_json
 from a13n_harness._observation_validation import is_observation_scalar, is_utf8_text
 from a13n_harness._tool_observation import (
@@ -393,7 +394,7 @@ class _InstrumentationOwnershipCapability(AbstractCapability[Any]):
         return await handler()
 
 
-class _ModelRequestObservationCapability(AbstractCapability[Any]):
+class _ModelRequestObservationCapability(GraphOnlyCapability[Any]):
     """Mark the exact Pydantic-owned model span that may receive bounded enrichment."""
 
     def get_ordering(self) -> CapabilityOrdering:

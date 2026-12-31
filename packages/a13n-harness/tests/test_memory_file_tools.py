@@ -50,7 +50,7 @@ def _tools(
 
 
 def _ctx(call: str = "call-1", deps: AgentContext | None = None) -> RunContext[AgentContext]:
-    return cast(RunContext[AgentContext], SimpleNamespace(tool_call_id=call, deps=deps))
+    return cast(RunContext[AgentContext], SimpleNamespace(tool_call_id=call, deps=deps, realtime=False))
 
 
 async def _fails(call: Awaitable[object]) -> dict[str, Any]:

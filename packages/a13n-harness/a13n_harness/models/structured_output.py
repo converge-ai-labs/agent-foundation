@@ -8,11 +8,12 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic_ai import ModelMessage, ModelResponse, ModelSettings, RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import CapabilityOrdering
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.usage import RequestUsage
 
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness.context import AgentContext
 
 STRUCTURED_OUTPUT_AUTO_TOOL_CHOICE_CAPABILITY_ID = "a13n.model.structured-output-auto-tool-choice"
@@ -73,7 +74,7 @@ class StructuredOutputAutoToolChoiceModel(WrapperModel):
 
 
 @dataclass(init=False)
-class StructuredOutputAutoToolChoiceCapability(AbstractCapability[AgentContext]):
+class StructuredOutputAutoToolChoiceCapability(GraphOnlyCapability[AgentContext]):
     """Apply provider-only auto tool choice to tool-only output requests."""
 
     id = STRUCTURED_OUTPUT_AUTO_TOOL_CHOICE_CAPABILITY_ID

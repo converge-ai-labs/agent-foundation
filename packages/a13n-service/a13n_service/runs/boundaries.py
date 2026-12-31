@@ -16,7 +16,14 @@ from a13n_harness.capabilities import CompactionCapability, HandoffCapability
 from a13n_harness.capabilities.input import InputCapability
 from a13n_harness.model_context import ModelContextCoordinatorCapability
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ValidatedToolArgs, WrapRunHandler
+from pydantic_ai.capabilities import (
+    AbstractCapability,
+    CapabilityOrdering,
+    CombinedCapability,
+    Hooks,
+    ValidatedToolArgs,
+    WrapRunHandler,
+)
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 from pydantic_ai.tools import ToolDefinition
@@ -61,6 +68,14 @@ class Boundaries(AbstractCapability[AgentContext]):
         self.pending_live: Staged | None = None
         self.canonical_messages: Callable[[list[ModelMessage]], list[ModelMessage]] | None = None
         self.before_dispatch: Callable[[str], Awaitable[bool]] | None = None
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if not ctx.realtime:
+            return self
+        # Bound methods share the checkpoint queue, writer and lease with stage_live.
+        return Hooks(
+            id=self.id, ordering=self.get_ordering(), run=self.wrap_run, before_tool_execute=self.before_tool_execute
+        )
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(
@@ -220,6 +235,9 @@ class InputBoundary(AbstractCapability[AgentContext]):
     def __init__(self, boundaries: Boundaries, pending: Callable[[list[ModelMessage]], bool]) -> None:
         self.boundaries = boundaries
         self.pending = pending
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        return CombinedCapability([]) if ctx.realtime else self
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(

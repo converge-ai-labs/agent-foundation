@@ -17,7 +17,10 @@ from .test_connections import create
 from .test_connections import serve as serve_mcp
 from .test_realtime import ScriptedRealtimeProvider, create_voice_agent
 
-pytestmark = pytest.mark.anyio
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.filterwarnings("error:Capability .* implements .*which realtime sessions never call:UserWarning"),
+]
 
 
 @pytest.fixture(autouse=True)

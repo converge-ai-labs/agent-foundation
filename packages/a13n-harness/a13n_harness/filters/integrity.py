@@ -6,7 +6,7 @@ from copy import copy, deepcopy
 from dataclasses import dataclass
 
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import CapabilityOrdering
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -19,6 +19,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models import ModelRequestContext
 
+from a13n_harness._graph_only import GraphOnlyCapability
 from a13n_harness.content import replace_request_parts, request_parts
 from a13n_harness.context import AgentContext
 from a13n_harness.model_context import ModelContextCoordinatorCapability
@@ -27,7 +28,7 @@ MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID = "a13n.filter.message-integrity"
 
 
 @dataclass
-class MessageIntegrityFilterCapability(AbstractCapability[AgentContext]):
+class MessageIntegrityFilterCapability(GraphOnlyCapability[AgentContext]):
     """Drop orphan or duplicate ordinary tool results at the final request boundary."""
 
     id: str | None = MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID

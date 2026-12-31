@@ -51,6 +51,9 @@ class LiveMounts(AbstractModelContextCapability):
         self.principal, self.execution_authority = principal, authority
         self.environment, self.mounts, self.stack, self.recovery = environment, initial, stack, recovery
 
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractModelContextCapability:
+        return _LiveMountProjection(self) if ctx.realtime else self
+
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="outermost", wraps=(Recovery,))
 
@@ -110,3 +113,18 @@ class LiveMounts(AbstractModelContextCapability):
             )
         # A new immutable value is inherited by future tools. Already-started tasks keep their own scope.
         MOUNTS.set(self.mounts)
+
+
+class _LiveMountProjection(AbstractModelContextCapability):
+    id = LiveMounts.id
+
+    def __init__(self, owner: LiveMounts) -> None:
+        self.owner = owner
+
+    def get_ordering(self) -> CapabilityOrdering:
+        return self.owner.get_ordering()
+
+    async def wrap_model_context(
+        self, ctx: RunContext[AgentContext], request: ModelContextProjectionRequest, handler: ModelContextNext
+    ) -> ModelContextProjection:
+        return await self.owner.wrap_model_context(ctx, request, handler)

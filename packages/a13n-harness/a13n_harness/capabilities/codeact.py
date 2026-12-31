@@ -66,7 +66,8 @@ class CodeActCapability(AbstractModelContextCapability):
             if existing._context is not ctx.deps:
                 raise DefinitionError("CodeAct state cannot cross logical runs.", code="capability_scope_invalid")
             return existing
-        replacement = CodeActCapability(self.config, allow_owned_handoff=self.allow_owned_handoff)
+        owner_type = CodeActCapability if ctx.realtime else _GraphCodeAct
+        replacement = owner_type(self.config, allow_owned_handoff=self.allow_owned_handoff)
         replacement._context = ctx.deps
         replacement._state = CodeActRunState(replacement.config)
         replacement._stored_values = CodeActStateToolset(ctx.deps, replacement.config)
@@ -160,6 +161,25 @@ class CodeActCapability(AbstractModelContextCapability):
         # invokes before_model_request. Share one directory between both runners.
         return self.render_catalog(manager.tools, ctx=ctx)
 
+    async def _close(self) -> None:
+        state = self._state
+        self._state = None
+        if state is not None:
+            await state.close()
+
+    def _require_context(self, ctx: RunContext[AgentContext]) -> None:
+        if self._context is None:
+            raise DefinitionError("CodeAct run state is not bound.", code="capability_scope_invalid")
+        if ctx.deps is not self._context:
+            raise DefinitionError("CodeAct state cannot cross logical runs.", code="capability_scope_invalid")
+        owner = ctx.capabilities.get(CODEACT_CAPABILITY_ID)
+        if owner is not self:
+            raise DefinitionError(
+                "The finalized CodeAct Capability has incompatible identity.", code="capability_scope_invalid"
+            )
+
+
+class _GraphCodeAct(CodeActCapability):
     async def before_model_request(
         self,
         ctx: RunContext[AgentContext],
@@ -194,23 +214,6 @@ class CodeActCapability(AbstractModelContextCapability):
         if any(is_runner(call) for call in calls) and len(calls) != 1:
             raise ModelRetry("run_code or run_program must be the only executable tool call in a model response")
         return response
-
-    async def _close(self) -> None:
-        state = self._state
-        self._state = None
-        if state is not None:
-            await state.close()
-
-    def _require_context(self, ctx: RunContext[AgentContext]) -> None:
-        if self._context is None:
-            raise DefinitionError("CodeAct run state is not bound.", code="capability_scope_invalid")
-        if ctx.deps is not self._context:
-            raise DefinitionError("CodeAct state cannot cross logical runs.", code="capability_scope_invalid")
-        owner = ctx.capabilities.get(CODEACT_CAPABILITY_ID)
-        if owner is not self:
-            raise DefinitionError(
-                "The finalized CodeAct Capability has incompatible identity.", code="capability_scope_invalid"
-            )
 
 
 def refresh_codeact_catalog(

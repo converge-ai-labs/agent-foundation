@@ -291,9 +291,10 @@ async def test_accepted_input_is_retired_before_arbitrary_history_replacement():
         assert stream.pending_deferred_input.results.calls == {"call_client": "accepted"}
         # A helper uses the same dependencies but owns neither accepted input nor
         # the primary tool recovery boundary. Its unrelated history cannot consume it.
-        ctx = SimpleNamespace(deps=stream.context, run_id="helper", messages=[])
+        ctx = SimpleNamespace(deps=stream.context, run_id="helper", messages=[], realtime=False)
         sentinel = object()
-        assert await ToolExecutionBoundaryCapability().before_model_request(ctx, sentinel) is sentinel
+        boundary = await ToolExecutionBoundaryCapability().for_run(ctx)
+        assert await boundary.before_model_request(ctx, sentinel) is sentinel
         assert stream.pending_deferred_input is not None
         async for _ in stream:
             pass

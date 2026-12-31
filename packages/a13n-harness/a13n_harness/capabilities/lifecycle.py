@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic_ai import RunContext
 from pydantic_ai.agent import CallToolsNode, ModelRequestNode
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, CombinedCapability
 from pydantic_ai.exceptions import ModelContextWindowExceededError, ModelHTTPError, OutputTokenLimitExceeded
 from pydantic_ai.models import ModelRequestContext
 
@@ -35,6 +35,8 @@ class LifecycleEventCapability(AbstractCapability[AgentContext]):
     id = LIFECYCLE_EVENT_CAPABILITY_ID
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            return CombinedCapability([])
         existing = ctx.deps._run_capability(LIFECYCLE_EVENT_CAPABILITY_ID)
         if existing is not None:
             if not isinstance(existing, _LifecycleEventActiveCapability):
