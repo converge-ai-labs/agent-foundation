@@ -4,17 +4,19 @@ import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import pytest
 from a13n_harness.capabilities.browser import BrowserHumanControl, BrowserRuntimeChanged
 from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
 from a13n_service.infra.db import Storage, lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.http import etag
 from a13n_service.providers.browser.definition import ViewerGrant
 from a13n_service.runs.browsers import admission, control, execution, maintenance
 from a13n_service.runs.browsers import service as browsers
 from a13n_service.runs.browsers.delivery import handbacks
-from a13n_service.runs.browsers.schemas import BrowserViewer, RenewControl
+from a13n_service.runs.browsers.schemas import BrowserTakeover, BrowserViewer, RenewControl
 from a13n_service.runs.browsers.tables import (
     BrowserBlockedRow,
     BrowserRow,
@@ -79,15 +81,155 @@ async def renew(runtime, browser, *, generation=None, episode=None, seconds=300)
     )
 
 
-async def expire_claim(runtime, browser):
+async def expire_dispatch_and_claim(runtime, browser):
     async with transaction(runtime.storage) as session:
         row = await session.get_one(BrowserRow, browser["id"], with_for_update=True)
-        row.claim_until = await now(session) - timedelta(seconds=1)
+        row.control_due_at = row.claim_until = await now(session) - timedelta(seconds=1)
 
 
 async def read(runtime, browser):
     async with transaction(runtime.storage) as session:
         return await session.get_one(BrowserRow, browser["id"])
+
+
+@pytest.mark.parametrize("action", ["takeover", "handback"])
+async def test_inline_control_owns_intent_before_maintenance_can_claim(service, runs_kit, replica, monkeypatch, action):
+    supplier, browser = await setup(service, runs_kit)
+    runtime = service.runtime
+    workspace_id, browser_id = browser["workspace_id"], browser["id"]
+    await control.lifecycle.prepare(runtime, workspace_id, browser_id)
+    if action == "handback":
+        await command(service, runs_kit, browser_id, "takeover")
+
+    inline_ready, resume_inline = asyncio.Event(), asyncio.Event()
+    sweep_io, resume_sweep = asyncio.Event(), asyncio.Event()
+    reconcile, prepare = control.reconcile, control.lifecycle.prepare
+    dispatcher = maintenance.ControlMaintenance(replica())
+    operation = "ensure_viewer" if action == "takeover" else "revoke_viewer"
+    original = getattr(supplier, operation)
+
+    async def pause_prepare(*args, **kwargs):
+        inline_ready.set()
+        await resume_inline.wait()
+        return await prepare(*args, **kwargs)
+
+    async def pause_inline(owner, *args, **kwargs):
+        if owner is runtime:
+            inline_ready.set()
+            await resume_inline.wait()
+        await reconcile(owner, *args, **kwargs)
+
+    async def pause_sweep(*args, **kwargs):
+        if dispatcher.inflight:
+            sweep_io.set()
+            await resume_sweep.wait()
+        return await original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if action == "takeover":
+            patch.setattr(control.lifecycle, "prepare", pause_prepare)
+        else:
+            patch.setattr(control, "reconcile", pause_inline)
+        patch.setattr(supplier, operation, pause_sweep)
+        task = asyncio.create_task(command(service, runs_kit, browser_id, action))
+        try:
+            await asyncio.wait_for(inline_ready.wait(), 5)
+            pending = await read(runtime, browser)
+            assert pending.control == ("draining" if action == "takeover" else "returning")
+            await dispatcher()
+            if dispatcher.inflight:
+                await asyncio.wait_for(sweep_io.wait(), 5)
+            elif action == "takeover":
+                # A keepalive during readiness extends the intent without stealing its dispatch reservation.
+                renewed = await renew(dispatcher.runtime, browser, seconds=600)
+                assert renewed.control_expires_at > pending.control_expires_at
+                assert (await read(runtime, browser)).control_due_at == pending.control_due_at
+            resume_inline.set()
+            result = await asyncio.wait_for(task, 5)
+            assert result["control"] == ("human" if action == "takeover" else "automation")
+            assert not dispatcher.inflight
+        finally:
+            resume_inline.set()
+            resume_sweep.set()
+            await asyncio.gather(task, *dispatcher.inflight)
+    if action == "takeover":
+        row = await read(runtime, browser)
+        assert datetime.now(UTC) < row.control_due_at < pending.control_due_at
+        response = await service.client.post(
+            f"{service.api}/browsers/{browser_id}/handback", headers=runs_kit.if_match(result)
+        )
+        assert response.status_code == 200 and response.json()["control"] == "automation"
+
+
+async def test_ready_inspection_releases_waiting_takeover_before_claim_expires(service, runs_kit, replica, monkeypatch):
+    supplier, browser = await setup(service, runs_kit)
+    runtime, other = service.runtime, replica()
+    workspace_id, browser_id = browser["workspace_id"], browser["id"]
+    await control.lifecycle.prepare(runtime, workspace_id, browser_id)
+    entered, finish = asyncio.Event(), asyncio.Event()
+    original = supplier.inspect
+
+    async def inspect(*args):
+        entered.set()
+        await finish.wait()
+        return await original(*args)
+
+    monkeypatch.setattr(supplier, "inspect", inspect)
+    inspecting = asyncio.create_task(control.lifecycle.reconcile(other, workspace_id, browser_id, inspect_ready=True))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        taken = await command(service, runs_kit, browser_id, "takeover", lease_seconds=60)
+        pending = await read(runtime, browser)
+        assert taken["control"] == "draining" and not supplier.grants
+        assert pending.claim_until > pending.control_expires_at
+    finally:
+        finish.set()
+        await asyncio.wait_for(inspecting, 5)
+
+    dispatcher = maintenance.ControlMaintenance(other)
+    await dispatcher()
+    await asyncio.gather(*dispatcher.inflight)
+    assert (await read(runtime, browser)).control == "human"
+    response = await service.client.post(f"{service.api}/browsers/{browser_id}/viewer")
+    assert response.status_code == 200 and response.json()["episode"] == taken["episode"]
+
+
+@pytest.mark.parametrize(("step", "cancelled"), [("prepare", False), ("reconcile", False), ("reconcile", True)])
+async def test_inline_failure_releases_browser_dispatch_reservation(
+    service, runs_kit, replica, monkeypatch, step, cancelled
+):
+    _, browser = await setup(service, runs_kit)
+    runtime = service.runtime
+    workspace_id, browser_id = browser["workspace_id"], browser["id"]
+    await control.lifecycle.prepare(runtime, workspace_id, browser_id)
+    async with transaction(runtime.storage) as session:
+        actor = await principal_for(session, runtime.access, service.tenant.principal_id)
+        row = await session.get_one(BrowserRow, browser_id)
+        match = etag(row.id, row.version)
+
+    scope = anyio.CancelScope()
+
+    async def fail(*args, **kwargs):
+        if cancelled:
+            scope.cancel()
+            await anyio.lowlevel.checkpoint()
+        raise RuntimeError("dispatch interrupted before claiming provider I/O")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(control.lifecycle if step == "prepare" else control, step, fail)
+        with scope if cancelled else pytest.raises(RuntimeError, match="before claiming"):
+            await control.takeover(runtime, actor, workspace_id, browser_id, BrowserTakeover(), if_match=match)
+    assert scope.cancelled_caught == cancelled
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser_id)
+        current = await now(session)
+        assert row.control == "draining" and row.claim_id is None
+        assert row.control_due_at <= current + timedelta(seconds=control.maintenance_interval(runtime))
+        row.control_due_at = current
+    dispatcher = maintenance.ControlMaintenance(replica())
+    await dispatcher()
+    await asyncio.gather(*dispatcher.inflight)
+    assert (await read(runtime, browser)).control == "human"
 
 
 async def test_renew_http_is_monotonic_cycle_scoped_and_database_only(service, runs_kit, scripted_model, monkeypatch):
@@ -171,6 +313,7 @@ async def test_renew_wins_before_expiry_and_two_sweeps_share_one_ensure(
         grant.expires_at = row.control_expires_at
         row.viewer = control.lifecycle.protect(service.runtime, row, "viewer", grant.model_dump(mode="json"))
     renewed = await renew(other, browser, seconds=600)
+    before = await read(other, browser)
     entered, finish = asyncio.Event(), asyncio.Event()
     original, calls = supplier.ensure_viewer, []
 
@@ -185,6 +328,8 @@ async def test_renew_wins_before_expiry_and_two_sweeps_share_one_ensure(
     await dispatcher()
     try:
         await asyncio.wait_for(entered.wait(), 5)
+        claiming = await read(other, browser)
+        assert claiming.claim_id is not None and claiming.version == renewed.version
         other_dispatcher = maintenance.ControlMaintenance(other)
         await other_dispatcher()
         await asyncio.gather(*other_dispatcher.inflight)
@@ -195,7 +340,13 @@ async def test_renew_wins_before_expiry_and_two_sweeps_share_one_ensure(
     row = await read(other, browser)
     assert row.control == "human" and row.claim_id is None
     grant = BrowserViewer.model_validate(control.lifecycle.reveal(other, row, "viewer", row.viewer))
-    assert grant.expires_at == renewed.control_expires_at
+    assert grant.expires_at == renewed.control_expires_at and row.viewer != before.viewer
+    assert row.version == renewed.version and row.updated_at == renewed.updated_at
+    response = await service.client.post(
+        f"{service.api}/browsers/{browser['id']}/handback",
+        headers={"If-Match": etag(renewed.id, renewed.version)},
+    )
+    assert response.status_code == 200 and response.json()["control"] == "automation"
 
 
 async def test_late_ensure_cannot_reopen_after_another_replica_revokes(
@@ -217,7 +368,7 @@ async def test_late_ensure_cannot_reopen_after_another_replica_revokes(
         await asyncio.wait_for(entered.wait(), 5)
         before = await read(replica(), browser)
         assert before.control == "draining" and before.claim_id is not None and not supplier.connections
-        await expire_claim(replica(), browser)
+        await expire_dispatch_and_claim(replica(), browser)
         returned = await command(service, runs_kit, browser["id"], "handback")
         assert returned["control"] == "automation" and supplier.revoked and not supplier.grants
     finally:
@@ -254,9 +405,13 @@ async def test_replica_crash_recovers_claim_or_uncommitted_revoke(
         service.runtime.storage, "browser_handback", owner="before", limit=10, lease_seconds=60, max_attempts=12
     )
     monkeypatch.setattr(supplier, "revoke_viewer", original_revoke)
-    await expire_claim(replica(), browser)
-    await control.reconcile(replica(), browser["workspace_id"], browser["id"])
-    assert (await read(replica(), browser)).control == "automation" and not supplier.grants
+    assert row.control_due_at == row.claim_until
+    other = replica()
+    await expire_dispatch_and_claim(other, browser)
+    dispatcher = maintenance.ControlMaintenance(other)
+    await dispatcher()
+    await asyncio.gather(*dispatcher.inflight)
+    assert (await read(other, browser)).control == "automation" and not supplier.grants
     notices = await outbox.claim(
         service.runtime.storage, "browser_handback", owner="after", limit=10, lease_seconds=60, max_attempts=12
     )
@@ -338,8 +493,10 @@ async def test_out_of_order_ensure_uses_current_deadline_and_cannot_replace_newe
         await asyncio.wait_for(entered.wait(), 5)
         other = replica()
         renewed = await renew(other, browser, seconds=600)
-        await expire_claim(other, browser)
-        await control.reconcile(other, browser["workspace_id"], browser["id"])
+        await expire_dispatch_and_claim(other, browser)
+        dispatcher = maintenance.ControlMaintenance(other)
+        await dispatcher()
+        await asyncio.gather(*dispatcher.inflight)
     finally:
         finish.set()
         await taking
@@ -525,7 +682,7 @@ async def test_dispatcher_shutdown_cancels_owned_work_and_stops_admission(servic
         row.control = "draining"
     entered = asyncio.Event()
 
-    async def reconcile(*args):
+    async def reconcile(*args, **kwargs):
         entered.set()
         await asyncio.Event().wait()
 

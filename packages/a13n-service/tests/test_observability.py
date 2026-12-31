@@ -698,12 +698,14 @@ async def test_isolated_browser_and_desktop_calls_keep_outcomes_and_retry_cleanu
         monkeypatch.setattr(browsers, "maintain", call)
         await browsers.Maintenance(runtime)._one("workspace", "browser")
     elif workflow == "maintain_browser_control":
+        lease = current + browsers.control.claim_window(runtime)
+        row.control, row.status, row.control_due_at = "draining", "ready", lease
         monkeypatch.setattr(browsers.control, "reconcile", call)
-        monkeypatch.setattr(browsers, "transaction", session)
+        monkeypatch.setattr(browsers.control, "transaction", session)
         monkeypatch.setattr(browsers.lifecycle, "find", find)
-        monkeypatch.setattr(browsers, "now", now)
-        await browsers.ControlMaintenance(runtime)._one("workspace", "browser", 1, 2, current)
-        assert row.control_due_at > current  # Existing finally reschedules success and failure alike.
+        monkeypatch.setattr(browsers.control, "now", now)
+        await browsers.ControlMaintenance(runtime)._bounded_one("workspace", "browser", lease)
+        assert row.control_due_at == current + timedelta(seconds=browsers.control.maintenance_interval(runtime))
     else:
         row.control = "human"
         monkeypatch.setattr(desktop.control, "reconcile", call)
