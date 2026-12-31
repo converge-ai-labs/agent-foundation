@@ -23,6 +23,7 @@ from pydantic_ai.models import ModelRequestContext
 
 from a13n_harness._urls import require_audience_safe_url
 from a13n_harness.context import AgentContext
+from a13n_harness.errors import DefinitionError
 
 CONTENT_FILTER_CAPABILITY_ID = "a13n.filter.content"
 
@@ -53,6 +54,11 @@ class ContentFilterCapability(AbstractCapability[AgentContext]):
         elif not isinstance(configuration, ContentFilterConfiguration):
             configuration = ContentFilterConfiguration.model_validate(configuration, strict=True)
         self.configuration = configuration.model_copy(deep=True)
+
+    async def for_run(self, ctx: RunContext[AgentContext]) -> AbstractCapability[AgentContext]:
+        if ctx.realtime:
+            raise DefinitionError("ContentFilterCapability requires a graph Run.", code="live_capability_unsupported")
+        return self
 
     async def before_model_request(
         self,

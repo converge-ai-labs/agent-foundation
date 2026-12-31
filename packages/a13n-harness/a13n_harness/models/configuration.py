@@ -29,24 +29,27 @@ def validate_model_media(messages: list[ModelMessage], configuration: RunConfigu
             continue
         for part in message.parts:
             if isinstance(part, (UserPromptPart, ToolReturnPart)):
-                content = part.content
-                items = content if isinstance(content, (list, tuple)) else (content,)
-                for item in items:
-                    if not isinstance(item, FileUrl):
-                        continue
-                    if configuration.allowed_hosts is not None:
-                        configuration.authorize_url(item.url)
-                        # The SDK may download or forward URLs using a different transport,
-                        # including redirects. Hosts must materialize them as BinaryContent.
-                        raise RunError(
-                            "Restricted Runs require materialized media, not native media URLs.",
-                            code="model_media_url_unsupported",
-                        )
-                    if configuration.private_network_access == "deny" and item.force_download == "allow-local":
-                        raise RunError(
-                            "This Run does not allow native media downloads from private addresses.",
-                            code="model_media_url_unsupported",
-                        )
+                validate_media_content(part.content, configuration)
+
+
+def validate_media_content(content: object, configuration: RunConfiguration) -> None:
+    items = content if isinstance(content, (list, tuple)) else (content,)
+    for item in items:
+        if not isinstance(item, FileUrl):
+            continue
+        if configuration.allowed_hosts is not None:
+            configuration.authorize_url(item.url)
+            # The SDK may download or forward URLs using a different transport,
+            # including redirects. Hosts must materialize them as BinaryContent.
+            raise RunError(
+                "Restricted Runs require materialized media, not native media URLs.",
+                code="model_media_url_unsupported",
+            )
+        if configuration.private_network_access == "deny" and item.force_download == "allow-local":
+            raise RunError(
+                "This Run does not allow native media downloads from private addresses.",
+                code="model_media_url_unsupported",
+            )
 
 
 class _ConfiguredModel(WrapperModel):

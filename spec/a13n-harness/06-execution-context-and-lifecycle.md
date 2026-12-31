@@ -18,6 +18,8 @@ The Live entrypoint requires an explicit native `RealtimeModel`. Entering the as
 
 Native realtime sessions lack a data channel for the catalogs of tools defined below `operator` authority. Pydantic AI rejects those tools before session connection or when a deferred capability would load them. Use an agent without such tool definitions for Live.
 
+Live omits Handoff’s `summarize` tool and reminders. Resume a pending handoff in a graph Run first (`live_handoff_pending`): restoring it later would replace intervening Live history. Proxy ToolSearch, `ContentFilterCapability`, and `NativeImageGenerationCapability` require graph request or response processing and fail before connection (`live_capability_unsupported`). Live applies the same native Web permission checks and media URL restrictions to the resolved connection, seed, and tool results, including externally supplied results.
+
 Inline native approval handlers may wait, approve, reject, or supply external results. They retain current tool permissions and native cancellation. Live does not suspend a socket into an out-of-band `DeferredToolResume`; an unresolved approval or external call receives the native failed tool result. Interruption cancels speech, optionally truncating it at the Host's playback position; it does not undo tools, cancel the Harness Run, or terminate detached processes.
 
 ## Boundary

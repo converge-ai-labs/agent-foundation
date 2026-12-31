@@ -23,6 +23,7 @@ from pydantic_ai.native_tools import ImageGenerationTool
 from pydantic_ai.run import AgentRunResult
 
 from a13n_harness.context import AgentContext
+from a13n_harness.errors import DefinitionError
 from a13n_harness.events import _RunEventEmitter
 
 NativeImageSaver = Callable[[RunContext[AgentContext], FilePart], Awaitable[str]]
@@ -66,6 +67,10 @@ class NativeImageGenerationCapability(AbstractCapability[AgentContext]):
         )
 
     async def for_run(self, ctx: RunContext[AgentContext]) -> NativeImageGenerationCapability:
+        if ctx.realtime:
+            raise DefinitionError(
+                "NativeImageGenerationCapability requires a graph Run.", code="live_capability_unsupported"
+            )
         return replace(self)
 
     async def _save(self, ctx: RunContext[AgentContext], part: FilePart) -> TextPart:
