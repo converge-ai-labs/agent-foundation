@@ -1,6 +1,7 @@
 import { displayFixture } from "./conversations/test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expectWarning } from "../tests/expected-warnings";
 import {
   act,
   cleanup,
@@ -307,6 +308,7 @@ afterEach(() => {
 });
 
 it("recovers an ACP catalog read after peer invalidation without replaying stale option reads", async () => {
+  expectWarning("Sidebar read failed");
   await i18n.changeLanguage("en");
   localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
   vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
@@ -1348,6 +1350,9 @@ it("keeps App Home mounted through supporting tab changes and a failed setup ref
 });
 
 it("allows another login and logout if unsaved files keep the App document open", async () => {
+  const reload = vi
+    .spyOn(pageLifecycle, "reloadDocument")
+    .mockImplementation(() => {});
   function DirtyFile() {
     const files = useContext(FileBuffers);
     useEffect(() => {
@@ -1399,7 +1404,7 @@ it("allows another login and logout if unsaved files keep the App document open"
     );
     await screen.findByRole("heading", { name: "Log in to Harness UI" });
   }
-  // jsdom keeps the document alive when reload is requested.
+  // Keep the document alive when the browser would prompt about unsaved files.
   await logout();
   fireEvent.change(screen.getByLabelText("Instance API key"), {
     target: { value: "second-key" },
@@ -1408,6 +1413,7 @@ it("allows another login and logout if unsaved files keep the App document open"
   await screen.findByText("App with an unsaved file");
   await logout();
   expect(revocations).toEqual(["Bearer first-key", "Bearer second-key"]);
+  expect(reload).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])(
@@ -2559,7 +2565,7 @@ it("keeps streaming chat output and one sidebar recovery action when the listene
       }),
     );
   let failing = false;
-  const warn = vi.spyOn(console, "warn");
+  const warn = expectWarning("Sidebar read failed");
   const attempts: string[] = [];
   vi.stubGlobal(
     "fetch",

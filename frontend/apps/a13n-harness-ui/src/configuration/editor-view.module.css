@@ -1,0 +1,9 @@
+.host {
+  font-size: var(--harness-code-size, 12px);
+}
+
+@media (max-width: 640px) and (pointer: coarse) {
+  .host {
+    font-size: max(16px, var(--harness-code-size, 12px));
+  }
+}

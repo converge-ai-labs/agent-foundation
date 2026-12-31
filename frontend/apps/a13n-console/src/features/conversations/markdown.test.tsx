@@ -1,20 +1,36 @@
-import { render, screen } from "@testing-library/react";
+import { render as testingRender, screen } from "@testing-library/react";
+import { createInstance } from "i18next";
+import { type ReactNode } from "react";
+import { I18nextProvider } from "react-i18next";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { MarkdownContent } from "../../shared/markdown";
 
+const i18n = createInstance();
+await i18n.init({ lng: "en", resources: { en: { translation: {} } } });
+
+function English({ children }: { children: ReactNode }) {
+  return <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;
+}
+
+function render(node: ReactNode) {
+  return testingRender(node, { wrapper: English });
+}
+
 it.each([false, true])(
   "renders untrusted model Markdown safely with compact links %s",
   (compactLinks) => {
     const markup = renderToStaticMarkup(
-      <MarkdownContent
-        compactLinks={compactLinks}
-        text={
-          "<script>alert(1)</script>\n\n[bad](javascript:alert%281%29) [file](file:///tmp/report.md) [IDE](vscode://editor/file) [empty]()\n\n![report](https://example.com/tracker.png)\n\n**Result**"
-        }
-      />,
+      <English>
+        <MarkdownContent
+          compactLinks={compactLinks}
+          text={
+            "<script>alert(1)</script>\n\n[bad](javascript:alert%281%29) [file](file:///tmp/report.md) [IDE](vscode://editor/file) [empty]()\n\n![report](https://example.com/tracker.png)\n\n**Result**"
+          }
+        />
+      </English>,
     );
     expect(markup).not.toContain("<script");
     expect(markup).not.toContain("javascript:");

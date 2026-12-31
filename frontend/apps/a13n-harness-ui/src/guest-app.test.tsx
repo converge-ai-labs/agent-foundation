@@ -1,6 +1,7 @@
 import { displayFixture } from "./conversations/test-display-fixture";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectWarning } from "../tests/expected-warnings";
 import {
   act,
   cleanup,
@@ -650,6 +651,7 @@ it("reconciles a Project guest's uncertain New Chat by its reserved ID without a
 }, 10000);
 
 it("keeps a shared chat list after a refresh failure and gives only the read a Retry", async () => {
+  expectWarning("Sidebar read failed");
   permission = "prompt";
   scope = "project";
   const original = fetch;
@@ -719,6 +721,7 @@ it("keeps a shared chat list after a refresh failure and gives only the read a R
 it.each([false, true])(
   "preserves failed pagination after creating a chat (lost receipt: %s)",
   async (loseReceipt) => {
+    expectWarning("Sidebar read failed");
     scope = "project";
     permission = "prompt";
     const original = fetch;
@@ -801,6 +804,7 @@ it.each([false, true])(
 );
 
 it("keeps a shared pagination failure across the polling interval and retries only that cursor", async () => {
+  expectWarning("Sidebar read failed");
   scope = "project";
   const original = fetch;
   const cursors: (string | null)[] = [];
