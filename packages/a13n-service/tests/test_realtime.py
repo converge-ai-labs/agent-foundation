@@ -531,6 +531,17 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
             async with short_session(runtime.storage) as session:
                 actor = await principal_for(session, runtime.access, service.tenant.principal_id)
 
+            async def handback(takeover):
+                # The worker can register while maintenance is still granting control.
+                # Use the settled version of this episode, not the initial intent's ETag.
+                while (current := await control.get(runtime, actor, workspace, environment)).control == "draining":
+                    await asyncio.sleep(0.02)
+                assert current.control == "human"
+                assert (current.id, current.episode) == (takeover.id, takeover.episode)
+                await control.handback(
+                    runtime, actor, workspace, environment, if_match=etag(current.id, current.version)
+                )
+
             async def registered(episode):
                 async with asyncio.timeout(4):
                     while True:
@@ -570,7 +581,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
             await provider.connection.incoming.put(ResponseDone())
 
             assert not active_streams
-            await control.handback(runtime, actor, workspace, environment, if_match=etag(human.id, human.version))
+            await handback(human)
             async with asyncio.timeout(10):
                 while True:
                     sent = await provider.connection.outgoing.get()
@@ -616,7 +627,7 @@ async def test_live_desktop_over_split_worker_routes_frames_and_transient_overla
         items = await service.client.get(f"{service.api}/runs/{ticket['run_id']}/items", headers=headers)
         assert items.status_code == 200, items.text
         assert "a13n.desktop.overlay" not in items.text
-        await control.handback(runtime, actor, workspace, environment, if_match=etag(human.id, human.version))
+        await handback(human)
         async with asyncio.timeout(5):
             while True:
                 async with short_session(runtime.storage) as session:

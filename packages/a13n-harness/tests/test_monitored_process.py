@@ -1094,7 +1094,7 @@ async def test_native_exit_is_observable_before_tree_cleanup_and_output_completi
     async def delayed_cleanup(self, pid):
         cleanup_started.set()
         await cleanup_release.wait()
-        await original(self, pid)
+        return await original(self, pid)
 
     monkeypatch.setattr(LocalProcessManager, "_cleanup_group", delayed_cleanup)
     async with _bound_process_environment(tmp_path) as environment:

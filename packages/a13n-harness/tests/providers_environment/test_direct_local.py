@@ -176,7 +176,8 @@ async def test_process_group_cleanup_treats_permission_denial_as_terminal(
 
     def killpg(process_group: int, sent_signal: int) -> None:
         assert process_group == 123
-        signals.append(sent_signal)
+        if sent_signal:
+            signals.append(sent_signal)
         if sent_signal == denied_signal:
             raise PermissionError
 

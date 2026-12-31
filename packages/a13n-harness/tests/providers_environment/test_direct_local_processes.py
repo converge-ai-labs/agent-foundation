@@ -6,6 +6,7 @@ import asyncio
 import base64
 import os
 import shutil
+import signal
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -130,6 +131,32 @@ async def test_native_argv_unicode_stdin_stderr_and_exit(tmp_path: Path) -> None
         assert result.status.cleanup == "complete"
         assert result.output.stdout.inline == 'Unicode: 中文 "quoted"\n'.encode()
         assert result.output.stderr.inline == b"error"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
+@pytest.mark.parametrize("reaped", [True, False])
+async def test_group_cleanup_after_kill_preserves_root_exit_and_output(tmp_path, monkeypatch, reaped):
+    # The real root exits normally. Model a remaining descendant whose PID
+    # stays visible after SIGKILL until its new parent reaps it.
+    killed = False
+    probes = 0
+
+    def killpg(group, sig):
+        nonlocal killed, probes
+        if sig == signal.SIGKILL:
+            killed = True
+        elif sig == 0 and killed:
+            probes += 1
+            if reaped and probes == 2:
+                raise ProcessLookupError
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    async with _processes(tmp_path) as processes:
+        result = await processes.exec(_request("print('captured'); raise SystemExit(7)"))
+    assert result.status.exit_code == 7
+    assert result.output.stdout.inline == b"captured\n"
+    assert result.status.cleanup == ("complete" if reaped else "failed")
+    assert probes >= 2
 
 
 async def test_native_background_stdin_and_output(tmp_path: Path) -> None:
