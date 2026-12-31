@@ -247,6 +247,7 @@ export function ConnectionMenuItems({
     <>
       <AvailabilityConfirm
         connection={connection}
+        triggerNativeButton={false}
         trigger={
           <MenuItem closeOnClick={false}>
             <PowerIcon size={14} />
@@ -262,6 +263,7 @@ export function ConnectionMenuItems({
             ? "Show this connection in the default list again."
             : "Hide this connection from the default list. Agents and event subscriptions can keep using it.",
         )}
+        triggerNativeButton={false}
         triggerElement={
           <MenuItem closeOnClick={false}>
             {connection.archived ? (
@@ -316,6 +318,7 @@ export function ConnectionMenuItems({
                 ? "Cancel this authorization request? The previous authorization page will no longer connect this account."
                 : "a13n will stop using this connection and cancel any authorization in progress. Its settings will be kept. The result reports whether authorization was also removed from the provider.",
             )}
+            triggerNativeButton={false}
             triggerElement={
               <MenuItem closeOnClick={false} variant="destructive">
                 <ProhibitIcon size={14} />
@@ -353,9 +356,11 @@ export function ConnectionMenuItems({
 function AvailabilityConfirm({
   connection,
   trigger,
+  triggerNativeButton,
 }: {
   connection: Schema["Connection"];
   trigger: ReactElement;
+  triggerNativeButton?: boolean;
 }) {
   const client = useClient(),
     cache = useQueryClient(),
@@ -370,6 +375,7 @@ function AvailabilityConfirm({
       description={t(
         "This changes whether new agent calls can use the connection.",
       )}
+      triggerNativeButton={triggerNativeButton}
       triggerElement={trigger}
       action={async () => {
         data(

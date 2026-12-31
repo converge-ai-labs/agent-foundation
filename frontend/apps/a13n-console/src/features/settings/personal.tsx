@@ -108,6 +108,7 @@ function BrowserSessions() {
                 ? t("This signs you out of this browser.")
                 : t("That browser will need to sign in again.")
             }
+            triggerNativeButton={false}
             triggerElement={
               <MenuItem closeOnClick={false} variant="destructive">
                 <SignOutIcon size={14} />

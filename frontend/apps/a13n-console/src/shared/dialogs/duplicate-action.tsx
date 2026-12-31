@@ -46,6 +46,7 @@ export function DuplicateAction({
         }
         setOpen(next);
       }}
+      triggerNativeButton={false}
       trigger={
         <MenuItem closeOnClick={false}>
           <CopyIcon aria-hidden="true" />

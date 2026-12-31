@@ -258,6 +258,7 @@ function RecordActions({
             })
         }
         onSuccess={refresh}
+        triggerNativeButton={false}
         triggerElement={
           <MenuItem closeOnClick={false} variant="destructive">
             <TrashIcon size={14} aria-hidden="true" />

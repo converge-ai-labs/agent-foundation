@@ -207,6 +207,7 @@ export function AgentActions({
           config={revision.config}
           builtinInstructions={revision.builtin_instructions}
           version={revision.number}
+          triggerNativeButton={false}
           trigger={
             <MenuItem closeOnClick={false}>
               <DownloadSimpleIcon aria-hidden="true" />
@@ -219,6 +220,7 @@ export function AgentActions({
             subject={agent.name}
             title={t("Duplicate agent")}
             description={t("Create an independent agent from this version.")}
+            triggerNativeButton={false}
             triggerElement={
               <MenuItem closeOnClick={false}>
                 <CopyIcon aria-hidden="true" />
@@ -248,6 +250,7 @@ export function AgentActions({
               description={t(
                 "Archived agents leave the default list. Their history remains available.",
               )}
+              triggerNativeButton={false}
               triggerElement={
                 <MenuItem
                   closeOnClick={false}

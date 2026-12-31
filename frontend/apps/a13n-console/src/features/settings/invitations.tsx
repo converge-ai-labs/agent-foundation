@@ -100,6 +100,7 @@ export function Invitations({
                     <InvitationEditor
                       scope={scope}
                       invitation={item}
+                      triggerNativeButton={false}
                       triggerElement={
                         <MenuItem closeOnClick={false}>
                           <PaperPlaneTiltIcon size={14} />
@@ -112,6 +113,7 @@ export function Invitations({
                     subject={item.email}
                     title={t("Revoke invitation")}
                     description={t("The invitation link will stop working.")}
+                    triggerNativeButton={false}
                     triggerElement={
                       <MenuItem closeOnClick={false} variant="destructive">
                         <ProhibitIcon size={14} />
@@ -226,10 +228,12 @@ export function InvitationEditor({
   scope,
   invitation,
   triggerElement,
+  triggerNativeButton,
 }: {
   scope: MembershipScope;
   invitation?: Schema["Invitation"];
   triggerElement?: ReactElement;
+  triggerNativeButton?: boolean;
 }) {
   const { t } = useTranslation(),
     client = useClient(),
@@ -298,6 +302,7 @@ export function InvitationEditor({
           mutation.reset();
         }
       }}
+      triggerNativeButton={triggerNativeButton}
       trigger={
         triggerElement ?? (
           <Button variant="default" type="button">

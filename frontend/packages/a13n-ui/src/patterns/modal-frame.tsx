@@ -22,6 +22,7 @@ import { cn } from "../lib/utils";
 /** Resource forms share a title, a bounded scroll region, and action placement. */
 export function ModalFrame({
   trigger,
+  triggerNativeButton = true,
   title,
   description,
   closeLabel,
@@ -39,6 +40,8 @@ export function ModalFrame({
   ...props
 }: Omit<ComponentProps<typeof Dialog>, "children"> & {
   trigger?: ReactElement;
+  /** Use false when the trigger renders a non-button element, such as a menu item. */
+  triggerNativeButton?: boolean;
   initialFocus?: ComponentProps<typeof DialogPopup>["initialFocus"];
   finalFocus?: ComponentProps<typeof DialogPopup>["finalFocus"];
   /** Keep the form visible underneath a nested confirmation or error dialog. */
@@ -79,6 +82,7 @@ export function ModalFrame({
       {trigger && (
         <DialogTrigger
           render={trigger}
+          nativeButton={triggerNativeButton}
           data-a13n-dialog-open={open || present ? "" : undefined}
         />
       )}

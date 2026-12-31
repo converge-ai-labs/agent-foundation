@@ -86,12 +86,14 @@ export function ExportAgent({
   version,
   builtinInstructions,
   trigger,
+  triggerNativeButton,
 }: {
   agent: Schema["Agent"];
   config: AgentConfig;
   version: number;
   builtinInstructions?: string | null;
   trigger?: ReactElement;
+  triggerNativeButton?: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -101,6 +103,7 @@ export function ExportAgent({
     <ModalFrame
       open={open}
       onOpenChange={setOpen}
+      triggerNativeButton={triggerNativeButton}
       trigger={
         trigger ?? (
           <Button variant="ghost">

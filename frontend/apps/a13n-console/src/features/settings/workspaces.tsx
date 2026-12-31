@@ -41,6 +41,7 @@ export function Workspaces() {
               item.archived_at ? null : (
                 <DeleteWorkspace
                   workspace={item}
+                  triggerNativeButton={false}
                   triggerElement={
                     <MenuItem closeOnClick={false} variant="destructive">
                       <ArchiveIcon size={14} />
@@ -104,10 +105,12 @@ export function Workspaces() {
 export function DeleteWorkspace({
   workspace,
   triggerElement,
+  triggerNativeButton,
   onSuccess,
 }: {
   workspace: Schema["Workspace"];
   triggerElement?: ReactElement;
+  triggerNativeButton?: boolean;
   onSuccess?: () => void;
 }) {
   const client = useClient(),
@@ -118,6 +121,7 @@ export function DeleteWorkspace({
       title={t("Archive workspace")}
       description={t("The workspace becomes read-only. This cannot be undone.")}
       trigger={t("Archive workspace")}
+      triggerNativeButton={triggerNativeButton}
       triggerElement={triggerElement}
       triggerVariant="outline"
       danger
