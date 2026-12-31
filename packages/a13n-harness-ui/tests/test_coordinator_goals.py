@@ -189,28 +189,33 @@ async def test_waiting_goal_owner_commands_and_resumption(tmp_path: Path, monkey
             result = await app.wait_root_operation(submission.receipt_id, timeout_seconds=10)
             assert result.goal.status == "waiting" and result.goal.iteration == 0
             url = f"/api/threads/{lead.thread_id}"
-            upload = await api.post(url + "/attachments", params={"name": "draft.txt"}, content=b"Not yet submitted.")
-            assert upload.status_code in {200, 201}
-            attachment_id = upload.json()["attachment_id"]
-            files = app._thread_files.directory(lead.thread_id)
-            staged = files / "tmp" / "uploads" / attachment_id
-            assert staged.is_dir()
+            check_conflicts = action in {"cancel-first", "clear"}  # One case per auto-followup setting.
+            if check_conflicts:
+                upload = await api.post(
+                    url + "/attachments", params={"name": "draft.txt"}, content=b"Not yet submitted."
+                )
+                assert upload.status_code in {200, 201}
+                attachment_id = upload.json()["attachment_id"]
+                files = app._thread_files.directory(lead.thread_id)
+                staged = files / "tmp" / "uploads" / attachment_id
+                assert staged.is_dir()
             before = (await api.get(url)).json()
             digest = before["continuation_id"]
             assert before["thread"]["goal"]["status"] == "waiting"
-            for mode in ("goal", "worktree"):
-                conflict = await api.post(
-                    url + "/submit",
-                    json={"parts": ["Replace old Goal", {"attachment_id": attachment_id}], "mode": mode},
-                )
-                assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "goal_mode_conflict", (
-                    conflict.text
-                )
-            assert staged.is_dir() and not (files / "attachments" / attachment_id).exists()
-            assert (await api.get(url)).json()["thread"]["touched_at"] == before["thread"]["touched_at"]
             cancel_body = {"expected_continuation_id": digest}
-            stale = await api.post(url + "/cancel-goal", json={"expected_continuation_id": "0" * 64})
-            assert stale.status_code == 409
+            if check_conflicts:
+                for mode in ("goal", "worktree"):
+                    conflict = await api.post(
+                        url + "/submit",
+                        json={"parts": ["Replace old Goal", {"attachment_id": attachment_id}], "mode": mode},
+                    )
+                    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "goal_mode_conflict", (
+                        conflict.text
+                    )
+                assert staged.is_dir() and not (files / "attachments" / attachment_id).exists()
+                assert (await api.get(url)).json()["thread"]["touched_at"] == before["thread"]["touched_at"]
+                stale = await api.post(url + "/cancel-goal", json={"expected_continuation_id": "0" * 64})
+                assert stale.status_code == 409
 
             if action == "clear":
                 assert (await api.post(url + "/clear-context", json=cancel_body)).status_code == 200

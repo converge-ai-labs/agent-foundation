@@ -1,5 +1,6 @@
 """Default startup leaves execution-only dependencies unloaded in a fresh interpreter."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -8,10 +9,15 @@ from pathlib import Path
 import pytest
 
 
+def _startup_environment(tmp_path: Path) -> dict[str, str]:
+    env = dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"), str(tmp_path))
+    env["A13N_OFFICIAL_MODELS_AUTO_UPDATE"] = "0"
+    return env
+
+
 def _run_isolated(tmp_path: Path, script: str, *, blocked: tuple[str, ...]) -> None:
     env = {key: value for key, value in os.environ.items() if not key.startswith("OTEL_")}
-    env.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"), str(tmp_path)))
-    env["A13N_OFFICIAL_MODELS_AUTO_UPDATE"] = "0"
+    env.update(_startup_environment(tmp_path))
     result = subprocess.run(
         [sys.executable, "-I", "-c", script, *blocked],
         cwd=tmp_path,
@@ -128,7 +134,7 @@ asyncio.run(run())
 
 
 @pytest.mark.parametrize("resume", (False, True), ids=("new", "resume"))
-def test_idle_terminal_defers_execution_imports(tmp_path: Path, resume: bool) -> None:
+def test_idle_terminal_defers_execution_imports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resume: bool) -> None:
     (tmp_path / "config.yaml").write_text(
         'schema_version: "1"\ndefaults: {agent: agent-assistant}\n'
         "browser: {mode: disabled}\nprocess: {pricing_auto_update: false, update_check: false}\n"
@@ -143,29 +149,25 @@ def test_idle_terminal_defers_execution_imports(tmp_path: Path, resume: bool) ->
         'schema_version: "1"\nkind: agent\nid: agent-assistant\nname: Assistant\nmodel: model-primary\n'
     )
     if resume:
-        _run_isolated(
-            tmp_path,
-            """
-import asyncio
-import os
-from pathlib import Path
+        from a13n_harness_ui.app import open_harness_ui_app
+        from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
-from a13n_harness_ui.app import open_harness_ui_app
-from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+        async def seed_thread() -> str:
+            settings = HarnessUiSettings(
+                storage=StorageSettings(data_root=tmp_path / "state"), pricing_auto_update=False
+            )
+            async with open_harness_ui_app(
+                settings, configuration_path=tmp_path / "config.yaml", share_computer=False, instrumentation=None
+            ) as app:
+                return (await app.create_thread()).thread_id
 
-os.environ["STARTUP_TEST_API_KEY"] = "synthetic-local-unused"
-root = Path.cwd()
-
-async def seed():
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=root / "state"), pricing_auto_update=False)
-    async with open_harness_ui_app(settings, configuration_path=root / "config.yaml", share_computer=False) as app:
-        thread = await app.create_thread()
-        (root / "resume-id").write_text(thread.thread_id)
-
-asyncio.run(seed())
-""",
-            blocked=(),
-        )
+        with monkeypatch.context() as seed:
+            for name, value in _startup_environment(tmp_path).items():
+                seed.setenv(name, value)
+            seed.setenv("STARTUP_TEST_API_KEY", "synthetic-local-unused")
+            seed.chdir(tmp_path)
+            thread_id = asyncio.run(seed_thread())
+        (tmp_path / "resume-id").write_text(thread_id)
     _run_isolated(
         tmp_path,
         """
