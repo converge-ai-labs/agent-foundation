@@ -460,10 +460,8 @@ def test_normal_operation_rules_remain_inline_without_duplicate_reference_text()
             "Use `shell_wait` with your last returned `stdout.next_offset` and `stderr.next_offset` to wait boundedly and read the next available output page.",
         ),
         ("environment-shell", "Reads are non-consuming, so repeating the same offsets is safe."),
-        (
-            "environment-shell",
-            "A Host-held execution delivers its result automatically when it finishes, even after your turn ends.",
-        ),
+        ("environment-shell", "A Host-held execution can finish after your turn ends."),
+        ("environment-shell", "Its completion notice usually carries only status and the execution ID."),
         (
             "tool_search",
             "Unless the current inputs are already known, call `{describe_name}(group=..., tool=...)` with the returned exact identity.",

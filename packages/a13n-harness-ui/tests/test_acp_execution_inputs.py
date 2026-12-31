@@ -817,3 +817,47 @@ async def test_revoking_acp_prompt_closes_only_its_interaction_waiter():
         await inputs.respond({"downstream"}, view.request_id, McpInputResponse(action="accept", content={}))
         assert (await downstream).action == "accept"
         await inputs.close()
+
+
+async def test_outer_cancellation_propagates_while_joining_acp_revocation():
+    from a13n_harness_ui.acp_inputs import AcpInputs
+    from mcp.types import ElicitRequestFormParams
+
+    watching, joining, exited = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class PendingRevocation(asyncio.Event):
+        async def wait(self) -> bool:
+            watching.set()
+            try:
+                return await super().wait()
+            except asyncio.CancelledError:
+                joining.set()
+                # Keep the watcher in its cancellation cleanup until the outer task is cancelled.
+                await asyncio.Future()
+                raise
+            finally:
+                exited.set()
+
+    async def changed(_thread_id):
+        pass
+
+    inputs = Inputs(changed)
+    revoked = PendingRevocation()
+    acp = AcpInputs(inputs, "acp", "agent", lambda: None, prompt_revocation=lambda: revoked)
+    params = ElicitRequestFormParams(message="Confirm", requestedSchema={"type": "object", "properties": {}})
+    waiter = asyncio.create_task(acp.request(params, "host-call"))
+    try:
+        async with asyncio.timeout(5):
+            await watching.wait()
+            (view,) = inputs.requests({"acp"})
+            await inputs.respond({"acp"}, view.request_id, McpInputResponse(action="accept", content={}))
+            await joining.wait()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert exited.is_set()
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+        await inputs.close()
