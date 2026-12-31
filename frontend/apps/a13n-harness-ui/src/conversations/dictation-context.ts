@@ -3,6 +3,7 @@ import type { ReplyQuote } from "./reply-quote";
 
 export type DictationTarget = {
   words: number;
+  streaming?: boolean;
   title?: string;
   threadId?: string;
   projectId?: string;

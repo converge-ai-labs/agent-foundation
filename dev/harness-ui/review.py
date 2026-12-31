@@ -876,7 +876,27 @@ async def serve(
         await asyncio.sleep(3)
         return DictationResult(text="Add a regression test for dictation.")
 
+    fixture_segments = (
+        "Please review how the checkout form handles a second click while the first request is pending.",
+        "Keep the customer\u2019s input if checkout fails, and explain when it\u2019s safe to try again.",
+        "Add a regression test that confirms only one order is created.",
+    )
+    next_segment = 0
+
+    async def recognize_segment(*args, **kwargs):
+        nonlocal next_segment
+        text = fixture_segments[next_segment % len(fixture_segments)]
+        next_segment += 1
+        await asyncio.sleep(1)
+        return text
+
+    async def polish_segments(request, transcript, *args, **kwargs):
+        await asyncio.sleep(3)
+        return DictationResult(text=transcript)
+
     app_module.HarnessUiApp._transcribe_subscription = subscription_dictation
+    app_module.recognize_subscription = recognize_segment
+    app_module.polish_subscription = polish_segments
     settings = HarnessUiSettings(storage=StorageSettings(data_root=root / "data"), pricing_auto_update=False)
 
     async def review_chat(app: app_module.HarnessUiApp, title: str, project: str, *prompts: str) -> None:

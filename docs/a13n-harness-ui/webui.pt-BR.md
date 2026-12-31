@@ -137,6 +137,8 @@ Abra **Atividade** no cabeçalho da conversa. Quando houver referências, o cabe
 2. Clique no microfone no campo de mensagem ou em um comentário de **Adicionar à conversa**, fale e clique em **Parar**.
 3. A transcrição final entra na posição do cursor sem envio automático. A captura pelo microfone exige `localhost` ou HTTPS.
 
+Com uma **assinatura Codex**, o texto das gravações mais longas aparece enquanto você fala. Se um trecho do áudio falhar, selecione **Tentar novamente**. Após parar a gravação, selecione **Usar original** para inserir a transcrição sem esperar pela revisão. Quando os controles de ditado estão em foco, **Enter** encerra a gravação e **Esc** cancela o ditado.
+
 ## Leia sua caixa de entrada
 
 A **Caixa de entrada** reúne entregas solicitadas, marcos importantes e avisos de decisão de várias conversas. Para um item em **Precisa de você**, abra a conversa de origem e responda à pergunta estruturada ou envie uma mensagem lá.

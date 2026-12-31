@@ -1926,6 +1926,7 @@ function ConversationContent({
     !guest && selectors.data?.dictation
       ? {
           words: selectors.data.dictation.context_words ?? 2000,
+          streaming: selectors.data.dictation.backend === "codex",
           reader,
           title: thread?.title ?? "",
           threadId,

@@ -158,6 +158,8 @@ from a13n_harness_ui.configuration.models import (
     ModelResource,
     PairedDeviceAuthentication,
     ProjectResource,
+    SubscriptionGroupMember,
+    SubscriptionGroupResource,
     WebUiShortcutsConfiguration,
 )
 from a13n_harness_ui.configuration.mutation import validate_configuration_source
@@ -316,9 +318,16 @@ from a13n_harness_ui.connectors.models import Instance, SetupCommand, SetupSnaps
 from a13n_harness_ui.connectors.runtime import Connectors
 from a13n_harness_ui.connectors.sdk import Definition as ConnectorDefinition
 from a13n_harness_ui.dictation import (
+    DictationChunkInput,
+    DictationChunkResult,
+    DictationContext,
+    DictationFinalizeInput,
     DictationInput,
     DictationReference,
     DictationResult,
+    decode_audio,
+    polish_subscription,
+    recognize_subscription,
     transcribe_audio,
     transcribe_subscription,
 )
@@ -942,7 +951,53 @@ class HarnessUiApp:
             model, recipe = await self._utility_model(source, model_id, request.thread_id or "dictation")
             return DictationResult(text=await transcribe_audio(request, model, recipe.settings, reference=reference))
 
-    async def _dictation_reference(self, request: DictationInput, source: LoadedHarnessUiConfiguration) -> str:
+    async def transcribe_dictation_chunk(self, request: DictationChunkInput) -> DictationChunkResult:
+        async with self._operation():
+            source = await self._codex_dictation_source()
+            group = self._dictation_group(source)
+            try:
+                text = await recognize_subscription(
+                    decode_audio(request),
+                    group,
+                    self.subscription_accounts,
+                    self.subscription_usage,
+                    source.document.dictation.codex.model,
+                    configuration=source.document.run_configuration,
+                )
+            except ModelResolutionError as error:
+                raise HarnessUiError(str(error), code=error.code) from None
+            return DictationChunkResult(text=text)
+
+    async def finalize_dictation(self, request: DictationFinalizeInput) -> DictationResult:
+        async with self._operation():
+            source = await self._codex_dictation_source()
+            transcript = request.transcript.strip()
+            if not transcript:
+                return DictationResult(text="")
+            group = self._dictation_group(source)
+            workspace = ""
+            if source.document.dictation.context_words:
+                workspace = await self._dictation_reference(request, source)
+            elif request.focus_names:
+                request = request.model_copy(update={"focus_names": []})
+            return await polish_subscription(
+                request,
+                transcript,
+                group,
+                self.subscription_accounts,
+                self.subscription_usage,
+                source.document.dictation.codex.model,
+                configuration=source.document.run_configuration,
+                workspace=workspace,
+            )
+
+    async def _codex_dictation_source(self) -> LoadedHarnessUiConfiguration:
+        source = await self._configurations.current()
+        if source is None or source.document.dictation.backend != "codex":
+            raise HarnessUiError("Select Codex subscription in Dictation settings.", code="dictation_unconfigured")
+        return source
+
+    async def _dictation_reference(self, request: DictationContext, source: LoadedHarnessUiConfiguration) -> str:
         global_guidance = _global_guidance(source)
         project = root = project_guidance = ""
         roots: tuple[str, ...] = ()
@@ -1286,15 +1341,7 @@ class HarnessUiApp:
                 if exc.code not in {"thread_metadata_conflict", "thread_missing"}:
                     raise
 
-    async def _transcribe_subscription(
-        self,
-        request: DictationInput,
-        source: LoadedHarnessUiConfiguration,
-        *,
-        reference: DictationReference | None,
-    ) -> DictationResult:
-        from a13n_harness_ui.configuration.models import SubscriptionGroupMember, SubscriptionGroupResource
-
+    def _dictation_group(self, source: LoadedHarnessUiConfiguration) -> SubscriptionGroupResource:
         options = source.document.dictation.codex
         group = source.subscription_groups.get(options.group or "codex-default")
         if options.account:
@@ -1315,14 +1362,24 @@ class HarnessUiApp:
             raise HarnessUiError(
                 "Codex subscription Models cannot enforce Run allowed hosts.", code="model_configuration_unsupported"
             )
+        return group
+
+    async def _transcribe_subscription(
+        self,
+        request: DictationInput,
+        source: LoadedHarnessUiConfiguration,
+        *,
+        reference: DictationReference | None,
+    ) -> DictationResult:
+        group = self._dictation_group(source)
         try:
             return await transcribe_subscription(
                 request,
                 group,
                 self.subscription_accounts,
                 self.subscription_usage,
-                options.model,
-                configuration=configuration,
+                source.document.dictation.codex.model,
+                configuration=source.document.run_configuration,
                 reference=reference,
             )
         except ModelResolutionError as error:
