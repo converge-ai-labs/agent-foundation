@@ -103,7 +103,7 @@ async def test_unavailable_ref_is_not_forwarded_to_backend(tool, args, backend_m
         "dispatch": "not_dispatched",
         "verification": "unverified",
         "reason": "reference_unavailable",
-        "message": "Obtain a fresh browser_observe result for this browser.",
+        "message": "Observe this browser again to obtain fresh references.",
     }
     getattr(backend, backend_method).assert_not_called()
 
@@ -220,8 +220,8 @@ async def test_human_takeover_errors_are_tool_results_and_do_not_crash_the_run()
         assert "Human control" in (result.return_value if isinstance(result, ToolReturn) else result)
 
 
-@pytest.mark.parametrize("grouped", [False, True])
-async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
+@pytest.mark.parametrize("presentation", ["direct", "partial", "grouped"])
+async def test_browser_tools_compose_in_the_native_harness_model_loop(presentation):
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
     from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -237,10 +237,13 @@ async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
         nonlocal calls
         calls += 1
         names = {tool.name for tool in info.function_tools}
-        assert ("browser_observe" in names) is (not grouped)
+        assert ("browser_observe" in names) is (presentation != "grouped")
+        assert ("browser_act" in names) is (presentation == "direct")
+        assert info.instructions.count("<tool-name>browser</tool-name>") == 1
+        assert info.instructions.count("Never repeat an uncertain mutation") == 1
 
         def call(name, arguments, call_id):
-            if grouped:
+            if name not in names:
                 arguments = {"group": "browser", "tool": name, "arguments": arguments}
                 name = "call_tool"
             return {0: DeltaToolCall(name=name, json_args=json.dumps(arguments), tool_call_id=call_id)}
@@ -254,13 +257,17 @@ async def test_browser_tools_compose_in_the_native_harness_model_loop(grouped):
         yield "Done"
 
     browser = BrowserUseCapability()
+    assert browser.id is not None
+    selection = ToolSearchSelection(
+        "Browser",
+        capabilities=(browser,),
+        tools={browser.id: frozenset({"browser_act"})} if presentation == "partial" else {},
+    )
     executable = HarnessBuilder().build(
         AgentSpec(),
         model=FunctionModel(stream_function=model),
         capabilities=(browser,),
-        tool_search=ToolSearchPlan(groups={"browser": ToolSearchSelection("Browser", capabilities=(browser,))})
-        if grouped
-        else None,
+        tool_search=ToolSearchPlan(groups={"browser": selection}) if presentation != "direct" else None,
         output_type=str,
     )
     result = await executable.run("Click Continue", bindings=RunBindings.embedded(browser_backend=backend))
@@ -391,7 +398,7 @@ async def test_human_control_waits_without_polling_or_replaying_the_pending_acti
     backend.interact.assert_awaited_once()
     backend.observe.assert_not_awaited()
     released.set()
-    assert "fresh browser_observe" in await pending
+    assert "Observe the browser again" in await pending
     backend.interact.assert_awaited_once()  # No silent replay of the pre-takeover action.
     assert "Signed in" in await tools["browser_observe"].function_schema.call({}, None)
 
@@ -443,7 +450,7 @@ async def test_reused_definition_resolves_each_run_backend_and_resets_references
                 "dispatch": "not_dispatched",
                 "verification": "unverified",
                 "reason": "reference_unavailable",
-                "message": "Obtain a fresh browser_observe result for this browser.",
+                "message": "Observe this browser again to obtain fresh references.",
             }
         if calls in (1, 6):
             yield {0: DeltaToolCall(name="browser_observe", json_args="{}", tool_call_id=str(calls))}
@@ -863,7 +870,7 @@ async def test_programming_envelope_preserves_user_values_and_runtime_recovery(t
     assert response == {
         "ok": False,
         "dispatch": "not_dispatched",
-        "error": "Browser runtime changed. The action was not dispatched. List browser_tabs or use browser_observe afresh.",
+        "error": "Browser runtime changed. The action was not dispatched. List tabs or observe the browser again.",
     }
     assert not state.tabs
 

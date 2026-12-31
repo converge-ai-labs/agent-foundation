@@ -17,7 +17,7 @@ BLOCKED = (
 )
 HANDBACK = (
     "Browser human control ended. This Thread requested a handback reminder. "
-    "No blocked action was replayed. Obtain a fresh browser_observe result before continuing any "
+    "No blocked action was replayed. Observe the browser again before continuing any "
     "still-relevant browser work. This notice does not resume a previous Goal or its budget."
 )
 

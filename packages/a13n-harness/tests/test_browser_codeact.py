@@ -254,6 +254,9 @@ async def test_grouped_browser_tools_remain_callable_through_existing_proxy(back
         if calls == 1:
             assert "`call_tool`" in info.instructions
             assert "`browser_read`" not in info.instructions
+            assert "browser_read" not in {tool.name for tool in info.function_tools}
+            assert "Browser tools operate the Host browser" in info.instructions
+            assert "Never repeat an uncertain mutation" in info.instructions
             yield {
                 0: DeltaToolCall(
                     name="run_code",

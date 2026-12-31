@@ -1061,7 +1061,7 @@ class Chromium:
         if page.dialog:
             page.requires_observation = False
             page.revision = secrets.token_hex(12)
-            hint = " Use browser_dialog(action='inspect') for full details."
+            hint = " Use the browser_dialog operation with action='inspect' for full details."
             summary = field_text(await self.dialog(page, "inspect"), OBSERVATION_BUDGET - len(hint))
             return BrowserObservation(summary + hint, page.revision, ())
         frames, entries = await self.semantic(page, query)
@@ -1384,7 +1384,7 @@ class Chromium:
                 )
                 self.reference(page, target, revision)
                 if valid == "file":
-                    raise BrowserError("Use browser_files(action='upload') to select files.")
+                    raise BrowserError("Use the browser_files operation with action='upload' to select files.")
                 if valid == "invalid":
                     raise BrowserError("Fill received an invalid native date/time value. No value set.")
                 if valid in ("date", "time", "datetime-local", "month", "week"):

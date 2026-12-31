@@ -166,7 +166,7 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
         expires_at: AwareDatetime | None = None,
         max_lateness_seconds: Lateness | None = None,
     ) -> dict[str, JsonValue]:
-        """Edit, pause, or resume an instance Schedule using its version from list_schedules.
+        """Edit, pause, or resume an instance Schedule. List schedules to get its current version.
 
         An interval needs max_runs or expires_at when edited or resumed. To pause without editing,
         supply only schedule_id, expected_version, and state='paused'.
@@ -210,7 +210,7 @@ class ScheduleCapability(AbstractCapability[AgentContext]):
     async def delete_schedule(
         self, schedule_id: str, expected_version: Annotated[int, Field(gt=0)]
     ) -> dict[str, JsonValue]:
-        """Delete an idle Schedule using its version from list_schedules.
+        """Delete an idle Schedule. List schedules to get its current version.
 
         A scheduled Run can request deletion of its own Schedule; cleanup waits for it to settle.
         """
