@@ -401,24 +401,6 @@ class ScheduleRepository:
                 is not None
             )
 
-    async def for_agent(self, thread_id: str) -> tuple[ScheduleView, ...]:
-        async with short_session(self._sessions) as session:
-            return tuple(
-                _view(row)
-                for row in await session.scalars(
-                    select(S)
-                    .where(
-                        S.delete_requested_at.is_(None),
-                        or_(
-                            S.target_thread_id == thread_id,
-                            (S.created_by_thread_id == thread_id) & (S.target_mode == "new_thread"),
-                        ),
-                    )
-                    .order_by(S.created_at.desc(), S.schedule_id.desc())
-                    .limit(100)
-                )
-            )
-
     @staticmethod
     def _check_capacity(session: Session, row: ScheduleRecord) -> None:
         remaining = select(func.count()).select_from(S).where(S.status == "enabled", S.schedule_id != row.schedule_id)
@@ -731,12 +713,22 @@ class ScheduleRepository:
             )
 
     async def request_delete(
-        self, schedule_id: str, *, now: datetime, stop_active: bool = False, self_delete: bool = False
+        self,
+        schedule_id: str,
+        *,
+        now: datetime,
+        expected_version: int | None = None,
+        stop_active: bool = False,
+        self_delete: bool = False,
     ) -> str | None:
         async with checkpoint_lock(self._root, schedule_id), transaction(self._sessions) as session:
             row = await session.get(S, schedule_id)
             if row is None:
                 raise _missing()
+            if expected_version is not None and row.version != expected_version:
+                raise ScheduleError(
+                    "This Schedule changed. Reload it before deleting.", code="schedule_version_conflict"
+                )
             unfinished = await session.run_sync(self._unfinished, schedule_id)
             if unfinished is not None and not (stop_active or self_delete):
                 raise ScheduleError(

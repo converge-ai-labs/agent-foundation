@@ -52,6 +52,8 @@ Bot 可以直接访问所有已配置 Project 的 Environment，无需仅为访�
 
 Bot 通过 `bot/HEARTBEAT.md` 管理周期检查。每次 heartbeat 都会提示 Bot 按需读取当前文件（若存在）并执行其中的清单。Bot 可以创建和编辑该文件，记录检查项、优先级和跟进条件，并删除过时事项；你也可以直接编辑。文件缺失时 heartbeat 仍正常完成；修改文件内容会在后续按设置周期触发的巡检中生效。
 
+要让 Bot 定时处理一条指定提示词，可以在 WebUI 打开 **计划** 并选择 Bot 作为目标，也可以在交互式根聊天中让 Agent 使用 `target="thread_bot"` 创建计划。还可以请 Agent 查找计划或查看运行记录。绑定到 Bot 的运行记录会链接回 Bot 聊天，在那里可以阅读对话。
+
 后台工具或异步子智能体在 Bot 运行期间完成时，Host 会把完成通知发给当前 Run。如果 Bot 已空闲，不会被唤醒，结果会保留到下一次获准运行时查询。
 
 Bot 可调用 `create_project` 创建标准 Project 配置，并通过 `create_thread` 按照共享的 Agent 创建模型策略（**设置 → 智能体**）拉起独立工作会话。Bot 会分别跟踪 Project 创建、Thread 创建、Run 准入与最终任务完成状态，并在核实已保存的执行结果后再汇报任务完成。

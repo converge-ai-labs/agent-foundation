@@ -1092,7 +1092,10 @@ class RootRunCoordinator:
                         "This prompt is no longer eligible for Retry.", code="pending_prompt_stale"
                     )
                 if schedule_origin is not None:
-                    if admission.published.value.app_ingress == "guest_prompt":
+                    if ingress in {"guest_prompt", "app"} or admission.published.value.app_ingress in {
+                        "guest_prompt",
+                        "app",
+                    }:
                         raise RunCoordinationError(
                             "The owner must resolve this scheduled decision.", code="schedule_busy"
                         )
@@ -1142,10 +1145,16 @@ class RootRunCoordinator:
                         )
                 if self.schedule_tools is not None:
                     interactive = (
-                        admission.interactive_schedules
-                        if admission.deferred_resume is not None or restart is not None or inherit_interactive_schedules
-                        else human_input
-                    ) and admission.schedule_origin is None
+                        (
+                            admission.interactive_schedules
+                            if admission.deferred_resume is not None
+                            or restart is not None
+                            or inherit_interactive_schedules
+                            else human_input
+                        )
+                        and admission.schedule_origin is None
+                        and ingress not in {"guest_prompt", "app"}
+                    )
                     tools = self.schedule_tools(admission, interactive)
                     # Save only authority granted to this exact admission, not the type of its next input.
                     admission = replace(admission, interactive_schedules=bool(tools) and interactive)

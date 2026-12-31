@@ -14,7 +14,7 @@ from anyio import CancelScope, Lock, sleep, to_thread
 from pydantic import ValidationError
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
-from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.storage.contracts import AcpAgentSource, ResolvedThreadConfiguration
 from a13n_harness_ui.thread_service import RootThreadDefaults, resolve_thread_configuration
 
@@ -22,12 +22,15 @@ from .calendar import CalendarError
 from .models import (
     ExistingThread,
     NewThread,
+    OccurrencePage,
     OccurrenceView,
     Outcome,
     PreviewView,
     ScheduleCreate,
     ScheduleError,
     ScheduleOrigin,
+    SchedulePage,
+    ScheduleStatus,
     ScheduleUpdate,
     ScheduleView,
 )
@@ -43,7 +46,10 @@ if TYPE_CHECKING:
     from a13n_harness_ui.live import HarnessUiSummaryHub
     from a13n_harness_ui.root_execution import RootRunAdmission
     from a13n_harness_ui.root_run import RootRunCoordinator
+    from a13n_harness_ui.storage.contracts import Thread
     from a13n_harness_ui.storage.runtime import LocalStore
+    from a13n_harness_ui.surfaces import TranscriptPage
+    from a13n_harness_ui.thread_projection import ThreadProjectionService
     from a13n_harness_ui.thread_service import ThreadService
 
 _OVERLAP = {
@@ -62,6 +68,14 @@ class ScheduleActor:
     thread_id: str
     project_id: str | None
     origin: ScheduleOrigin | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleRunDetail:
+    occurrence: OccurrenceView
+    thread_id: str | None
+    transcript: TranscriptPage | None = None
+    transcript_unavailable_reason: str | None = None
 
 
 def resolve_new_target(
@@ -110,6 +124,7 @@ class ScheduleController:
         store: LocalStore,
         configurations: CompositionAcceptanceService,
         threads: ThreadService,
+        projections: ThreadProjectionService,
         runs: RootRunCoordinator,
         summaries: HarnessUiSummaryHub,
         bot: BotController,
@@ -120,6 +135,7 @@ class ScheduleController:
         self._store = store
         self._configurations = configurations
         self._threads = threads
+        self._projections = projections
         self._runs = runs
         self._summaries = summaries
         self._bot = bot
@@ -140,15 +156,16 @@ class ScheduleController:
     ) -> tuple[AbstractCapability[AgentContext], ...]:
         if (not interactive and admission.schedule_origin is None) or admission.thread.parent_thread_id is not None:
             return ()
-        return self.root_capabilities(admission.published.value, admission.schedule_origin)
+        return self.root_capabilities(admission.published.value, admission.thread, admission.schedule_origin)
 
     def root_capabilities(
-        self, composition: ResolvedRunComposition, origin: ScheduleOrigin | None = None
+        self, composition: ResolvedRunComposition, thread: Thread, origin: ScheduleOrigin | None = None
     ) -> tuple[AbstractCapability[AgentContext], ...]:
         from .capability import ScheduleCapability
 
         if (
-            composition.app_ingress == "guest_prompt"
+            composition.app_ingress in {"guest_prompt", "app"}
+            or (thread.schedule_id is not None and origin is None)
             or composition.coordinator_thread_id is not None
             or composition.root.source_kind in {"app", "live", "memory"}
         ):
@@ -161,6 +178,7 @@ class ScheduleController:
             thread.parent_thread_id is not None
             or thread.archived
             or thread.app_id is not None
+            or (thread.schedule_id is not None and actor.origin is None)
             or thread.configuration.agent_source.kind in {"app", "live", "memory"}
             or await self._store.threads.worker_owners((actor.thread_id,))
         ):
@@ -173,24 +191,16 @@ class ScheduleController:
             )
 
     @staticmethod
-    def _authorize(actor: ScheduleActor | None, schedule: ScheduleView | None, action: str) -> None:
-        if actor is None:
-            return
-        if actor.origin is not None:
-            if (
-                schedule is None
-                or schedule.schedule_id != actor.origin.schedule_id
-                or action not in {"read", "pause", "delete"}
-            ):
-                raise ScheduleError(
-                    "Scheduled Runs can only inspect, pause, or delete their own Schedule.",
-                    code="schedule_mutation_disallowed_in_scheduled_run",
-                )
-        elif schedule is not None and not (
-            schedule.target == ExistingThread(thread_id=actor.thread_id)
-            or (isinstance(schedule.target, NewThread) and schedule.created_by_thread_id == actor.thread_id)
+    def _authorize(actor: ScheduleActor | None, schedule_id: str | None, action: str) -> None:
+        if (
+            actor is not None
+            and actor.origin is not None
+            and (schedule_id != actor.origin.schedule_id or action not in {"pause", "delete"})
         ):
-            raise ScheduleError("This chat does not own the Schedule.", code="schedule_not_found")
+            raise ScheduleError(
+                "Scheduled Runs can only list, pause, or delete their own Schedule.",
+                code="schedule_mutation_disallowed_in_scheduled_run",
+            )
 
     async def _source(self) -> LoadedHarnessUiConfiguration:
         source = await self._configurations.current()
@@ -216,7 +226,7 @@ class ScheduleController:
         actor: ScheduleActor | None,
         agent_created: bool,
         current: ScheduleView | None = None,
-        bounds_required: bool = True,
+        pause_only: bool = False,
     ) -> ScheduleCreate:
         try:
             rule = normalize_rule(command.rule)
@@ -227,12 +237,12 @@ class ScheduleController:
         if (
             isinstance(rule, IntervalRule)
             and actor is not None
-            and bounds_required
+            and not pause_only
             and command.max_runs is None
             and command.expires_at is None
         ):
             raise ScheduleError(
-                "Specify max_runs or expires_at for an agent-created interval.", code="schedule_interval_bound_required"
+                "Specify max_runs or expires_at for an interval Schedule.", code="schedule_interval_bound_required"
             )
         if isinstance(rule, OnceRule) and (command.max_runs is not None or command.expires_at is not None):
             raise ScheduleError(
@@ -240,25 +250,80 @@ class ScheduleController:
             )
         target = command.target
         if isinstance(target, ExistingThread):
-            if actor is not None and target.thread_id != actor.thread_id:
-                raise ScheduleError(
-                    "Existing chat Schedules can only target the caller.", code="schedule_target_ineligible"
-                )
             if target.thread_id == BOT_THREAD_ID:
                 await self._threads.bot_thread()
         elif (
-            current is None or target != current.target or (current.status != "enabled" and command.status == "enabled")
+            current is None
+            or target != current.target
+            or (current.status != "enabled" and command.status == "enabled")
+            or (actor is not None and not pause_only)
         ):
             target, _ = resolve_new_target(await self._source(), target, actor=actor, agent_created=agent_created)
         return command.model_copy(update={"target": target, "rule": rule})
 
-    async def list_for_agent(self, actor: ScheduleActor) -> tuple[ScheduleView, ...]:
+    async def list_for_agent(
+        self,
+        actor: ScheduleActor,
+        *,
+        status: ScheduleStatus | None = None,
+        thread_id: str | None = None,
+        project_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> SchedulePage:
         await self._eligible_actor(actor)
         if actor.origin is not None:
+            if any(value is not None for value in (status, thread_id, project_id, cursor)):
+                raise ScheduleError(
+                    "Scheduled Runs list their own Schedule without filters or a cursor.",
+                    code="schedule_mutation_disallowed_in_scheduled_run",
+                )
             value = await self.repository.get(actor.origin.schedule_id)
-            self._authorize(actor, value, "read")
-            return (value,)
-        return await self.repository.for_agent(actor.thread_id)
+            return SchedulePage(items=(value,))
+        return await self.repository.list(
+            status=status, thread_id=thread_id, project_id=project_id, cursor=cursor, limit=limit
+        )
+
+    async def inspect_for_agent(
+        self,
+        actor: ScheduleActor,
+        schedule_id: str,
+        *,
+        occurrence_id: str | None,
+        cursor: str | None,
+        limit: int,
+    ) -> OccurrencePage | ScheduleRunDetail:
+        self._authorize(actor, schedule_id, "inspect")
+        await self._eligible_actor(actor)
+        if occurrence_id is None:
+            if cursor is not None and len(cursor) > 180:
+                raise ScheduleError("Invalid page cursor.", code="schedule_invalid_cursor")
+            return await self.repository.history(schedule_id, cursor=cursor, limit=limit)
+
+        schedule = await self.repository.get(schedule_id)
+        occurrence = await self.repository.occurrence(schedule_id, occurrence_id)
+        thread_id = occurrence.thread_id
+        if thread_id is None:
+            reason = (
+                "skipped"
+                if occurrence.status == "skipped"
+                else "thread_unavailable"
+                if occurrence.started_at is not None
+                else "not_started"
+            )
+            return ScheduleRunDetail(occurrence, None, transcript_unavailable_reason=reason)
+        if isinstance(schedule.target, ExistingThread):
+            return ScheduleRunDetail(occurrence, thread_id, transcript_unavailable_reason="existing_thread")
+        thread = await self._store.threads.get(thread_id)
+        if thread is not None and thread.schedule_id == schedule_id and thread.schedule_occurrence_id == occurrence_id:
+            try:
+                transcript = await self._projections.transcript(thread_id=thread_id, cursor=cursor, limit=limit)
+            except ThreadError as exc:
+                if exc.code != "thread_missing":
+                    raise
+            else:
+                return ScheduleRunDetail(occurrence, thread_id, transcript=transcript)
+        return ScheduleRunDetail(occurrence, thread_id, transcript_unavailable_reason="thread_unavailable")
 
     async def create(self, command: ScheduleCreate, *, actor: ScheduleActor | None = None) -> ScheduleView:
         self._authorize(actor, None, "create")
@@ -277,12 +342,12 @@ class ScheduleController:
     async def update(
         self, schedule_id: str, command: ScheduleUpdate, *, actor: ScheduleActor | None = None
     ) -> ScheduleView:
-        current = await self.repository.get(schedule_id)
         changes = command.model_dump(exclude={"expected_version"}, exclude_unset=True)
         pause_only = changes == {"status": "paused"}
-        self._authorize(actor, current, "pause" if pause_only else "update")
+        self._authorize(actor, schedule_id, "pause" if pause_only else "update")
         if actor is not None:
             await self._eligible_actor(actor)
+        current = await self.repository.get(schedule_id)
         if actor is not None and actor.origin is not None and pause_only and current.status == "completed":
             return current
         if command.target is not None and command.target.mode != current.target.mode:
@@ -306,9 +371,9 @@ class ScheduleController:
         normalized = await self._normalize(
             merged,
             actor=actor,
-            agent_created=current.created_via == "agent",
+            agent_created=current.created_via == "agent" or (actor is not None and not pause_only),
             current=current,
-            bounds_required=not (actor is not None and actor.origin is not None and pause_only),
+            pause_only=pause_only,
         )
         result = await self.repository.save(
             normalized, now=datetime.now(UTC), schedule_id=schedule_id, expected_version=command.expected_version
@@ -316,14 +381,23 @@ class ScheduleController:
         self.changed(result.schedule_id)
         return result
 
-    async def delete(self, schedule_id: str, *, stop_active: bool = False, actor: ScheduleActor | None = None) -> None:
-        value = await self.repository.get(schedule_id)
-        self._authorize(actor, value, "delete")
+    async def delete(
+        self,
+        schedule_id: str,
+        *,
+        expected_version: int | None = None,
+        stop_active: bool = False,
+        actor: ScheduleActor | None = None,
+    ) -> None:
+        if actor is not None and stop_active:
+            raise ScheduleError("Only the owner can stop active work on deletion.", code="schedule_stop_not_allowed")
+        self._authorize(actor, schedule_id, "delete")
         if actor is not None:
             await self._eligible_actor(actor)
         unfinished = await self.repository.request_delete(
             schedule_id,
             now=datetime.now(UTC),
+            expected_version=expected_version,
             stop_active=stop_active,
             self_delete=actor is not None and actor.origin is not None,
         )
