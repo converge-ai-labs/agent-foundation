@@ -2,6 +2,7 @@
 
 import gc
 import os
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -16,9 +17,21 @@ for _name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    # The minimal test environments do not install SQLAlchemy. Keep its leak
+    # gate in pytest's warning filters when the dependency is available.
+    if find_spec("sqlalchemy") is not None:
+        config.addinivalue_line(
+            "filterwarnings",
+            "error:The garbage collector is trying to clean up non-checked-in connection:sqlalchemy.exc.SAWarning",
+        )
+
+
 # xdist reads group marks in this hook, so assign them before its hook runs.
 @pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if not config.pluginmanager.hasplugin("xdist"):
+        return
     for item in items:
         if item.get_closest_marker("xdist_group") is not None:
             continue

@@ -10,8 +10,7 @@ new environments.
 from datetime import datetime
 from typing import Literal
 
-from pydantic import JsonValue, ValidationError
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, JsonValue, ValidationError
 from sqlalchemy import ColumnElement, Integer, SQLColumnExpression, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

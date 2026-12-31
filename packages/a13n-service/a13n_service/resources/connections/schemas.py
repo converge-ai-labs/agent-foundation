@@ -7,6 +7,7 @@ from a13n_harness.providers.connector.contracts import ConnectorKey
 from a13n_harness.tools import ToolPermissionSetting
 from a13n_harness.tools.prefix import ToolPrefix, derive_tool_prefix
 from pydantic import (
+    MISSING,
     AfterValidator,
     BaseModel,
     ConfigDict,
@@ -18,7 +19,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.providers.tools import MAX_TOOLS, ToolInfo, unique

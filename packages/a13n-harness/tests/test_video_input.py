@@ -529,7 +529,7 @@ async def test_google_wire_inline_video_payload_repair_preserves_canonical_annot
     response = {
         "candidates": [{"content": {"role": "model", "parts": [{"text": "done"}]}, "finishReason": "STOP"}],
         "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2},
-        "modelVersion": "gemini-2.5-flash",
+        "modelVersion": "gemini-3.8-flash",
     }
 
     async def handle(request):
@@ -547,7 +547,7 @@ async def test_google_wire_inline_video_payload_repair_preserves_canonical_annot
     native = BinaryContent(b"raw-video", media_type="video/mp4")
     annotation = ContentMetadata(display=False, source_id="attachment", file_id="file-one")
     async with create_model_http_client(transport=httpx2.MockTransport(handle)) as client:
-        model = GoogleModel("gemini-2.5-flash", provider=GoogleProvider(api_key="test-only", http_client=client))
+        model = GoogleModel("gemini-3.8-flash", provider=GoogleProvider(api_key="test-only", http_client=client))
         executable = HarnessBuilder().build(
             AgentSpec(model_characteristics=characteristics()), output_type=str, model=model
         )

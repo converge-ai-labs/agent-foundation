@@ -1,6 +1,6 @@
 """Workspace document editing, independent of authority to query monitoring targets."""
 
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert
 

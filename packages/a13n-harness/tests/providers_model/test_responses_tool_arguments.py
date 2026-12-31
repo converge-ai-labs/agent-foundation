@@ -31,7 +31,7 @@ def _model(route, client):
         source.load.return_value = OpenAICodexCredentials(
             account_id="synthetic-account", access_token="synthetic-access", refresh_token="synthetic-refresh"
         )
-        return CodexRequestModel("gpt-5", credential_source=source, http_client=client)
+        return CodexRequestModel("gpt-6.1-sol", credential_source=source, http_client=client)
     if route == "chatgpt":
         source = AsyncMock()
         source.load.return_value = OpenAIChatGPTCredentials(
@@ -42,7 +42,7 @@ def _model(route, client):
             id_token="synthetic-id",
         )
         return OpenAIResponsesModel(
-            "gpt-5", provider=OpenAIChatGPTProvider(credential_source=source, http_client=client)
+            "gpt-6.1-sol", provider=OpenAIChatGPTProvider(credential_source=source, http_client=client)
         )
     if route == "grok":
         source = AsyncMock()
@@ -57,11 +57,11 @@ def _model(route, client):
         )
         return build_grok_model("grok-4", credential_source=source, http_client=client)
     assert route == "openai"
-    return OpenAIResponsesModel("gpt-5", provider=OpenAIProvider(api_key="synthetic", http_client=client))
+    return OpenAIResponsesModel("gpt-6.1-sol", provider=OpenAIProvider(api_key="synthetic", http_client=client))
 
 
 def _sse(scenario, *, text=False):
-    response = {"id": "resp_test", "object": "response", "model": "gpt-5", "created_at": 1, "output": []}
+    response = {"id": "resp_test", "object": "response", "model": "gpt-6.1-sol", "created_at": 1, "output": []}
     events = [{"type": "response.created", "response": {**response, "status": "in_progress"}}]
     if text:
         events.append(

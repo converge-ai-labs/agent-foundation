@@ -3,8 +3,7 @@
 from datetime import UTC, datetime
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from a13n_service.app_provenance import AppIdFilter
 from a13n_service.infra.http import PageLimit

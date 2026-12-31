@@ -144,7 +144,7 @@ async def test_generation_outlives_seal_and_cancelled_waiter_with_late_usage(
     current = await service.client.get(model_url)
     updated = await service.client.patch(
         model_url,
-        json={"config": {"model_name": "gpt-5", "model_api": "openai.chat_completions"}},
+        json={"config": {"model_name": "gpt-6.1-sol", "model_api": "openai.chat_completions"}},
         headers={"if-match": current.headers["etag"]},
     )
     assert updated.status_code == 200, updated.text

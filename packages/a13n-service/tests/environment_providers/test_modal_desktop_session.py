@@ -3,7 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import modal
@@ -69,7 +69,7 @@ def cloud(monkeypatch):
             await anyio.sleep(0)  # Cleanup must remain runnable under cancellation.
             self.closed = True
 
-    async def from_id(identity, *, client):
+    def from_id(identity, *, client):
         assert identity == "sb-fixed" and not client.closed
 
         async def execute(*argv, **kwargs):
@@ -135,8 +135,8 @@ def cloud(monkeypatch):
         return target
 
     monkeypatch.setattr(modal, "Client", Client)
-    fixture.lookup = AsyncMock(side_effect=from_id)
-    monkeypatch.setattr(modal.Sandbox, "from_id", SimpleNamespace(aio=fixture.lookup))
+    fixture.lookup = Mock(side_effect=from_id)
+    monkeypatch.setattr(modal.Sandbox, "from_id", fixture.lookup)
 
     async def open_provider(runtime, target):
         return await provider(
@@ -158,7 +158,7 @@ async def test_request_reuses_one_validated_target_but_next_request_is_independe
                 await send(request)
             assert not cloud.clients[-1].closed
         assert cloud.clients[-1].closed
-    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.await_count == 2
+    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.call_count == 2
     assert cloud.sandboxes[0] is not cloud.sandboxes[1]
     for target in cloud.sandboxes:
         target.get_tags.aio.assert_awaited_once()
@@ -177,7 +177,7 @@ async def test_failed_or_cancelled_renewal_cleans_up_without_replacement_or_gran
             async with access.connection(None, cloud.target, operation_id="dtop-failed") as send:
                 for request in REQUESTS:
                     await send(request)
-    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.await_count == 1
+    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.call_count == 1
     assert cloud.clients[0].closed
     cloud.sandboxes[0].detach.aio.assert_awaited_once()
 
@@ -219,7 +219,7 @@ async def test_handback_revokes_every_grant_then_settles_on_one_validated_target
         for request in HANDBACK:
             await send(request)
         assert not cloud.clients[0].closed
-    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.await_count == 1
+    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.call_count == 1
     target = cloud.sandboxes[0]
     assert [request for sandbox, request in cloud.calls if sandbox is target] == list(HANDBACK)
     target.get_tags.aio.assert_awaited_once()
@@ -248,7 +248,7 @@ async def test_handback_failure_stops_sequence_and_releases_the_pinned_target(cl
             async with access.connection(None, cloud.target, operation_id="dtop-handback-failure") as send:
                 for request in HANDBACK:
                     await send(request)
-    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.await_count == 1
+    assert len(cloud.clients) == len(cloud.sandboxes) == cloud.lookup.call_count == 1
     expected = list(HANDBACK[:1]) if operation == "revoke" else list(HANDBACK)
     assert [request for _, request in cloud.calls] == expected
     assert cloud.clients[0].closed

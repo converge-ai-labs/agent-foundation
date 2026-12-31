@@ -4,8 +4,7 @@ from datetime import datetime
 from typing import Annotated
 
 from a13n_envd_client.eip.v1.models import Identifier
-from pydantic import BaseModel, ConfigDict, Field
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field
 
 from a13n_service.infra.ids import ObjectId
 

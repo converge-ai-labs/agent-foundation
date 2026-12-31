@@ -19,6 +19,7 @@ from a13n_harness.pricing import (
 from a13n_harness.token_pricing import TokenPricingCapability
 from a13n_harness.usage import ModelUsageRecord
 from pydantic import ValidationError
+from pydantic_ai import DeprecatedModelWarning
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import CompletedStreamedResponse, ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
@@ -428,21 +429,25 @@ async def test_gemini_served_header_selects_actual_tier(streaming, tier, expecte
             )
         return httpx2.Response(200, headers=headers, json=payload)
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+    async with httpx2.AsyncClient(timeout=30, transport=httpx2.MockTransport(handle)) as client:
         model = GoogleModel("gemini-2.5-flash", provider=GoogleProvider(api_key="test", http_client=client))
-        if streaming:
-            executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=model)
-            result = await executable.run("go", bindings=RunBindings.embedded())
-            assert result.output_or_raise() == "done"
-            assert result.usage.cost == Decimal(expected)
-        else:
-            response = await model.request([ModelRequest(parts=[UserPromptPart("go")])], None, ModelRequestParameters())
-            assert _response_service_tier(response) == tier
-            value = replace(
-                cost_input(tier),
-                usage=response.usage,
-                provider_name=response.provider_name,
-                model_name=response.model_name,
-            )
-            quote = CatalogModelCostCapability(catalog=get_default_pricing_catalog()).quote(value)
-            assert quote.cost_usd == Decimal(expected)
+        # Keep the retired model here to exercise its historical tier prices.
+        with pytest.warns(DeprecatedModelWarning, match=r"^Model 'google:gemini-2\.5-flash' is deprecated"):
+            if streaming:
+                executable = HarnessBuilder().build(AgentSpec(), output_type=str, model=model)
+                result = await executable.run("go", bindings=RunBindings.embedded())
+                assert result.output_or_raise() == "done"
+                assert result.usage.cost == Decimal(expected)
+            else:
+                response = await model.request(
+                    [ModelRequest(parts=[UserPromptPart("go")])], None, ModelRequestParameters()
+                )
+                assert _response_service_tier(response) == tier
+                value = replace(
+                    cost_input(tier),
+                    usage=response.usage,
+                    provider_name=response.provider_name,
+                    model_name=response.model_name,
+                )
+                quote = CatalogModelCostCapability(catalog=get_default_pricing_catalog()).quote(value)
+                assert quote.cost_usd == Decimal(expected)

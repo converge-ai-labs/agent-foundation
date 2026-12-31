@@ -1,7 +1,6 @@
 """Typed provider recipes and sparse lifecycle choices for internal template tools."""
 
-from pydantic import BaseModel, ConfigDict, Field
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.labels import Labels

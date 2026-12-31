@@ -328,7 +328,7 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
             return
         with sdk_errors():
             try:
-                source = await modal.Sandbox.from_id.aio(self.target.target_id, client=await self.connection())
+                source = modal.Sandbox.from_id(self.target.target_id, client=await self.connection())
                 tags = await source.get_tags.aio()
             except modal.exception.NotFoundError:
                 return
@@ -342,7 +342,7 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
         import modal
 
         with sdk_errors():
-            source = await modal.Sandbox.from_id.aio(reference.sandbox_id, client=await self.connection())
+            source = modal.Sandbox.from_id(reference.sandbox_id, client=await self.connection())
             tags = await source.get_tags.aio()
             self.validate_labels(tags)
             if tags.get("a13n_snapshot") != reference.image_id:
@@ -350,7 +350,6 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
 
     async def cleanup_snapshots(self) -> None:
         import modal
-        import modal.experimental
 
         if self.target is None or not self.target.retired_snapshots:
             return
@@ -359,7 +358,7 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
             await self.validate_snapshot(image)
             with sdk_errors(mutation=True):
                 try:
-                    await modal.experimental.image_delete.aio(image.image_id, client=client)
+                    await modal.Image.objects.delete.aio(image.image_id, client=client)
                 except modal.exception.NotFoundError:
                     pass
             assert self.target

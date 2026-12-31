@@ -188,7 +188,7 @@ async def test_native_sdk_wire_preserves_raw_precedence(api: str, stream: bool) 
         if api == "openai.responses"
         else {"reasoning_effort": "future-effort"}
     )
-    model = selected(ModelConfig(model_name="gpt-5", model_api=api))
+    model = selected(ModelConfig(model_name="gpt-5.4", model_api=api))
     settings = model_settings(
         model.config,
         model.provider,
@@ -203,7 +203,7 @@ async def test_native_sdk_wire_preserves_raw_precedence(api: str, stream: bool) 
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(request)) as client:
         native = await DEFINITION.build(
-            "gpt-5",
+            "gpt-5.4",
             configuration={"base_url": "https://offline.invalid/v1", "auth_mode": "none"},
             model_api=api,
             http_client=client,
@@ -223,7 +223,7 @@ async def test_native_sdk_wire_preserves_raw_precedence(api: str, stream: bool) 
                     )
     assert len(captured) == 1
     body = captured[0]
-    assert body["model"] == "gpt-5" and body["stream"] is stream
+    assert body["model"] == "gpt-5.4" and body["stream"] is stream
     if api == "openai.responses":
         assert body["store"] is False
     else:
@@ -241,13 +241,13 @@ async def test_service_composition_binds_affinity_per_thread_without_mutating_cl
             {
                 "id": "chatcmpl-test",
                 "created": 1,
-                "model": "gpt-5",
+                "model": "gpt-5.4",
                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": None}],
             },
             {
                 "id": "chatcmpl-test",
                 "created": 1,
-                "model": "gpt-5",
+                "model": "gpt-5.4",
                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1},
             },
@@ -264,7 +264,7 @@ async def test_service_composition_binds_affinity_per_thread_without_mutating_cl
         "session_affinity_header": "x-thread",
     }
     model = selected(
-        ModelConfig(model_name="gpt-5", model_api="openai.chat_completions", extra_headers={"x-model": "default"})
+        ModelConfig(model_name="gpt-5.4", model_api="openai.chat_completions", extra_headers={"x-model": "default"})
     )
     model.provider.config = configuration
     root = ResolvedAgent(
@@ -280,7 +280,7 @@ async def test_service_composition_binds_affinity_per_thread_without_mutating_cl
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(request)) as client:
         native = await DEFINITION.build(
-            "gpt-5",
+            "gpt-5.4",
             configuration=configuration,
             model_api=model.config.model_api,
             http_client=client,
@@ -325,7 +325,7 @@ async def test_media_affinity_uses_calling_thread_and_its_own_model_defaults() -
                 "id": "chatcmpl-media",
                 "object": "chat.completion",
                 "created": 1,
-                "model": "gpt-5",
+                "model": "gpt-5.4",
                 "choices": [
                     {"index": 0, "message": {"role": "assistant", "content": "A landscape"}, "finish_reason": "stop"}
                 ],
@@ -336,7 +336,7 @@ async def test_media_affinity_uses_calling_thread_and_its_own_model_defaults() -
     primary = selected()
     media = selected(
         ModelConfig(
-            model_name="gpt-5",
+            model_name="gpt-5.4",
             model_api="openai.chat_completions",
             extra_body={"reasoning_effort": "future"},
             extra_headers={"x-media": "yes"},
@@ -367,7 +367,7 @@ async def test_media_affinity_uses_calling_thread_and_its_own_model_defaults() -
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(request)) as client:
         native = await DEFINITION.build(
-            "gpt-5",
+            "gpt-5.4",
             configuration=media.provider.config,
             model_api=media.config.model_api,
             http_client=client,
@@ -408,7 +408,7 @@ async def test_media_affinity_uses_calling_thread_and_its_own_model_defaults() -
                 )
                 assert result.output_or_raise() == "done"
                 receipts = [record for record in result.usage_records if record.source == "files.media_understanding"]
-                assert len(receipts) == 1 and receipts[0].model_name == "gpt-5"
+                assert len(receipts) == 1 and receipts[0].model_name == "gpt-5.4"
 
             await asyncio.gather(run("thread_mediaone"), run("thread_mediatwo"))
         assert "x-media-thread" not in native.client.default_headers
@@ -654,7 +654,7 @@ def test_cache_retention_uses_native_shape_not_raw_body():
 def test_native_model_defaults_and_call_overrides_share_composition(store: bool | None) -> None:
     model = selected(
         ModelConfig(
-            model_name="gpt-5",
+            model_name="gpt-5.4",
             model_api="openai.responses",
             max_tokens=1024,
             extra_headers={"x-legacy": "old"},
@@ -691,7 +691,7 @@ async def test_explicit_model_store_and_reasoning_defaults_reach_native_wire(sto
 
     model = selected(
         ModelConfig(
-            model_name="gpt-5",
+            model_name="gpt-5.4",
             model_api="openai.responses",
             settings={
                 "openai_store": store,
@@ -715,7 +715,7 @@ async def test_explicit_model_store_and_reasoning_defaults_reach_native_wire(sto
                     [ModelRequest(parts=[UserPromptPart("hello")])], _settings(model, {}), ModelRequestParameters()
                 )
     assert captured[0]["store"] is store
-    assert captured[0]["reasoning"] == {"effort": "medium", "summary": "detailed"}
+    assert captured[0]["reasoning"] == {"effort": "medium", "summary": "detailed", "context": "all_turns"}
     assert captured[0]["max_output_tokens"] == 8192
     assert "reasoning.encrypted_content" in captured[0]["include"]
 

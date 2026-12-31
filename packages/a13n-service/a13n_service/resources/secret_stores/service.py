@@ -3,7 +3,7 @@
 import asyncio
 from functools import partial
 
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError

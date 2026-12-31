@@ -237,12 +237,12 @@ async def test_background_compaction_uses_captured_settings_with_native_history(
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    model = OpenAIChatModel("gpt-5", provider=OpenAIProvider(api_key="test"))
+    model = OpenAIChatModel("gpt-6.1-sol", provider=OpenAIProvider(api_key="test"))
     create = AsyncMock(
         return_value=ChatCompletion(
             id="chatcmpl-summary",
             created=0,
-            model="gpt-5",
+            model="gpt-6.1-sol",
             object="chat.completion",
             choices=[{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "summary"}}],
             usage={"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10},
@@ -283,7 +283,7 @@ async def test_background_compaction_uses_captured_settings_with_native_history(
             thread_id=state.thread_id,
             run_id="run-original",
             model_id="model-test",
-            model_name="gpt-5",
+            model_name="gpt-6.1-sol",
             provider_name="openai",
             messages=[
                 ModelRequest(parts=[UserPromptPart("old"), ModelSettingsDeltaPart(settings={"thinking": "low"})]),

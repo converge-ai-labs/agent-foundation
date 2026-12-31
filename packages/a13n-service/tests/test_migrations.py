@@ -15,6 +15,15 @@ from sqlalchemy.exc import DBAPIError
 
 from .conftest import pause_sweeps
 
+# SQLAlchemy 2.1 reflects PostgreSQL NOT VALID CHECK options as a dictionary
+# that its generic CheckConstraint constructor cannot consume. This is an
+# Alembic reflection warning, not schema drift; RULES compares CHECK SQL directly.
+REFLECT_NOT_VALID_CHECK = pytest.mark.filterwarnings(
+    "ignore:^Can't validate argument 'dialect_options'; can't locate any SQLAlchemy dialect named 'dialect'$"
+    ":sqlalchemy.exc.SAWarning:env_py"
+)
+pytestmark = REFLECT_NOT_VALID_CHECK
+
 RULES = """
 SELECT 'function', p.proname, regexp_replace(pg_get_functiondef(p.oid), '\\s+', ' ', 'g')
 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'
@@ -81,6 +90,12 @@ def test_revisions_match_metadata_and_rules(empty_database: Database, database: 
     migrated = rows(empty_database, RULES)
     assert migrated == rows(database, RULES)
     assert len(migrated) >= len(OSS.rules())
+    # Preserve the migration's policy of adding the relaxed CHECK without scanning the table.
+    assert rows(
+        empty_database,
+        "SELECT convalidated FROM pg_constraint "
+        "WHERE conname = 'ck_inbox_entries_kind' AND conrelid = 'inbox_entries'::regclass",
+    ) == [(False,)]
 
 
 def test_revisions_downgrade_to_an_empty_schema_and_upgrade_again(database: Database) -> None:
