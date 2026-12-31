@@ -4,8 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from a13n_harness.capabilities import MAX_SKILL_TRIGGERS, SkillTrigger
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.labels import Labels

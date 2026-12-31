@@ -63,7 +63,7 @@ docker = ["docker>=7.2,<7.3"]
 e2b = [
     "e2b>=2.46.4,<2.67",
 ]
-modal = ["modal>=1.5.5,<1.8"]
+modal = ["modal>=1.7,<1.8"]
 kubernetes = [
     "kubernetes-asyncio>=34.3,<34.4",
 ]

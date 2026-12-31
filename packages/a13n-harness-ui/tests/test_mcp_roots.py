@@ -19,7 +19,15 @@ from a13n_harness_ui.thread_service import RootThreadDefaults
 from .test_app import _settings, _write_configuration
 from .test_device_configuration import binding, device
 
-pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.usefixtures("migrated_databases"),
+    # These compatibility tests deliberately exercise the deprecated protocol.
+    pytest.mark.filterwarnings(
+        r"ignore:^The roots capability is deprecated as of 2026-07-28 \(SEP-2577\)\.$"
+        ":mcp.shared.exceptions.MCPDeprecationWarning"
+    ),
+]
 
 
 def _configure(tmp_path: Path, transport: dict, expose_roots: bool | None, *, retained: bool) -> tuple[Path, dict]:

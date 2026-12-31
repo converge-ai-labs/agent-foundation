@@ -5,8 +5,7 @@ from datetime import UTC, datetime
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
-from pydantic import JsonValue, TypeAdapter
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, JsonValue, TypeAdapter
 from referencing.exceptions import Unresolvable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

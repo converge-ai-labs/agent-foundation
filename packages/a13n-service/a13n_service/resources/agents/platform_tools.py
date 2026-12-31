@@ -2,9 +2,8 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import MISSING, BaseModel, ConfigDict, Field
 from pydantic import Field as Query
-from pydantic.experimental.missing_sentinel import MISSING
 
 from a13n_service.infra import reads
 from a13n_service.infra.errors import invalid

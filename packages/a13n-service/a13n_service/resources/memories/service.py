@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 from a13n_harness.capabilities import DEFAULT_RECORD_GUIDE
 from a13n_harness.providers.memory import MemoryStoreError, validate_path
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

@@ -954,13 +954,13 @@ async def test_retained_spill_materializes_in_later_run_after_original_cleanup(t
 
 def test_interruption_settlement_preserves_existing_native_retry():
     from a13n_harness._tool_execution import RunToolExecutions
-    from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart
+    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart
 
     state = RunToolExecutions()
     state.returns["call"] = {"process_id": "process-one"}
     messages = (
         ModelResponse(parts=[ToolCallPart("shell_exec", {}, "call")]),
-        ModelRequest(parts=[RetryPromptPart("invalid result", tool_name="shell_exec", tool_call_id="call")]),
+        ModelRequest(parts=[ToolReturnPart("shell_exec", "invalid result", tool_call_id="call", outcome="retried")]),
     )
     assert state.settle(messages) == messages
 

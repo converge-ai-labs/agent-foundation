@@ -6,8 +6,7 @@ or disabling one is offboarding, allowed in an archived workspace too; every oth
 
 from collections.abc import Sequence
 
-from pydantic import JsonValue
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, JsonValue
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

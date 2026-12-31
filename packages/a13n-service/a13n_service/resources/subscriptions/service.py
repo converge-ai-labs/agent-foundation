@@ -4,7 +4,7 @@ import base64
 import secrets
 
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

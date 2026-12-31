@@ -9,8 +9,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
-from pydantic import JsonValue, SecretStr, ValidationError
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, JsonValue, SecretStr, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

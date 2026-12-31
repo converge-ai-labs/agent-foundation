@@ -532,7 +532,7 @@ async def test_concrete_model_thinking_is_frozen_but_unspecified_default_stays_l
         json={
             "config": {
                 **model.json()["config"],
-                "model_name": "gpt-5",
+                "model_name": "gpt-5.2",
                 "settings": {} if default is None else {"thinking": default},
             }
         },

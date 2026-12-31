@@ -10,7 +10,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/download-artifact@v5
+    - uses: actions/download-artifact@v8
       if: inputs.image == ''
       with:
         name: ci-sandbox-image

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import sys
+import warnings
 from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,8 +25,9 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from anyio import Event, create_task_group, fail_after, sleep_forever, wait_all_tasks_blocked
 from sqlalchemy import Connection, DateTime, Engine, bindparam, create_engine, event, inspect, select, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SAWarning
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.schema import CreateIndex
 
 from .test_thread_repository import _configuration, _initial
 
@@ -381,7 +383,31 @@ def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> No
                 connection,
                 opts={"compare_type": True, "compare_server_default": True, "render_as_batch": True},
             )
-            assert compare_metadata(context, harness_ui_metadata()) == []
+            metadata = harness_ui_metadata()
+            root_index = next(
+                index for index in metadata.tables["thread"].indexes if index.name == "ix_thread_root_touched"
+            )
+            ddl = connection.execute(
+                text("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = :name"),
+                {"name": root_index.name},
+            ).scalar_one()
+            assert " ".join(ddl.split()) == " ".join(
+                str(CreateIndex(root_index).compile(dialect=connection.dialect)).split()
+            )
+            # Alembic cannot compare this index on SQLite; the DDL assertion above covers it.
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r"^Skipped unsupported reflection of expression-based index ix_thread_root_touched$",
+                    category=SAWarning,
+                )
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r"^autogenerate skipping metadata-specified expression-based index 'ix_thread_root_touched'; dialect 'sqlite' under SQLAlchemy",
+                    category=UserWarning,
+                    module=r"^alembic\.ddl\.impl$",
+                )
+                assert compare_metadata(context, metadata) == []
     finally:
         engine.dispose()
 

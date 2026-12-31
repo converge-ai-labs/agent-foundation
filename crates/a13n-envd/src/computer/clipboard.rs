@@ -43,53 +43,77 @@ pub(super) fn write_text(text: &str) -> Result<String, EIPError> {
     Ok(text.replace("\r\n", "\n"))
 }
 
-pub(super) fn text(text: String, max_bytes: u32) -> Result<ComputerReadClipboardResult, EIPError> {
-    // CRLF normalization can at most halve the bytes. Reject before allocating
-    // another buffer when even that best case cannot fit the response.
-    if text.len() > max_bytes as usize * 2 {
-        return Err(oversize());
-    }
-    let text = text.replace("\r\n", "\n");
-    if text.len() > max_bytes as usize {
-        return Err(oversize());
-    }
-    if text.contains('\0') {
-        return Err(invalid_text());
-    }
-    Ok(ComputerReadClipboardResult {
-        status: ComputerClipboardStatus::Text,
-        text: Some(text),
-    })
-}
-
-pub(super) fn empty(status: ComputerClipboardStatus) -> ComputerReadClipboardResult {
-    ComputerReadClipboardResult { status, text: None }
-}
-
-pub(super) fn oversize() -> EIPError {
-    error(
-        ErrorType::QuotaExceeded,
-        "clipboard content exceeds the byte limit",
+#[cfg(any(
+    test,
+    all(
+        feature = "desktop",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     )
+))]
+pub(super) mod read {
+    use super::*;
+
+    pub(in crate::computer) fn text(
+        text: String,
+        max_bytes: u32,
+    ) -> Result<ComputerReadClipboardResult, EIPError> {
+        // CRLF normalization can at most halve the bytes. Reject before allocating
+        // another buffer when even that best case cannot fit the response.
+        if text.len() > max_bytes as usize * 2 {
+            return Err(oversize());
+        }
+        let text = text.replace("\r\n", "\n");
+        if text.len() > max_bytes as usize {
+            return Err(oversize());
+        }
+        if text.contains('\0') {
+            return Err(invalid_text());
+        }
+        Ok(ComputerReadClipboardResult {
+            status: ComputerClipboardStatus::Text,
+            text: Some(text),
+        })
+    }
+
+    pub(in crate::computer) fn oversize() -> EIPError {
+        error(
+            ErrorType::QuotaExceeded,
+            "clipboard content exceeds the byte limit",
+        )
+    }
+
+    pub(in crate::computer) fn invalid_text() -> EIPError {
+        error(
+            ErrorType::ProviderUnavailable,
+            "clipboard contains invalid Unicode text",
+        )
+    }
 }
 
-pub(super) fn invalid_text() -> EIPError {
-    error(
-        ErrorType::ProviderUnavailable,
-        "clipboard contains invalid Unicode text",
-    )
-}
+#[cfg(all(
+    feature = "desktop",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub(super) mod native {
+    use super::*;
 
-pub(super) fn effect(effect: ComputerEffect) -> Effect {
-    Effect {
-        effect,
-        cleanup_complete: true,
+    pub(in crate::computer) fn empty(
+        status: ComputerClipboardStatus,
+    ) -> ComputerReadClipboardResult {
+        ComputerReadClipboardResult { status, text: None }
+    }
+
+    pub(in crate::computer) fn effect(effect: ComputerEffect) -> Effect {
+        Effect {
+            effect,
+            cleanup_complete: true,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{read::text, *};
 
     #[test]
     fn text_rules_preserve_empty_and_standalone_cr() {

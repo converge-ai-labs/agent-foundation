@@ -9,9 +9,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from .test_desktop_control import begin, create_desktop
-from .test_migrations import OBJECTS, RULES, rows
+from .test_migrations import OBJECTS, REFLECT_NOT_VALID_CHECK, RULES, rows
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, REFLECT_NOT_VALID_CHECK]
 OLD_HEAD = "ed5de523fc26"
 NEW_HEAD = "91abbf7b03c8"
 

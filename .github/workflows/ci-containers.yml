@@ -78,7 +78,7 @@ jobs:
       - name: Classify image inputs
         id: filter
         if: github.event_name == 'pull_request'
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             service:
@@ -255,7 +255,7 @@ jobs:
 
       - name: Download the shared checkout binary
         if: startsWith(matrix.name, 'a13n-sandbox-')
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: sandbox-binary-${{ matrix.arch }}-${{ matrix.envd_variant }}
           path: tmp/sandbox-binaries/${{ matrix.arch }}
@@ -268,16 +268,16 @@ jobs:
 
       - name: Set up uv for Browser integration checks
         if: startsWith(matrix.name, 'a13n-browser-')
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-suffix: py3.13-containers
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build the checkout image with reusable layers
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}

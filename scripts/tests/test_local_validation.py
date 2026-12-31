@@ -146,7 +146,6 @@ def test_pytest_groups_by_file_and_preserves_explicit_cross_file_groups(tmp_path
             "for item in session.items}\n"
             "    Path('groups.json').write_text(json.dumps(groups))\n"
         )
-    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = xdist_group(name): worker group\n")
     for name in ("one", "two"):
         (tmp_path / f"test_{name}.py").write_text(
             "import pytest\n"
@@ -156,7 +155,7 @@ def test_pytest_groups_by_file_and_preserves_explicit_cross_file_groups(tmp_path
             "def test_shared(): pass\n"
         )
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q"],
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-W", "error::pytest.PytestUnknownMarkWarning"],
         cwd=tmp_path,
         env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""},
         capture_output=True,

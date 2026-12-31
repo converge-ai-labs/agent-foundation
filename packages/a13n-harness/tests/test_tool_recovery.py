@@ -21,7 +21,7 @@ from a13n_harness.tools import (
 from pydantic_ai import RunContext, Tool
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability, Toolset
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -66,7 +66,7 @@ async def test_partial_recovery_preserves_results_and_retries_only_selected_call
             ModelRequest(
                 parts=[
                     ToolReturnPart("read", INTERRUPTED_TOOL_RESULT, tool_call_id="closed", outcome="failed"),
-                    RetryPromptPart("invalid", tool_name="read", tool_call_id="retry"),
+                    ToolReturnPart("read", "invalid", tool_call_id="retry", outcome="retried"),
                 ]
             ),
         )

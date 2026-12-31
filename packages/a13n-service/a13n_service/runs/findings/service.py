@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 
 from a13n_harness.observation import redact_json
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

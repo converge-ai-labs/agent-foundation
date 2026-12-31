@@ -10,6 +10,21 @@ export function firstInvalidInput(container: ParentNode | null) {
   );
 }
 
+// Match AbsoluteEIPPath in the EIP v1 wire models, regardless of the browser OS.
+function isAbsoluteEipPath(path: string): boolean {
+  if (!path.startsWith("/") || path.includes("\0")) return false;
+  if (path === "/") return true;
+
+  const segments = path.slice(1).split("/");
+  if (segments.at(-1) === "") {
+    segments.pop();
+    const driveRoot = segments.length === 1 && /^[A-Za-z]:$/.test(segments[0]);
+    const uncRoot = segments.length === 3 && segments[0] === "UNC";
+    if (!driveRoot && !uncRoot) return false;
+  }
+  return segments.every((part) => part !== "" && part !== "." && part !== "..");
+}
+
 let ajvInstance: Ajv | undefined;
 function getAjv(): Ajv {
   if (!ajvInstance) {
@@ -17,6 +32,7 @@ function getAjv(): Ajv {
     addFormats(ajvInstance);
     ajvInstance.addFormat("password", true);
     ajvInstance.addFormat("binary", true);
+    ajvInstance.addFormat("eip-absolute-path", isAbsoluteEipPath);
     ajvInstance.addSchema({ components }, "service");
   }
   return ajvInstance;

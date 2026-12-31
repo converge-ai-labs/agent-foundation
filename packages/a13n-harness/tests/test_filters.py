@@ -13,7 +13,7 @@ from a13n_harness.filters import (
     ColdStartFilterConfiguration,
     MessageIntegrityFilterCapability,
 )
-from pydantic_ai import AgentSpec, RunContext
+from pydantic_ai import AgentSpec, PydanticAIDeprecationWarning, RunContext
 from pydantic_ai.capabilities import CombinedCapability, PrefixTools, WrapperCapability
 from pydantic_ai.messages import (
     ModelMessage,
@@ -117,8 +117,10 @@ async def test_message_integrity_filter_persists_the_processed_history() -> None
 
 
 async def test_message_integrity_filter_preserves_model_level_retry_and_final_request() -> None:
+    with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+        legacy_retry = RetryPromptPart(content="try again")
     for retry in (
-        RetryPromptPart(content="try again"),
+        legacy_retry,
         RetryFeedbackPart(content="try again", retry=RetryInfo(cause="model_retry")),
     ):
         orphan = ToolReturnPart(tool_name="lookup", tool_call_id="call-1", content="orphan")
@@ -127,10 +129,16 @@ async def test_message_integrity_filter_preserves_model_level_retry_and_final_re
             ModelRequest(parts=[retry, orphan]),
         ]
 
-        filtered = await MessageIntegrityFilterCapability().before_model_request(
-            _run_context(messages),
-            _request_context(messages),
-        )
+        if isinstance(retry, RetryPromptPart):
+            # The filter copies retained parts, which also reconstructs the legacy part.
+            with pytest.warns(PydanticAIDeprecationWarning, match=r"^`RetryPromptPart` is deprecated"):
+                filtered = await MessageIntegrityFilterCapability().before_model_request(
+                    _run_context(messages), _request_context(messages)
+                )
+        else:
+            filtered = await MessageIntegrityFilterCapability().before_model_request(
+                _run_context(messages), _request_context(messages)
+            )
 
         assert len(filtered.messages) == 2
         request = filtered.messages[-1]

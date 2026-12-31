@@ -4,8 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from a13n_harness.providers.connector.events import EventType
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
-from pydantic.experimental.missing_sentinel import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict, Field, JsonValue
 
 
 class StoreOnly(BaseModel):

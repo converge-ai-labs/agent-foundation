@@ -316,7 +316,10 @@ def test_operations_take_route_names_and_a_duplicate_fails_assembly(service_app)
     async def list_agents() -> dict[str, str]:
         return {}
 
-    with pytest.raises(ValueError, match="list_agents"):
+    with (
+        pytest.warns(UserWarning, match=r"^Duplicate Operation ID list_agents for function list_agents"),
+        pytest.raises(ValueError, match="list_agents"),
+    ):
         build_app(replace(distribution, routers=(*distribution.routers, router)), role="control", settings=settings)
 
 

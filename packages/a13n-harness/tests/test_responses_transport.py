@@ -79,7 +79,7 @@ def events(response_id="resp-test"):
     response = {
         "id": response_id,
         "created_at": 1,
-        "model": "gpt-5",
+        "model": "gpt-6.1-sol",
         "object": "response",
         "output": [],
         "parallel_tool_calls": True,
@@ -119,7 +119,7 @@ async def endpoint(
     *,
     process_request=None,
     handler=None,
-    model_name="gpt-5",
+    model_name="gpt-6.1-sol",
     settings=None,
     report_store=False,
     azure=False,
@@ -681,7 +681,7 @@ async def test_codex_uses_http_without_explicit_websocket(monkeypatch):
     monkeypatch.setattr(sdk, "_WebSocketConnect", forbidden_socket)
     source = _CodexSource(_codex_credentials(marker="initial", expires_at=datetime.now(UTC) + timedelta(hours=1)))
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        async with CodexRequestModel("gpt-5", credential_source=source, http_client=http) as model:
+        async with CodexRequestModel("gpt-6.1-sol", credential_source=source, http_client=http) as model:
             for expected_count, settings in enumerate((None, {}, {"openai_transport": "http"}), start=1):
                 response = await consume(model, [], settings)
                 assert len(requests) == expected_count
@@ -756,7 +756,11 @@ async def test_codex_websocket_auth_and_turn_state(monkeypatch, refresh, transit
         monkeypatch.setattr("a13n_harness.models.responses.resolve_and_validate_ips", _test_ips)
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(http_respond)) as http:
             model = CodexRequestModel(
-                "gpt-5", credential_source=source, http_client=http, thread_id="thread-test", response_headers=observe
+                "gpt-6.1-sol",
+                credential_source=source,
+                http_client=http,
+                thread_id="thread-test",
+                response_headers=observe,
             )
             context = RunContext(deps=None, model=model, usage=RunUsage(), run_id="run-test")
             async with model:

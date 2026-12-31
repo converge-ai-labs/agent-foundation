@@ -245,7 +245,7 @@ async def test_cancel_after_hidden_key_save_does_not_publish_configuration(tmp_p
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "provider,model_id",
-    [("openai-responses", "gpt-5"), ("anthropic", "claude-sonnet-4-5")],
+    [("openai-responses", "gpt-5.4"), ("anthropic", "claude-sonnet-5-5")],
 )
 async def test_presets_reach_native_http_and_preserve_returned_thinking(provider, model_id, monkeypatch) -> None:
     import json
@@ -375,7 +375,7 @@ async def test_presets_reach_native_http_and_preserve_returned_thinking(provider
         if model_id == "gpt-4.1":
             assert "reasoning" not in payload
         else:
-            assert payload["reasoning"] == {"effort": "high", "summary": "detailed"}
+            assert payload["reasoning"] == {"effort": "high", "summary": "detailed", "context": "all_turns"}
         assert payload["store"] is False
         if model_id == "gpt-4.1":
             assert "max_output_tokens" not in payload

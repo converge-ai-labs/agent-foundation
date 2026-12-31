@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
 import { MemoryRouter } from "react-router";
 import { createClient, type Client } from "../../service-client";
 import type { Schema } from "../../shared/api";
@@ -88,18 +90,22 @@ it.each([false, true])(
   "shows saved configuration and overrides, with builtin guidance explained when applicable (%s)",
   async (usesBuiltin) => {
     builtin = usesBuiltin;
+    const i18n = createInstance();
+    await i18n.init({ lng: "en", resources: { en: { translation: {} } } });
     render(
-      <QueryClientProvider client={cache}>
-        <MemoryRouter>
-          <RunAgentDialog
-            run={fixtureRun({
-              options: { overrides: { instructions: "Only this run." } },
-            })}
-            open
-            onOpenChange={() => {}}
-          />
-        </MemoryRouter>
-      </QueryClientProvider>,
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={cache}>
+          <MemoryRouter>
+            <RunAgentDialog
+              run={fixtureRun({
+                options: { overrides: { instructions: "Only this run." } },
+              })}
+              open
+              onOpenChange={() => {}}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nextProvider>,
     );
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Only this run.")).toBeTruthy();
