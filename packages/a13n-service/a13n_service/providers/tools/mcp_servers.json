@@ -32,12 +32,12 @@
   {
     "key": "airwallex",
     "name": "Airwallex",
-    "description": "Access Airwallex platform APIs.",
-    "url": "https://mcp-demo.airwallex.com/developer",
+    "description": "Search Airwallex documentation and test integrations in its sandbox.",
+    "url": "https://mcp.sandbox.airwallex.com/developer",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/airwallex",
+    "documentation_url": "https://www.airwallex.com/docs/developer-tools/ai/developer-mcp",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/6977ee686ffe1cb730e94f07_Airwallex%20Mark%20-%20Colour%20-%20Square.png",
-    "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
+    "requirements": "Sign in with an Airwallex sandbox account."
   },
   {
     "key": "aiwyn-tax",
@@ -125,7 +125,7 @@
     "description": "Securely access Autodesk's help documentation",
     "url": "https://developer.api.autodesk.com/knowledge/public/v1/mcp",
     "auth": "none",
-    "documentation_url": "https://claude.com/connectors/autodesk-product-help",
+    "documentation_url": "https://help.autodesk.com/view/ADSKMCP/ENU/?guid=ADSKMCP_KnowledgeMcp_autodesk_product_help_mcp_server_html",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/69f518707047601013a4983f_autodesk%20%281%29.svg",
     "requirements": "Public tools are available without sign-in. Provider usage limits and feature requirements may apply."
   },
@@ -385,9 +385,9 @@
     "description": "Access business data from hundreds of sources",
     "url": "https://mcp.coupler.io/mcp",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/coupler-io",
+    "documentation_url": "https://github.com/coupler-io/coupler-io-mcp-server#remote-mcp-hosted--recommended",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/690abef0d363c9893d2b1511_coupler.jpg",
-    "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
+    "requirements": "Sign in to Coupler.io and run a data flow with the matching destination. If your client needs an account-specific MCP URL, copy it from your Coupler.io MCP settings."
   },
   {
     "key": "courtlistener",
@@ -463,10 +463,10 @@
     "name": "Descrybe Legal Engine",
     "description": "Ground your work in clean, structured U.S. primary law",
     "url": "https://mcp.descrybe.com/mcp",
-    "auth": "none",
-    "documentation_url": "https://claude.com/connectors/descrybe-legal-engine",
+    "auth": "oauth",
+    "documentation_url": "https://descrybe.com/resources/use-descrybe-legal-engine-in-any-app-with-custom-mcp-connectors",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/6a02b7f2a55395e024e4ad7b_Descrybe_SVG.svg",
-    "requirements": "Public tools are available without sign-in. Provider usage limits and feature requirements may apply."
+    "requirements": "Sign in with a Descrybe account that has Legal Engine or Platform access."
   },
   {
     "key": "devrev",
@@ -542,9 +542,9 @@
     "key": "excalidraw-app-demo",
     "name": "Excalidraw",
     "description": "MCP for creating interactive hand-drawn diagrams in Excalidraw",
-    "url": "https://excalidraw-mcp-app.vercel.app/mcp",
+    "url": "https://mcp.excalidraw.com/mcp",
     "auth": "none",
-    "documentation_url": "https://claude.com/connectors/excalidraw-app-demo",
+    "documentation_url": "https://github.com/excalidraw/excalidraw-mcp#install",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/698b6d382644a53ecb859c9b_idJpJtW9KY_logos.png",
     "requirements": "Public tools are available without sign-in. Provider usage limits and feature requirements may apply."
   },
@@ -814,10 +814,10 @@
   {
     "key": "jotform",
     "name": "Jotform",
-    "description": "Create forms and analyze submissions.",
+    "description": "Create forms and analyze submissions with interactive previews in MCP Apps clients.",
     "url": "https://mcp.jotform.com/mcp-app",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/jotform",
+    "documentation_url": "https://www.jotform.com/developers/mcp/?tab=mcp-app",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/690abfc71647ce192e81d28a_jotform.jpg",
     "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
   },
@@ -1046,10 +1046,10 @@
     "name": "Mermaid Chart",
     "description": "Validate and render Mermaid diagrams.",
     "url": "https://mcp.mermaid.ai/mcp",
-    "auth": "none",
-    "documentation_url": "https://claude.com/connectors/mermaid-chart",
+    "auth": "bearer",
+    "documentation_url": "https://mermaid.ai/docs/ai/mcp-server",
     "logo_url": "https://svgl.app/library/mermaid-logo-light.svg",
-    "requirements": "Public tools are available without sign-in. Provider usage limits and feature requirements may apply."
+    "requirements": "Create a Mermaid token in your Mermaid account settings. A free account is sufficient."
   },
   {
     "key": "metaview",
@@ -1115,11 +1115,11 @@
     "key": "monte-carlo",
     "name": "Monte Carlo",
     "description": "Data & AI observability",
-    "url": "https://integrations.getmontecarlo.com/mcp",
+    "url": "https://mcp.getmontecarlo.com/mcp",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/monte-carlo",
+    "documentation_url": "https://docs.getmontecarlo.com/docs/mcp-server",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/6a04e495087e98bd9e279ba8_monte_carlo.jpeg",
-    "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
+    "requirements": "Sign in with a Monte Carlo account that has MCP access. Viewer access is read-only; changes require MCP edit access."
   },
   {
     "key": "moodys",
@@ -1285,9 +1285,9 @@
     "key": "parallel",
     "name": "Parallel Search",
     "description": "Real-time web search and content extraction",
-    "url": "https://search.parallel.ai/mcp",
+    "url": "https://mcp.parallel.ai/mcp",
     "auth": "none",
-    "documentation_url": "https://docs.parallel.ai/integrations/mcp/search-mcp",
+    "documentation_url": "https://docs.parallel.ai/integrations/mcp/quickstart",
     "logo_url": "https://mcpservers.org/logos/parallel.svg",
     "requirements": "Public web search with anonymous limits. A Parallel bearer API key enables higher limits."
   },
@@ -1457,9 +1457,9 @@
     "description": "Search, access, and analyze your Ramp financial data",
     "url": "https://ramp-mcp-remote.ramp.com/mcp",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/ramp",
+    "documentation_url": "https://agents.ramp.com/docs/guides/connecting#custom-mcp-clients",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/690ac0e242323897e8eeb479_Ramp.jpg",
-    "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
+    "requirements": "Sign in with your Ramp account. For a custom MCP client, ask Ramp to allowlist its exact OAuth redirect URI."
   },
   {
     "key": "ramp-data",
@@ -1595,11 +1595,11 @@
     "key": "square",
     "name": "Square",
     "description": "Search and manage transaction, merchant, and payment data",
-    "url": "https://mcp.squareup.com/sse",
+    "url": "https://mcp.squareup.com/mcp",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/square",
+    "documentation_url": "https://developer.squareup.com/docs/mcp",
     "logo_url": "https://cdn.prod.website-files.com/68a44d4040f98a4adf2207b6/690ac122efac2533660b7814_Square%20MCP.jpg",
-    "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
+    "requirements": "Sign in with your Square account. If your client's OAuth redirect hostname is not allowed, request access from Square."
   },
   {
     "key": "stripe",
