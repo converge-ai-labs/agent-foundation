@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { dictationChunks, type ChunkPreview } from "./dictation-chunks";
 
 it.each([
@@ -29,3 +29,108 @@ it.each([
     expect(await delivered).toBe(expected);
   },
 );
+
+it("buffers and retries failed segments automatically while recording without surfacing failed state", async () => {
+  vi.useFakeTimers();
+  try {
+    const snapshots: ChunkPreview[] = [];
+    let attempts = 0;
+    const queue = dictationChunks(
+      new AbortController().signal,
+      async () => {
+        attempts++;
+        if (attempts < 3) throw new Error("Transient 429");
+        return "Recovered.";
+      },
+      (preview) => snapshots.push(preview),
+    );
+    queue.add(new Blob(["clip"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts).toBe(1);
+    expect(snapshots.at(-1)).toEqual({ text: "", busy: true, failed: false });
+
+    await vi.advanceTimersByTimeAsync(800);
+    expect(attempts).toBe(2);
+    expect(snapshots.at(-1)).toEqual({ text: "", busy: true, failed: false });
+
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(attempts).toBe(3);
+    expect(snapshots.at(-1)).toEqual({
+      text: "Recovered.",
+      busy: false,
+      failed: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("wakes waiting retries immediately when a sibling segment succeeds or when drained", async () => {
+  vi.useFakeTimers();
+  try {
+    let failFirst = true;
+    const calls: string[] = [];
+    const queue = dictationChunks(
+      new AbortController().signal,
+      async (audio) => {
+        const label = await audio.text();
+        calls.push(label);
+        if (label === "one" && failFirst) {
+          failFirst = false;
+          throw new Error("Temporary error");
+        }
+        return label === "one" ? "First." : "Second.";
+      },
+      () => {},
+    );
+    queue.add(new Blob(["one"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["one"]);
+    // Next segment succeeds before the 800ms backoff expires and wakes segment 0 immediately.
+    queue.add(new Blob(["two"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["one", "two", "one"]);
+    expect(queue.snapshot()).toEqual({
+      text: "First. Second.",
+      busy: false,
+      failed: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("drains waiting retries fast on Stop and surfaces failed only after post-stop retries exhaust", async () => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const queue = dictationChunks(
+      new AbortController().signal,
+      async () => {
+        calls++;
+        throw new Error("Offline");
+      },
+      () => {},
+    );
+    queue.add(new Blob(["clip"]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    expect(queue.snapshot().failed).toBe(false);
+
+    // Stop drains immediately, then retries at 600ms and 1500ms before giving up.
+    queue.drain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(2);
+    expect(queue.snapshot().failed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(calls).toBe(3);
+    expect(queue.snapshot().failed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(calls).toBe(4);
+    expect(queue.snapshot()).toEqual({ text: "", busy: false, failed: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});

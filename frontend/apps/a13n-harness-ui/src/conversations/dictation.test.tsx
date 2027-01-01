@@ -303,7 +303,7 @@ it("uses the existing one-shot endpoint for a short Codex recording", async () =
   expect(recordAudio).not.toHaveBeenCalled();
 });
 
-it("bounds uploads, retries failed audio, and preserves the ordered preview until Use raw", async () => {
+it("auto-retries failed segments silently, drains on Stop, and lets Use raw cancel polishing", async () => {
   const first = deferred<Reply>();
   const second = deferred<Reply>();
   const third = deferred<Reply>();
@@ -327,22 +327,18 @@ it("bounds uploads, retries failed audio, and preserves the ordered preview unti
   await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
   expect(screen.getByRole("status").textContent).toBe("Transcribing…");
   const preview = screen.getByRole("log", { name: "Live transcript" });
-  await act(async () => second.resolve({ data: { text: "Second." } }));
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
-  expect(preview.textContent).toBe("");
   await act(async () => first.reject(new Error("Network unavailable")));
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "Some audio could not be transcribed.",
-  );
+  // Failures during active recording buffer for automatic retry without alarming alerts.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   expect(screen.getByRole("button", { name: "Stop recording" })).toBeTruthy();
-  screen.getByRole("button", { name: "Retry" }).focus();
-  await userEvent.setup().keyboard("{Enter}");
+  // Sibling success wakes the buffered retry automatically.
+  await act(async () => second.resolve({ data: { text: "Second." } }));
   await waitFor(() => expect(post).toHaveBeenCalledTimes(4));
-  expect(stop).not.toHaveBeenCalled();
   expect(post.mock.calls[3][1].body.audio).toEqual(
     post.mock.calls[0][1].body.audio,
   );
-  expect(insert).not.toHaveBeenCalled();
+  expect(preview.textContent).toBe("");
   await act(async () => retry.resolve({ data: { text: "First." } }));
   expect(preview.textContent).toBe("First. Second.");
   preview.focus();
@@ -353,11 +349,12 @@ it("bounds uploads, retries failed audio, and preserves the ordered preview unti
   await userEvent.setup().keyboard("{Enter}");
   await waitFor(() => expect(post).toHaveBeenCalledTimes(5));
   expect(stop).toHaveBeenCalledOnce();
-  expect(screen.getByRole("status").textContent).toBe("Transcribing…");
+  expect(screen.getByRole("status", { name: "Transcribing…" })).toBeTruthy();
   await act(async () => tail.resolve({ data: { text: "Tail." } }));
   expect(preview.textContent).toBe("First. Second.");
   await act(async () => third.resolve({ data: { text: "Third." } }));
-  await screen.findByText("Polishing…");
+  const rawButton = await screen.findByRole("button", { name: "Use raw" });
+  expect(screen.getByRole("status", { name: "Transcribing…" })).toBeTruthy();
   const expected = "First. Second. Third. Tail.";
   expect(preview.textContent).toBe(expected);
   expect(post.mock.calls[5][0]).toBe("/api/dictation/finalize");
@@ -366,7 +363,7 @@ it("bounds uploads, retries failed audio, and preserves the ordered preview unti
     draft: { selected: "old" },
   });
   const signal = post.mock.calls[5][1].signal as AbortSignal;
-  fireEvent.click(screen.getByRole("button", { name: "Use raw" }));
+  fireEvent.click(rawButton);
   expect(signal.aborted).toBe(true);
   expect(insert).toHaveBeenCalledExactlyOnceWith(expected, true);
   await act(async () => polish.resolve({ data: { text: "Late cleanup" } }));
@@ -468,7 +465,7 @@ it("keeps the preview and waits for the tail when the page hides during Stop", a
   }
 });
 
-it("stops capture at the unacknowledged audio limit and preserves the preview and Retry", async () => {
+it("stops capture at the unacknowledged audio limit and auto-drains buffered clips", async () => {
   const recovered = deferred<Reply>();
   const post = vi
     .fn(
@@ -489,7 +486,9 @@ it("stops capture at the unacknowledged audio limit and preserves the preview an
   await screen.findByText("First.");
   const wav = new Blob([new Uint8Array(1_500_000)]);
   speak(wav);
-  await screen.findByRole("button", { name: "Retry" });
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  // Still recording: failed clip stays buffered without showing a manual Retry button.
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   speak(wav, wav, wav, wav, wav, wav, "later audio");
   const warning =
     "Recording stopped: too much audio was waiting to be transcribed.";
@@ -498,9 +497,8 @@ it("stops capture at the unacknowledged audio limit and preserves the preview an
   expect(screen.queryByRole("button", { name: "Stop recording" })).toBeNull();
   expect(screen.getByRole("log").textContent).toBe("First.");
   expect(insert).not.toHaveBeenCalled();
+  // Drain immediately wakes the buffered failed clip alongside the queued ones.
   await act(async () => recovered.resolve({ data: { text: "Recovered." } }));
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(7));
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() =>
     expect(insert).toHaveBeenCalledExactlyOnceWith(
       "Recovered transcript.",
@@ -508,9 +506,6 @@ it("stops capture at the unacknowledged audio limit and preserves the preview an
     ),
   );
   expect(post).toHaveBeenCalledTimes(9);
-  expect(post.mock.calls[7][1].body.audio).toEqual(
-    post.mock.calls[1][1].body.audio,
-  );
   expect(post.mock.calls[8][1].body.transcript).toBe(
     `First.${" Recovered.".repeat(6)}`,
   );

@@ -7,17 +7,21 @@
   outline: none;
 }
 .preview {
+  min-block-size: var(--dictation-preview-min-height, 32px);
   padding: var(--dictation-text-block-inset, 4px)
     var(--dictation-text-inline-inset, 8px);
   color: var(--a13n-text);
   font-size: var(--dictation-preview-font-size, var(--composer-font-size));
-  line-height: 1.55;
+  line-height: var(--dictation-line-height, 1.5);
   overflow-wrap: anywhere;
 }
 .transcript {
   max-block-size: var(--dictation-preview-max-height, min(144px, 28dvh));
   overflow: auto;
   white-space: pre-wrap;
+}
+.transcript:empty {
+  display: none;
 }
 .transcript:focus-visible {
   outline: 1px solid var(--ring);
@@ -47,16 +51,16 @@
   margin-inline-start: 6px;
   vertical-align: middle;
   border-radius: 50%;
-  background: var(--a13n-secondary);
+  background: var(--primary);
+  opacity: 0.72;
   animation: activity 1.3s ease-in-out infinite alternate;
 }
 .bar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-block-start: var(--dictation-action-inset, 8px);
+  gap: 6px;
+  padding-block-start: var(--dictation-action-inset, 2px);
 }
 .equalizer {
   display: inline-flex;
@@ -70,32 +74,23 @@
   min-height: 3px;
   max-height: 13px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--a13n-canvas) 52%, transparent);
+  background: color-mix(in srgb, var(--primary-foreground) 48%, transparent);
   transition: height 90ms ease-out;
 }
 .equalizer i[data-active] {
-  background: var(--a13n-canvas);
+  background: var(--primary-foreground);
 }
 .timer {
   font-size: var(--a13n-text-xs);
   line-height: 1;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  opacity: 0.84;
-}
-.processing {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-xs);
-  overflow-wrap: anywhere;
+  opacity: 0.86;
 }
 .spin {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: var(--dictation-spinner-size, 15px);
+  height: var(--dictation-spinner-size, 15px);
   animation: rotate 0.9s linear infinite;
 }
 .actions {
@@ -104,11 +99,23 @@
   flex: none;
   gap: 6px;
 }
-.panel .actions .cancel {
+.panel .actions :is(.cancel, .selectedAction) {
   inline-size: var(--dictation-icon-size);
   block-size: var(--dictation-icon-size);
   border-radius: 50%;
   padding: 0;
+}
+.panel .actions .selectedAction {
+  background: var(--a13n-selected);
+  color: var(--a13n-text);
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+}
+.panel .actions .selectedAction:hover {
+  background: color-mix(in srgb, var(--primary) 16%, var(--a13n-selected));
+}
+.panel .actions .selectedAction svg {
+  width: var(--dictation-selected-icon-size, 15px);
+  height: var(--dictation-selected-icon-size, 15px);
 }
 .panel .actions .recording {
   position: relative;
@@ -120,12 +127,12 @@
   padding-inline: var(--dictation-pill-padding, 11px);
   border: 0;
   border-radius: 999px;
-  background: var(--a13n-text);
-  color: var(--a13n-canvas);
+  background: var(--primary);
+  color: var(--primary-foreground);
   box-shadow: none;
 }
 .panel .actions .recording:hover {
-  opacity: 0.86;
+  background: color-mix(in srgb, var(--primary) 88%, transparent);
 }
 .panel .actions .recording:focus-visible {
   outline: 2px solid var(--ring);
@@ -136,8 +143,20 @@
   height: var(--dictation-stop-size, 11px);
   flex: none;
 }
-.panel .actions .raw {
-  border-radius: 999px;
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  inline-size: var(--dictation-primary-size, 32px);
+  block-size: var(--dictation-primary-size, 32px);
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.statusBadge:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 @keyframes rotate {
   to {
@@ -146,7 +165,7 @@
 }
 @keyframes activity {
   to {
-    opacity: 0.35;
+    opacity: 0.28;
   }
 }
 @media (prefers-reduced-motion: reduce) {

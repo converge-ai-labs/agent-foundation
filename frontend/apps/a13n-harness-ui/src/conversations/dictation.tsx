@@ -1,7 +1,14 @@
 import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Button } from "a13n-ui";
-import { Microphone, Stop, X, CircleNotch } from "@phosphor-icons/react";
+import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
+import {
+  ArrowClockwise,
+  Check,
+  CircleNotch,
+  Microphone,
+  Stop,
+  X,
+} from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
 import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
@@ -290,6 +297,7 @@ export function Dictation({
           ctl.signal.throwIfAborted();
           if (!wav) {
             captureStopped.current = true;
+            chunks?.drain();
             if (chunks) await finalize(chunks.snapshot());
             return;
           }
@@ -340,6 +348,10 @@ export function Dictation({
     hasTranscript || preview?.busy || preview?.failed || bufferFull;
   const transcribing =
     phase === "transcribing" && (!preview?.failed || preview.busy);
+  const processing =
+    phase === "requesting" || transcribing || phase === "polishing";
+  const statusLabel =
+    phase === "requesting" ? t("Opening microphone…") : t("Transcribing…");
   const placeholder = hasTranscript
     ? undefined
     : phase === "requesting"
@@ -349,12 +361,6 @@ export function Dictation({
         : recording
           ? t("Listening…")
           : undefined;
-  const processingLabel =
-    phase === "polishing"
-      ? t("Polishing…")
-      : transcribing && hasTranscript
-        ? t("Transcribing…")
-        : undefined;
   const latest = recentRms[recentRms.length - 1];
   const stopRecording = () => {
     // Keep a focus target after Stop disappears.
@@ -436,29 +442,7 @@ export function Dictation({
             {t("Recording")}
           </span>
         )}
-        {(phase === "requesting" || transcribing || phase === "polishing") && (
-          <span
-            className={styles.processing}
-            role={processingLabel ? "status" : undefined}
-          >
-            <CircleNotch aria-hidden className={styles.spin} />
-            {processingLabel}
-          </span>
-        )}
         <div className={styles.actions}>
-          {preview?.failed && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                bar.current?.focus({ preventScroll: true });
-                retryChunks.current?.();
-              }}
-            >
-              {t("Retry")}
-            </Button>
-          )}
           <Button
             type="button"
             size="icon-sm"
@@ -469,59 +453,83 @@ export function Dictation({
           >
             <X />
           </Button>
-          {phase === "polishing" ? (
+          {phase === "polishing" && (
             <Button
               type="button"
-              size="sm"
-              variant="outline"
-              className={styles.raw}
+              size="icon-sm"
+              variant="ghost"
+              className={styles.selectedAction}
+              aria-label={t("Use raw")}
               onClick={() => useRaw.current?.()}
             >
-              {t("Use raw")}
+              <Check weight="bold" />
             </Button>
-          ) : phase === "failed" ? (
+          )}
+          {(preview?.failed || phase === "failed") && (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              className={styles.selectedAction}
+              aria-label={t("Retry")}
+              onClick={() => {
+                bar.current?.focus({ preventScroll: true });
+                if (preview?.failed) retryChunks.current?.();
+                else void transcribe();
+              }}
+            >
+              <ArrowClockwise />
+            </Button>
+          )}
+          {recording ? (
             <Button
               type="button"
               size="sm"
-              variant="outline"
-              onClick={() => {
-                bar.current?.focus({ preventScroll: true });
-                void transcribe();
-              }}
+              tooltip
+              className={styles.recording}
+              aria-label={t("Stop recording")}
+              onClick={stopRecording}
             >
-              {t("Retry")}
+              <span className={styles.equalizer} aria-hidden="true">
+                {barWeights.map((weight, index) => {
+                  const height = equalizerHeight(
+                    recentRms[index],
+                    latest,
+                    weight,
+                  );
+                  return (
+                    <i
+                      key={index}
+                      data-active={height > 3 || undefined}
+                      style={{ height }}
+                    />
+                  );
+                })}
+              </span>
+              <span className={styles.timer} aria-hidden="true">
+                {Math.floor(elapsed / 60)}:
+                {String(elapsed % 60).padStart(2, "0")}
+              </span>
+              <Stop aria-hidden weight="fill" className={styles.stopIcon} />
             </Button>
           ) : (
-            recording && (
-              <Button
-                type="button"
-                size="sm"
-                className={styles.recording}
-                aria-label={t("Stop recording")}
-                onClick={stopRecording}
-              >
-                <span className={styles.equalizer} aria-hidden="true">
-                  {barWeights.map((weight, index) => {
-                    const height = equalizerHeight(
-                      recentRms[index],
-                      latest,
-                      weight,
-                    );
-                    return (
-                      <i
-                        key={index}
-                        data-active={height > 3 || undefined}
-                        style={{ height }}
-                      />
-                    );
-                  })}
-                </span>
-                <span className={styles.timer} aria-hidden="true">
-                  {Math.floor(elapsed / 60)}:
-                  {String(elapsed % 60).padStart(2, "0")}
-                </span>
-                <Stop aria-hidden weight="fill" className={styles.stopIcon} />
-              </Button>
+            processing && (
+              <Tooltip>
+                <TooltipTrigger
+                  delay={120}
+                  render={
+                    <span
+                      role={placeholder ? undefined : "status"}
+                      tabIndex={0}
+                      className={styles.statusBadge}
+                      aria-label={statusLabel}
+                    />
+                  }
+                >
+                  <CircleNotch aria-hidden className={styles.spin} />
+                </TooltipTrigger>
+                <TooltipPopup>{statusLabel}</TooltipPopup>
+              </Tooltip>
             )
           )}
         </div>
