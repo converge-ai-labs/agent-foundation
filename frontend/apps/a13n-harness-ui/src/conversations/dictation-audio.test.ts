@@ -177,6 +177,73 @@ it("seals the last preview without uploading again when stopped at a pause", () 
   ]);
 });
 
+it.each([
+  { speechFrames: 125, sealsOnPause: false },
+  { speechFrames: 500, sealsOnPause: true },
+])(
+  "keeps the latest periodic preview when only silence follows ($speechFrames frames)",
+  ({ speechFrames, sealsOnPause }) => {
+    const updates: SpeechWindowUpdate[] = [];
+    const capture = speechChunks(16_000, (update) => updates.push(update));
+    const voice = pcm(1500);
+    for (let i = 0; i < speechFrames; i++)
+      capture.push(voice, i % 3 ? 0.05 : 0.15);
+    expect(updates.at(-1)).toMatchObject({ id: 0, final: false });
+    expect(updates.at(-1)?.audio?.size).toBe(44 + speechFrames * 2048);
+    const quiet = pcm(0);
+    for (let i = 0; i < 11; i++) capture.push(quiet, 0);
+    const beforeStop = speechFrames / 125 + Number(sealsOnPause);
+    expect(updates).toHaveLength(beforeStop);
+    expect(capture.finish()).toBeUndefined();
+    expect(updates).toHaveLength(speechFrames / 125 + 1);
+    expect(updates.at(-1)).toEqual({ id: 0, final: true });
+  },
+);
+
+it("includes a short voiced tail after a periodic preview when stopping", async () => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(16_000, (update) => updates.push(update));
+  const voice = pcm(1500);
+  for (let i = 0; i < 125; i++) capture.push(voice, i % 3 ? 0.05 : 0.15);
+  expect(updates).toHaveLength(1);
+  capture.push(pcm(2600, 240), 0.08);
+  expect(capture.finish()).toBeUndefined();
+  expect(updates).toHaveLength(2);
+  expect(updates[1]).toMatchObject({ id: 0, final: true });
+  const samples = await readWav(updates[1].audio!);
+  expect(samples.length).toBe(125 * 1024 + 240);
+  expect(samples[0]).toBe(1500);
+  expect(samples.at(-1)).toBe(2600);
+});
+
+it("refreshes on a short follow-up clause but keeps the first short clause one-shot", () => {
+  function phrase(capture: ReturnType<typeof speechChunks>, frames: number) {
+    const voice = pcm(1500);
+    for (let i = 0; i < frames; i++) capture.push(voice, i % 3 ? 0.05 : 0.15);
+    const quiet = pcm(0);
+    for (let i = 0; i < 11; i++) capture.push(quiet, 0);
+  }
+
+  const emit = vi.fn();
+  const oneShot = speechChunks(16_000, emit);
+  phrase(oneShot, 13); // 0.83 s
+  expect(oneShot.finish()).toBeInstanceOf(Blob);
+  expect(emit).not.toHaveBeenCalled();
+
+  const capture = speechChunks(16_000, emit);
+  phrase(capture, 25);
+  expect(emit).toHaveBeenCalledOnce();
+  phrase(capture, 13);
+  expect(emit).toHaveBeenCalledTimes(2);
+  expect(emit).toHaveBeenLastCalledWith({
+    id: 0,
+    final: false,
+    audio: expect.any(Blob),
+  });
+  phrase(capture, 8); // 0.51 s
+  expect(emit).toHaveBeenCalledTimes(2);
+});
+
 it("previews a continuous monologue every eight seconds without dropping earlier audio", async () => {
   const updates: SpeechWindowUpdate[] = [];
   const capture = speechChunks(16_000, (update) => updates.push(update));
@@ -281,6 +348,25 @@ it.each([false, true])(
     expect(samples.length).toBe((4 + 60 + 3) * 1024);
     expect(samples[4 * 1024]).toBe(4300);
     expect(capture.finish()).toBeUndefined();
+  },
+);
+
+it.each([16_000, 48_000, 96_000])(
+  "does not preview a 24-second fan hum at %i Hz, with or without quiet pre-roll",
+  (rate) => {
+    const hum = pcm(492);
+    const quiet = pcm(0);
+    for (const startsQuiet of [false, true]) {
+      const emit = vi.fn();
+      const capture = speechChunks(rate, emit);
+      if (startsQuiet)
+        for (let i = 0; i < Math.ceil((rate * 4) / 1024); i++)
+          capture.push(quiet, 0);
+      for (let i = 0; i < Math.ceil((rate * 24) / 1024); i++)
+        capture.push(hum, 0.015);
+      expect(emit).not.toHaveBeenCalled();
+      expect(() => capture.finish()).toThrow("No sound recorded");
+    }
   },
 );
 
