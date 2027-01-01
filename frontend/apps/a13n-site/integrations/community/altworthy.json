@@ -1,0 +1,9 @@
+{
+  "key": "altworthy",
+  "name": "Altworthy",
+  "description": "Find alternatives to Big Tech apps and compare up to four products by ownership, price and licensing. Check dated sources for verified facts.",
+  "url": "https://altworthy.com/mcp",
+  "auth": "none",
+  "documentation_url": "https://altworthy.com/agents",
+  "requirements": "Ten lookup tools are free without an account or API key. You can retrieve up to 1,000 products per person or address each day. Submitting a product or correction and checking submission status require OAuth."
+}
