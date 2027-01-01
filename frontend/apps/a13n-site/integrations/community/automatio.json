@@ -1,0 +1,9 @@
+{
+  "key": "automatio",
+  "name": "Automatio",
+  "description": "Search the web, read public web pages as text, take page screenshots, and analyze images and videos.",
+  "url": "https://automatio.ai/api/v1/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://automatio.ai/mcp",
+  "requirements": "Sign in with an Automatio account via OAuth; tool calls use its credits, and new accounts start with free credits. 26 of the 27 default tools only read. apify_run_actor starts a job on another service, so review its permission."
+}
