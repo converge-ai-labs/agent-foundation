@@ -1,0 +1,9 @@
+{
+  "key": "claude-mem",
+  "name": "Claude-Mem",
+  "description": "Search, inspect timelines, and recall persistent project-scoped memory across coding agent sessions.",
+  "url": "https://cmem.ai/api/mcp",
+  "auth": "oauth",
+  "documentation_url": "https://cmem.ai/docs/claude",
+  "requirements": "Sign in with a cmem.ai account via OAuth 2.1 in the browser. Read tools search and fetch project-scoped memories; write tools save observations, so review permissions for write access."
+}
