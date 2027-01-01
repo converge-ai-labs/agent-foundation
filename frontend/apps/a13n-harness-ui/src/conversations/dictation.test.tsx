@@ -551,3 +551,48 @@ it("pauses live preview auto-scroll when the user scrolls up and resumes near bo
   await waitFor(() => expect(log.textContent).toContain("Third segment."));
   expect(log.scrollTop).toBe(540);
 });
+
+it("cancels on a single Escape even when the transcribing status tooltip is focused", async () => {
+  const polish = deferred<Reply>();
+  const post = vi
+    .fn()
+    .mockResolvedValueOnce({ data: { text: "Segment." } })
+    .mockReturnValueOnce(polish.promise);
+  const { insert, speak } = chunked(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  const stop = await screen.findByRole("button", { name: "Stop recording" });
+  speak("one");
+  await screen.findByText("Segment.");
+  fireEvent.click(stop);
+  const status = await screen.findByRole("status", { name: "Transcribing…" });
+  const user = userEvent.setup();
+  act(() => status.focus());
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Voice input" })).toBeTruthy();
+  await act(async () => polish.resolve({ data: { text: "Late." } }));
+  expect(insert).not.toHaveBeenCalled();
+});
+
+it("keeps focus inside the dictation panel when the status badge unmounts across phase transitions", async () => {
+  const grant = deferred<() => Promise<Blob>>();
+  const stop = vi.fn(async () => new Blob(["sample"]));
+  vi.mocked(recordAudio).mockReturnValueOnce(grant.promise);
+  const post = vi.fn().mockRejectedValueOnce(new Error("Unavailable"));
+  const { insert } = setup(post);
+  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  const badge = document.querySelector<HTMLElement>(
+    '[data-dictation-active] [aria-label="Opening microphone…"]',
+  )!;
+  expect(badge).toBeTruthy();
+  act(() => badge.focus());
+  expect(document.activeElement).toBe(badge);
+  await act(async () => grant.resolve(stop));
+  await screen.findByRole("button", { name: "Stop recording" });
+  const panel = document.querySelector<HTMLElement>("[data-dictation-active]")!;
+  expect(panel.contains(document.activeElement)).toBe(true);
+  // Enter still stops recording without dropping focus to body.
+  await userEvent.setup().keyboard("{Enter}");
+  await screen.findByRole("button", { name: "Retry" });
+  expect(panel.contains(document.activeElement)).toBe(true);
+  expect(insert).not.toHaveBeenCalled();
+});

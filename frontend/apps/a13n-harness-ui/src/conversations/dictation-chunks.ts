@@ -1,9 +1,15 @@
 type Segment =
-  | { state: "queued" | "uploading"; audio: Blob; attempts: number }
+  | {
+      state: "queued" | "uploading";
+      audio: Blob;
+      recordingAttempts: number;
+      postStopAttempts: number;
+    }
   | {
       state: "waiting";
       audio: Blob;
-      attempts: number;
+      recordingAttempts: number;
+      postStopAttempts: number;
       timer: ReturnType<typeof setTimeout>;
     }
   | { state: "failed"; audio: Blob }
@@ -53,7 +59,7 @@ export function dictationChunks(
   }
   signal.addEventListener("abort", clearTimers, { once: true });
 
-  function wakeWaiting(resetAttempts: boolean) {
+  function wakeWaiting(resetRecordingBackoff: boolean) {
     for (let seq = 0; seq < segments.length; seq++) {
       const segment = segments[seq];
       if (segment.state !== "waiting") continue;
@@ -61,20 +67,39 @@ export function dictationChunks(
       segments[seq] = {
         state: "queued",
         audio: segment.audio,
-        attempts: resetAttempts ? 0 : segment.attempts,
+        recordingAttempts: resetRecordingBackoff
+          ? 0
+          : segment.recordingAttempts,
+        postStopAttempts: segment.postStopAttempts,
       };
     }
   }
 
-  function scheduleRetry(seq: number, audio: Blob, attempts: number) {
-    const delay = retryDelay(attempts, stopped);
+  function scheduleRetry(
+    seq: number,
+    audio: Blob,
+    recordingAttempts: number,
+    postStopAttempts: number,
+    delay: number,
+  ) {
     const timer = setTimeout(() => {
       const current = segments[seq];
       if (signal.aborted || !current || current.state !== "waiting") return;
-      segments[seq] = { state: "queued", audio, attempts: attempts + 1 };
+      segments[seq] = {
+        state: "queued",
+        audio,
+        recordingAttempts: current.recordingAttempts,
+        postStopAttempts: current.postStopAttempts,
+      };
       pump();
     }, delay);
-    segments[seq] = { state: "waiting", audio, attempts, timer };
+    segments[seq] = {
+      state: "waiting",
+      audio,
+      recordingAttempts,
+      postStopAttempts,
+      timer,
+    };
   }
 
   function pump() {
@@ -82,25 +107,48 @@ export function dictationChunks(
     for (let seq = 0; active < concurrency && seq < segments.length; seq++) {
       const segment = segments[seq];
       if (segment.state !== "queued") continue;
-      const { audio, attempts } = segment;
-      segments[seq] = { state: "uploading", audio, attempts };
+      const { audio, recordingAttempts, postStopAttempts } = segment;
+      segments[seq] = {
+        state: "uploading",
+        audio,
+        recordingAttempts,
+        postStopAttempts,
+      };
       active++;
-      void send(seq, audio, attempts);
+      void send(seq, audio);
     }
     change(snapshot());
   }
 
-  async function send(seq: number, audio: Blob, attempts: number) {
+  async function send(seq: number, audio: Blob) {
     try {
       const text = (await upload(audio)).trim();
       segments[seq] = { state: "done", text };
       pendingAudioBytes -= audio.size;
-      // Connectivity or rate limits just cleared; drain buffered retries immediately.
-      wakeWaiting(true);
+      // Connectivity or rate limits just cleared; wake buffered retries early
+      // without replenishing their post-Stop retry budget.
+      wakeWaiting(!stopped);
     } catch {
-      if (!signal.aborted) {
-        if (!stopped || attempts < postStopBackoffMs.length) {
-          scheduleRetry(seq, audio, attempts);
+      const current = segments[seq];
+      if (!signal.aborted && current && current.state === "uploading") {
+        if (!stopped) {
+          const delay = retryDelay(current.recordingAttempts, false);
+          scheduleRetry(
+            seq,
+            audio,
+            current.recordingAttempts + 1,
+            current.postStopAttempts,
+            delay,
+          );
+        } else if (current.postStopAttempts < postStopBackoffMs.length) {
+          const delay = retryDelay(current.postStopAttempts, true);
+          scheduleRetry(
+            seq,
+            audio,
+            current.recordingAttempts,
+            current.postStopAttempts + 1,
+            delay,
+          );
         } else {
           segments[seq] = { state: "failed", audio };
         }
@@ -137,14 +185,19 @@ export function dictationChunks(
       )
         return false;
       pendingAudioBytes += audio.size;
-      segments.push({ state: "queued", audio, attempts: 0 });
+      segments.push({
+        state: "queued",
+        audio,
+        recordingAttempts: 0,
+        postStopAttempts: 0,
+      });
       pump();
       return true;
     },
     drain() {
       if (signal.aborted || stopped) return;
       stopped = true;
-      wakeWaiting(true);
+      wakeWaiting(false);
       pump();
     },
     retry() {
@@ -155,7 +208,8 @@ export function dictationChunks(
           segments[seq] = {
             state: "queued",
             audio: segment.audio,
-            attempts: 0,
+            recordingAttempts: 0,
+            postStopAttempts: 0,
           };
         }
       }

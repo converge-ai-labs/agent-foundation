@@ -1,5 +1,11 @@
 import { pageLifecycle, pageVisible } from "../page-lifecycle";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
 import {
   ArrowClockwise,
@@ -66,6 +72,14 @@ export function Dictation({
   const [recentRms, setRecentRms] = useState(quietRms);
   const [elapsed, setElapsed] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
+  const statusBadgeRef = useCallback((el: HTMLSpanElement | null) => {
+    if (!el) return;
+    return () => {
+      if (document.activeElement === el) {
+        bar.current?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   const previewScroll = useRef<HTMLDivElement>(null);
   const stickPreviewBottom = useRef(true);
   const [preview, setPreview] = useState<ChunkPreview>();
@@ -514,11 +528,17 @@ export function Dictation({
             </Button>
           ) : (
             processing && (
-              <Tooltip>
+              <Tooltip
+                onOpenChange={(_open, details) => {
+                  if (details.reason === "escape-key")
+                    details.allowPropagation();
+                }}
+              >
                 <TooltipTrigger
                   delay={120}
                   render={
                     <span
+                      ref={statusBadgeRef}
                       role={placeholder ? undefined : "status"}
                       tabIndex={0}
                       className={styles.statusBadge}

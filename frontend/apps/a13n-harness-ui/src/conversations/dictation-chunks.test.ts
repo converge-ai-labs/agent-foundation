@@ -134,3 +134,73 @@ it("drains waiting retries fast on Stop and surfaces failed only after post-stop
     vi.useRealTimers();
   }
 });
+
+it("gives in-flight segments their full post-Stop budget regardless of recording retries", async () => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    let rejectInFlight!: (error: Error) => void;
+    const queue = dictationChunks(
+      new AbortController().signal,
+      async () => {
+        calls++;
+        if (calls === 3) {
+          return new Promise<string>((_resolve, reject) => {
+            rejectInFlight = reject;
+          });
+        }
+        throw new Error("Offline");
+      },
+      () => {},
+    );
+    queue.add(new Blob(["clip"]));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.advanceTimersByTimeAsync(1600);
+    // Third attempt is currently in-flight after 2 recording-phase failures.
+    expect(calls).toBe(3);
+
+    queue.drain();
+    rejectInFlight(new Error("Offline"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queue.snapshot().failed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(600);
+    expect(calls).toBe(4);
+    expect(queue.snapshot().failed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(calls).toBe(5);
+    expect(queue.snapshot()).toEqual({ text: "", busy: false, failed: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("wakes waiting retries on sibling success after Stop without extending their post-Stop budget", async () => {
+  vi.useFakeTimers();
+  try {
+    let badAttempts = 0;
+    const queue = dictationChunks(
+      new AbortController().signal,
+      async (audio) => {
+        const label = await audio.text();
+        if (label === "bad") {
+          badAttempts++;
+          throw new Error("Permanent bad clip");
+        }
+        return label;
+      },
+      () => {},
+    );
+    queue.add(new Blob(["bad"]));
+    for (let i = 0; i < 6; i++) queue.add(new Blob([`ok-${i}`]));
+    queue.drain();
+    await vi.advanceTimersByTimeAsync(5000);
+    // 1 initial attempt + 2 post-Stop retries = 3 total, never extended by sibling successes.
+    expect(badAttempts).toBe(3);
+    expect(queue.snapshot()).toEqual({ text: "", busy: false, failed: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
