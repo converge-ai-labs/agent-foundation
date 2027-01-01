@@ -263,13 +263,13 @@ export function Dictation({
       const chunks = target.streaming
         ? dictationChunks(
             ctl.signal,
-            async (wav) => {
+            async (wav, attemptSignal) => {
               const audio = await encodeAudio(wav);
-              ctl.signal.throwIfAborted();
+              attemptSignal.throwIfAborted();
               const response = await result(
                 client.POST("/api/dictation/chunk", {
                   body: { audio },
-                  signal: ctl.signal,
+                  signal: attemptSignal,
                 }),
               );
               return response.text;
@@ -282,11 +282,11 @@ export function Dictation({
         : undefined;
       if (chunks) retryChunks.current = chunks.retry;
       const stop = chunks
-        ? await recordChunkedAudio(ctl.signal, level, fail, (wav) => {
+        ? await recordChunkedAudio(ctl.signal, level, fail, (event) => {
             if (
               ctl.signal.aborted ||
               audioLimitReached.current ||
-              chunks.add(wav)
+              chunks.update(event)
             )
               return;
             // Keep the admitted clips and their Retry actions. No further audio enters the queue.

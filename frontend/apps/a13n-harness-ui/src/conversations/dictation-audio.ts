@@ -53,15 +53,19 @@ export function recordAudio(
   });
 }
 
+export type SpeechWindowUpdate = {
+  id: number;
+  audio?: Blob;
+  final: boolean;
+};
+
 export function recordChunkedAudio(
   signal: AbortSignal,
   level: (value: number) => void,
   fail: (error: Error) => void,
-  onChunk: (wav: Blob) => void,
+  emit: (update: SpeechWindowUpdate) => void,
 ) {
-  return captureAudio(signal, level, fail, (rate) =>
-    speechChunks(rate, onChunk),
-  );
+  return captureAudio(signal, level, fail, (rate) => speechChunks(rate, emit));
 }
 
 async function captureAudio<T>(
@@ -167,17 +171,22 @@ type SpeechFrame = {
   speech: boolean;
 };
 
-/** A rolling VAD buffer. Only the current utterance and a few quiet frames hold PCM. */
+/** Keep one window of acoustic context across successive transcript previews. */
 export function speechChunks(
   rate: number,
-  emit: (wav: Blob) => void,
+  emit: (update: SpeechWindowUpdate) => void,
 ): CaptureBuffer<Blob | undefined> {
   const framesFor = (ms: number) =>
     Math.ceil((ms * rate) / 1000 / frameSamples);
   // The capture device may use a different sample rate than requested.
   const maxFrames = Math.min(
-    framesFor(12_000),
+    framesFor(45_000),
     Math.floor(1_500_000 / (frameSamples * 2)),
+  );
+  const softWindow = Math.min(framesFor(30_000), Math.floor(maxFrames * 0.72));
+  const previewInterval = Math.min(
+    framesFor(8_000),
+    Math.max(framesFor(2_000), Math.floor(maxFrames / 4)),
   );
   const preRoll = Math.min(framesFor(250), Math.floor(maxFrames / 4));
   const splitWindow = Math.min(framesFor(2000), Math.floor(maxFrames / 3));
@@ -193,6 +202,8 @@ export function speechChunks(
   let noise = 0.003;
   let lead: SpeechFrame[] = [];
   let frames: SpeechFrame[] = [];
+  let windowId = 0;
+  let emittedLength = 0;
   let voiced = 0;
   let quiet = 0;
   let streamed = false;
@@ -218,15 +229,31 @@ export function speechChunks(
     }
   }
 
-  function flush(count: number) {
-    const clip = wav(
+  function windowAudio(count = frames.length) {
+    return wav(
       frames.slice(0, count).map(({ pcm }) => pcm),
       rate,
     );
+  }
+
+  function voicedSinceEmit() {
+    return frames.slice(emittedLength).filter(({ speech }) => speech).length;
+  }
+
+  function preview() {
+    const audio = windowAudio();
+    emittedLength = frames.length;
+    streamed = true;
+    emit({ id: windowId, audio, final: false });
+  }
+
+  function seal(count: number, audio?: Blob) {
+    const id = windowId++;
     frames = frames.slice(count);
+    emittedLength = 0;
     recount();
     streamed = true;
-    emit(clip);
+    emit({ id, ...(audio ? { audio } : {}), final: true });
   }
 
   function paddedEnd() {
@@ -238,11 +265,16 @@ export function speechChunks(
 
   function settlePause() {
     const end = paddedEnd();
-    if (voiced >= minSpeech) {
-      flush(end);
-    } else {
-      // Keep short phrases together with just padding and the next onset's pre-roll.
-      keepSilenceAsLead(frames.splice(end));
+    // Keep just padding and the next onset's pre-roll between phrases.
+    keepSilenceAsLead(frames.splice(end));
+    emittedLength = Math.min(emittedLength, frames.length);
+    if (frames.length >= softWindow) {
+      seal(
+        frames.length,
+        frames.length > emittedLength ? windowAudio() : undefined,
+      );
+    } else if (voicedSinceEmit() >= minSpeech) {
+      preview();
     }
   }
 
@@ -253,12 +285,15 @@ export function speechChunks(
     const minimum = Math.min(...recentRms);
     if (minimum <= noise || Math.max(...recentRms) >= minimum * 2.2) return 0;
     noise += (minimum - noise) * 0.25;
-    // Reclassify buffered frames from this window after a steady noise floor
-    // rises. A fan starting up must not become a voiced phrase of its own.
+    // Reject new steady noise without revising already-previewed speech.
     let revised = false;
     const floor = minimum * 1.7;
     const first = current - stabilityWindow + 1;
-    for (let i = frames.length - 1; i >= 0 && frames[i].index >= first; i--) {
+    for (
+      let i = frames.length - 1;
+      i >= emittedLength && frames[i].index >= first;
+      i--
+    ) {
       const frame = frames[i];
       if (frame.speech && frame.rms < floor) {
         frame.speech = false;
@@ -302,7 +337,12 @@ export function speechChunks(
         for (let i = seam - 1; i >= maxFrames - splitWindow; i--) {
           if (frames[i].rms < frames[seam].rms) seam = i;
         }
-        flush(seam + 1);
+        seal(seam + 1, windowAudio(seam + 1));
+      } else if (
+        frames.length - emittedLength >= previewInterval &&
+        voicedSinceEmit() >= minSpeech
+      ) {
+        preview();
       }
     },
     finish() {
@@ -311,12 +351,8 @@ export function speechChunks(
         return;
       }
       const count = paddedEnd();
-      if (streamed) flush(count);
-      else
-        return wav(
-          frames.slice(0, count).map(({ pcm }) => pcm),
-          rate,
-        );
+      if (!streamed) return windowAudio(count);
+      seal(count, count > emittedLength ? windowAudio(count) : undefined);
     },
   };
 }
