@@ -272,15 +272,18 @@
 
 .form[data-dictating] {
   --dictation-preview-max-height: 72px;
+  --dictation-preview-min-height: 24px;
   --dictation-preview-font-size: var(--a13n-text-sm);
   --dictation-text-inline-inset: var(--reply-text-inline-inset);
   --dictation-text-block-inset: var(--reply-text-block-inset);
-  --dictation-action-inset: 6px;
+  --dictation-action-inset: 4px;
   --dictation-primary-size: 24px;
   --dictation-equalizer-gap: 2px;
   --dictation-pill-gap: 5px;
   --dictation-pill-padding: 8px;
   --dictation-stop-size: 9px;
+  --dictation-spinner-size: 13px;
+  --dictation-selected-icon-size: 13px;
 }
 .form button[data-size^="icon"] {
   width: 24px;

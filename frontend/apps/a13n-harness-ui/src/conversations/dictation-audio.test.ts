@@ -1,5 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { recordAudio, speechChunks } from "./dictation-audio";
+import {
+  recordAudio,
+  speechChunks,
+  type SpeechWindowUpdate,
+} from "./dictation-audio";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -122,25 +126,28 @@ async function readWav(blob: Blob) {
   return new Int16Array(buffer, 44);
 }
 
-it("cuts at a pause with pre-roll and trailing padding and flushes a short audible tail", async () => {
-  const pieces: Blob[] = [];
-  const capture = speechChunks(16_000, (piece) => pieces.push(piece));
+it("keeps cumulative speech across pauses with pre-roll and trailing padding", async () => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(16_000, (update) => updates.push(update));
   for (let i = 0; i < 8; i++) capture.push(pcm(80 + i), 0.003);
   for (let i = 0; i < 25; i++) capture.push(pcm(1200), 0.04);
   for (let i = 0; i < 10; i++) capture.push(pcm(40), 0.001);
-  expect(pieces).toHaveLength(0);
+  expect(updates).toHaveLength(0);
   capture.push(pcm(40), 0.001);
-  expect(pieces).toHaveLength(1);
-  const first = await readWav(pieces[0]);
+  expect(updates).toHaveLength(1);
+  expect(updates[0]).toMatchObject({ id: 0, final: false });
+  const first = await readWav(updates[0].audio!);
   expect(first.length).toBe(1024 * (4 + 25 + 3));
   expect(first[0]).toBe(84);
   expect(first[1024 * 4]).toBe(1200);
   expect(first.at(-1)).toBe(40);
   capture.push(pcm(-1500, 240), 0.05);
   expect(capture.finish()).toBeUndefined();
-  expect(pieces).toHaveLength(2);
-  const last = await readWav(pieces[1]);
-  expect(last.length).toBe(4 * 1024 + 240);
+  expect(updates).toHaveLength(2);
+  expect(updates[1]).toMatchObject({ id: 0, final: true });
+  const last = await readWav(updates[1].audio!);
+  expect(last.length).toBe(first.length + 4 * 1024 + 240);
+  expect(first.every((sample, i) => sample === last[i])).toBe(true);
   expect(last.at(-1)).toBe(-1500);
 });
 
@@ -158,43 +165,151 @@ it("returns one WAV for short speech and never emits chunks for adapted backgrou
   expect(emit).not.toHaveBeenCalled();
 });
 
-it("splits a monologue at the recent energy minimum and keeps recording beyond 10 MiB", async () => {
-  const sizes: number[] = [];
-  const capture = speechChunks(16_000, (piece) => sizes.push(piece.size));
-  const voice = pcm(1800);
-  for (let i = 0; i < 188; i++)
-    capture.push(
-      i === 169 ? pcm(300) : voice,
-      i === 169 ? 0.01 : i % 3 ? 0.055 : 0.15,
-    );
-  expect(sizes).toEqual([44 + 170 * 2048]);
-  for (let i = 0; i < 5200; i++) capture.push(voice, i % 3 ? 0.055 : 0.15);
+it("seals the last preview without uploading again when stopped at a pause", () => {
+  const emit = vi.fn();
+  const capture = speechChunks(16_000, emit);
+  for (let i = 0; i < 25; i++) capture.push(pcm(1200), 0.04);
+  for (let i = 0; i < 14; i++) capture.push(pcm(40), 0.001);
   expect(capture.finish()).toBeUndefined();
-  expect(Math.max(...sizes)).toBeLessThan(44 + 235 * 2048); // 15 s upper bound
-  expect(sizes.reduce((a, b) => a + b - 44, 0)).toBe(5388 * 2048);
+  expect(emit.mock.calls).toEqual([
+    [{ id: 0, audio: expect.any(Blob), final: false }],
+    [{ id: 0, final: true }],
+  ]);
 });
 
-it.each([48_000, 96_000])(
-  "bounds a continuous clip at %i Hz to the API's audio budget",
-  (rate) => {
-    const clips: Blob[] = [];
-    const capture = speechChunks(rate, (clip) => clips.push(clip));
-    const high = pcm(3200),
-      low = pcm(1000);
-    const frames = Math.ceil((rate * 26) / 1024);
-    for (let i = 0; i < frames; i++)
-      capture.push(i % 5 ? high : low, i % 5 ? 0.098 : 0.031);
+it.each([
+  { speechFrames: 125, sealsOnPause: false },
+  { speechFrames: 500, sealsOnPause: true },
+])(
+  "keeps the latest periodic preview when only silence follows ($speechFrames frames)",
+  ({ speechFrames, sealsOnPause }) => {
+    const updates: SpeechWindowUpdate[] = [];
+    const capture = speechChunks(16_000, (update) => updates.push(update));
+    const voice = pcm(1500);
+    for (let i = 0; i < speechFrames; i++)
+      capture.push(voice, i % 3 ? 0.05 : 0.15);
+    expect(updates.at(-1)).toMatchObject({ id: 0, final: false });
+    expect(updates.at(-1)?.audio?.size).toBe(44 + speechFrames * 2048);
+    const quiet = pcm(0);
+    for (let i = 0; i < 11; i++) capture.push(quiet, 0);
+    const beforeStop = speechFrames / 125 + Number(sealsOnPause);
+    expect(updates).toHaveLength(beforeStop);
     expect(capture.finish()).toBeUndefined();
-    expect(clips.length).toBeGreaterThan(1);
-    for (const clip of clips) {
-      expect(clip.size - 44).toBeLessThanOrEqual(1_500_000);
-      expect(4 * Math.ceil(clip.size / 3)).toBeLessThanOrEqual(2_500_000);
-    }
-    expect(clips.reduce((sum, clip) => sum + clip.size - 44, 0)).toBe(
-      frames * 2048,
-    );
+    expect(updates).toHaveLength(speechFrames / 125 + 1);
+    expect(updates.at(-1)).toEqual({ id: 0, final: true });
   },
 );
+
+it("includes a short voiced tail after a periodic preview when stopping", async () => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(16_000, (update) => updates.push(update));
+  const voice = pcm(1500);
+  for (let i = 0; i < 125; i++) capture.push(voice, i % 3 ? 0.05 : 0.15);
+  expect(updates).toHaveLength(1);
+  capture.push(pcm(2600, 240), 0.08);
+  expect(capture.finish()).toBeUndefined();
+  expect(updates).toHaveLength(2);
+  expect(updates[1]).toMatchObject({ id: 0, final: true });
+  const samples = await readWav(updates[1].audio!);
+  expect(samples.length).toBe(125 * 1024 + 240);
+  expect(samples[0]).toBe(1500);
+  expect(samples.at(-1)).toBe(2600);
+});
+
+it("refreshes on a short follow-up clause but keeps the first short clause one-shot", () => {
+  function phrase(capture: ReturnType<typeof speechChunks>, frames: number) {
+    const voice = pcm(1500);
+    for (let i = 0; i < frames; i++) capture.push(voice, i % 3 ? 0.05 : 0.15);
+    const quiet = pcm(0);
+    for (let i = 0; i < 11; i++) capture.push(quiet, 0);
+  }
+
+  const emit = vi.fn();
+  const oneShot = speechChunks(16_000, emit);
+  phrase(oneShot, 13); // 0.83 s
+  expect(oneShot.finish()).toBeInstanceOf(Blob);
+  expect(emit).not.toHaveBeenCalled();
+
+  const capture = speechChunks(16_000, emit);
+  phrase(capture, 25);
+  expect(emit).toHaveBeenCalledOnce();
+  phrase(capture, 13);
+  expect(emit).toHaveBeenCalledTimes(2);
+  expect(emit).toHaveBeenLastCalledWith({
+    id: 0,
+    final: false,
+    audio: expect.any(Blob),
+  });
+  phrase(capture, 8); // 0.51 s
+  expect(emit).toHaveBeenCalledTimes(2);
+});
+
+it("previews a continuous monologue every eight seconds without dropping earlier audio", async () => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(16_000, (update) => updates.push(update));
+  for (let i = 0; i < 260; i++)
+    capture.push(pcm(1000 + i), i % 3 ? 0.04 : 0.12);
+  expect(capture.finish()).toBeUndefined();
+  expect(
+    updates.map(({ id, final, audio }) => [id, final, audio?.size]),
+  ).toEqual([
+    [0, false, 44 + 125 * 2048],
+    [0, false, 44 + 250 * 2048],
+    [0, true, 44 + 260 * 2048],
+  ]);
+  for (const { audio } of updates) {
+    const samples = await readWav(audio!);
+    expect(Array.from(samples.filter((_value, i) => i % 1024 === 0))).toEqual(
+      Array.from({ length: samples.length / 1024 }, (_, i) => 1000 + i),
+    );
+  }
+});
+
+it("soft-seals at a natural pause after thirty seconds and starts the next window with pre-roll", async () => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(16_000, (update) => updates.push(update));
+  const voice = pcm(1500);
+  for (let i = 0; i < 470; i++) capture.push(voice, i % 3 ? 0.05 : 0.15);
+  expect(updates).toHaveLength(3);
+  for (let i = 0; i < 11; i++) capture.push(pcm(i), 0.001);
+  expect(updates[3]).toMatchObject({ id: 0, final: true });
+  expect(updates[3].audio?.size).toBe(44 + 473 * 2048);
+  capture.push(pcm(2600), 0.08);
+  expect(capture.finish()).toBeUndefined();
+  expect(updates[4]).toMatchObject({ id: 1, final: true });
+  const samples = await readWav(updates[4].audio!);
+  expect(Array.from(samples.filter((_value, i) => i % 1024 === 0))).toEqual([
+    7, 8, 9, 10, 2600,
+  ]);
+});
+
+it.each([
+  [16_000, 704],
+  [48_000, 732],
+  [96_000, 732],
+])("hard-seals at a quiet seam within the API budget at %i Hz", (rate, cap) => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(rate, (update) => updates.push(update));
+  const high = pcm(3200),
+    low = pcm(1000),
+    seam = pcm(350);
+  const frames = cap + 80;
+  for (let i = 0; i < frames; i++) {
+    // Put equal energy minima near the cap; the later one is the seam.
+    if (i === cap - 17 || i === cap - 2) capture.push(seam, 0.01);
+    else capture.push(i % 5 ? high : low, i % 5 ? 0.098 : 0.031);
+  }
+  expect(capture.finish()).toBeUndefined();
+  const final = updates.filter((update) => update.final);
+  expect(final.map(({ id, audio }) => [id, audio?.size])).toEqual([
+    [0, 44 + (cap - 1) * 2048],
+    [1, 44 + 81 * 2048],
+  ]);
+  for (const { audio } of updates) {
+    expect(audio!.size - 44).toBeLessThanOrEqual(1_500_000);
+    expect(4 * Math.ceil(audio!.size / 3)).toBeLessThanOrEqual(2_500_000);
+  }
+});
 
 it("keeps a non-overlapping pre-roll for the next phrase after compressing a long pause", async () => {
   const clip = vi.fn();
@@ -217,21 +332,58 @@ it("keeps a non-overlapping pre-roll for the next phrase after compressing a lon
 it.each([false, true])(
   "rejects steady noise (starts mid-session: %s) without blocking modulated speech",
   async (midSession) => {
-    const clips: Blob[] = [];
-    const capture = speechChunks(16_000, (clip) => clips.push(clip));
+    const updates: SpeechWindowUpdate[] = [];
+    const capture = speechChunks(16_000, (update) => updates.push(update));
     const hum = pcm(492);
     if (midSession) for (let i = 0; i < 60; i++) capture.push(pcm(0), 0);
     for (let i = 0; i < 375; i++) capture.push(hum, 0.015); // 24 s
-    expect(clips).toHaveLength(0);
+    expect(updates).toHaveLength(0);
     const quietVoice = pcm(1500),
       loudVoice = pcm(4300);
     for (let i = 0; i < 60; i++)
       capture.push(i % 3 ? quietVoice : loudVoice, i % 3 ? 0.046 : 0.131);
     for (let i = 0; i < 11; i++) capture.push(hum, 0.015);
-    expect(clips).toHaveLength(1);
-    const samples = await readWav(clips[0]);
+    expect(updates).toHaveLength(1);
+    const samples = await readWav(updates[0].audio!);
     expect(samples.length).toBe((4 + 60 + 3) * 1024);
     expect(samples[4 * 1024]).toBe(4300);
     expect(capture.finish()).toBeUndefined();
   },
 );
+
+it.each([16_000, 48_000, 96_000])(
+  "does not preview a 24-second fan hum at %i Hz, with or without quiet pre-roll",
+  (rate) => {
+    const hum = pcm(492);
+    const quiet = pcm(0);
+    for (const startsQuiet of [false, true]) {
+      const emit = vi.fn();
+      const capture = speechChunks(rate, emit);
+      if (startsQuiet)
+        for (let i = 0; i < Math.ceil((rate * 4) / 1024); i++)
+          capture.push(quiet, 0);
+      for (let i = 0; i < Math.ceil((rate * 24) / 1024); i++)
+        capture.push(hum, 0.015);
+      expect(emit).not.toHaveBeenCalled();
+      expect(() => capture.finish()).toThrow("No sound recorded");
+    }
+  },
+);
+
+it("protects the previewed prefix when a fan starts during speech", async () => {
+  const updates: SpeechWindowUpdate[] = [];
+  const capture = speechChunks(16_000, (update) => updates.push(update));
+  for (let i = 0; i < 105; i++) capture.push(pcm(1600), i % 3 ? 0.05 : 0.15);
+  for (let i = 0; i < 20; i++) capture.push(pcm(450), 0.013);
+  expect(updates).toHaveLength(1);
+  const prefix = await readWav(updates[0].audio!);
+  for (let i = 0; i < 55; i++) capture.push(pcm(425), 0.013);
+  expect(updates).toHaveLength(1);
+  capture.push(pcm(2800), 0.085);
+  expect(capture.finish()).toBeUndefined();
+  expect(updates[1]).toMatchObject({ id: 0, final: true });
+  const final = await readWav(updates[1].audio!);
+  expect(prefix.every((sample, i) => sample === final[i])).toBe(true);
+  expect(final.length).toBe(prefix.length + (3 + 4 + 1) * 1024);
+  expect(final.at(-1)).toBe(2800);
+});
