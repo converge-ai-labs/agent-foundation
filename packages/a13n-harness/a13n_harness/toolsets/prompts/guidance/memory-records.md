@@ -10,6 +10,7 @@ Record memories keep short records across conversations and may be shared with o
 
 <writes>
 - Records have no versions: the last write wins.
+- `indexing: true` means the write was accepted. Keep the returned ID and do not repeat the write. Search results may lag until indexing finishes.
 - `write_unconfirmed` means the memory did not confirm a write, which may or may not have happened. Do not repeat the call without checking its outcome.
 </writes>
 

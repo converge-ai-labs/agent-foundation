@@ -1,14 +1,14 @@
 ---
 title: Memory
-description: Attach versioned file memories or semantic Mem0 record stores to Harness agents so knowledge and user preferences persist across threads.
+description: Attach versioned file memories or semantic record stores from Mem0 or Supermemory to Harness agents so knowledge and user preferences persist across threads.
 ---
 
 Use **Memory** when one Thread should share durable knowledge with future Threads. For tasks and notes inside a single Thread, use [working state](context.md#working-state).
 
-| Memory kind   | Capability               | How the Model reads & writes                                            |
-| ------------- | ------------------------ | ----------------------------------------------------------------------- |
-| File memory   | `FileMemoryCapability`   | UTF-8 Markdown tree (`DirectoryFileStore`) with version-checked edits   |
-| Record memory | `RecordMemoryCapability` | Short facts (`MEM0_OSS` / `MEM0_PLATFORM`) recalled by semantic meaning |
+| Memory kind   | Capability               | How the Model reads & writes                                                            |
+| ------------- | ------------------------ | --------------------------------------------------------------------------------------- |
+| File memory   | `FileMemoryCapability`   | UTF-8 Markdown tree (`DirectoryFileStore`) with version-checked edits                   |
+| Record memory | `RecordMemoryCapability` | Short facts (`MEM0_OSS` / `MEM0_PLATFORM` / `SUPERMEMORY`) recalled by semantic meaning |
 
 ## File memory
 
@@ -82,3 +82,21 @@ async with (
 ```
 
 At the start of a Run, `<memory-recall>` injects the closest records (`recall=False` disables automatic recall). Models query and mutate records with `memory_record_search`, `memory_record_list`, `memory_record_add`, `memory_record_update`, and `memory_record_delete` (`read` mounts expose search and list only). Implement `RecordStore` for custom vector/search backends.
+
+For hosted Supermemory, set `SUPERMEMORY_API_KEY` and choose a dedicated namespace for each memory.
+
+```python
+import os
+from a13n_harness.providers.memory import SUPERMEMORY
+
+async with SUPERMEMORY.open(
+    {}, {"api_key": os.environ["SUPERMEMORY_API_KEY"]}, namespace="alice_facts"
+) as store:
+    await store.add("We chose monthly billing.")
+    for match in await store.search("billing", limit=5):
+        print(match.text)
+```
+
+The empty configuration uses `https://api.supermemory.ai`. To use a trusted alternative endpoint, pass `{"base_url": "https://memory.example.com"}` as the first argument. The default HTTP client allows public HTTPS endpoints only.
+
+Use 1 to 100 ASCII letters, digits, underscores, colons or hyphens in the namespace. Hybrid search returns the full source record once even when several chunks or learned memories match. If an add or update returns `indexing: true`, Supermemory has accepted the write. Keep the ID and wait for indexing before searching, editing or deleting the record. Sending the same add again creates a duplicate. Hybrid search can find indexed chunks while memory extraction continues. If a write returns `write_unconfirmed`, check the records before writing again.

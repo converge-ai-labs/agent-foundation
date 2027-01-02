@@ -3,13 +3,13 @@ title: Memory
 description: Maintain long-term team knowledge across conversations, run automated Dreams-style distillation workflows, and review candidate diffs before publishing.
 ---
 
-Persist durable knowledge across sessions using **Memory Spaces** (structured team & session Markdown with automated consolidation) or [Standalone memories](standalone-memory.md) (thread-mounted file trees and Mem0 semantic records).
+Persist durable knowledge across sessions using **Memory Spaces** (structured team & session Markdown with automated consolidation) or [Standalone memories](standalone-memory.md) (thread-mounted file trees and semantic records).
 
-| Need                                                     | Pattern                                                             |
-| -------------------------------------------------------- | ------------------------------------------------------------------- |
-| Shared team knowledge, session notes & curated diffs     | [Memory Spaces](#memory-spaces)                                     |
-| Isolated versioned file tree mounted on specific threads | [Standalone file memory](standalone-memory.md#create-a-file-memory) |
-| Semantic similarity recall of short facts                | [Record memory via Mem0](standalone-memory.md#record-memories)      |
+| Need                                                     | Pattern                                                                       |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Shared team knowledge, session notes & curated diffs     | [Memory Spaces](#memory-spaces)                                               |
+| Isolated versioned file tree mounted on specific threads | [Standalone file memory](standalone-memory.md#create-a-file-memory)           |
+| Semantic similarity recall of short facts                | [Record memory via Mem0 or Supermemory](standalone-memory.md#record-memories) |
 
 ## Memory Spaces
 

@@ -99,7 +99,7 @@ class MemoryRecordToolset:
         mount = mounted(self._mounts, memory, "write")
         with _store_failures():
             record = await mount.store.add(validate_record_text(text, max_chars=self._record_chars))
-        return {"memory": mount.name, "id": record.id}
+        return _write_result(mount.name, record)
 
     async def update(
         self, ctx: RunContext[AgentContext], memory: MemoryName, id: _RecordId, text: _Text
@@ -108,7 +108,7 @@ class MemoryRecordToolset:
         mount = mounted(self._mounts, memory, "write")
         with _store_failures():
             record = await mount.store.update(id, validate_record_text(text, max_chars=self._record_chars))
-        return {"memory": mount.name, "id": record.id}
+        return _write_result(mount.name, record)
 
     async def delete(self, ctx: RunContext[AgentContext], memory: MemoryName, id: _RecordId) -> dict[str, JsonValue]:
         del ctx
@@ -116,6 +116,13 @@ class MemoryRecordToolset:
         with _store_failures():
             await mount.store.delete(id)
         return {"memory": mount.name, "id": id, "deleted": True}
+
+
+def _write_result(memory: str, record: MemoryRecord) -> dict[str, JsonValue]:
+    result: dict[str, JsonValue] = {"memory": memory, "id": record.id}
+    if record.indexing:
+        result["indexing"] = True
+    return result
 
 
 def record_json(record: MemoryRecord) -> dict[str, JsonValue]:
