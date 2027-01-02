@@ -51,7 +51,7 @@ def built_in_web_providers() -> tuple[WebProviderDefinition, ...]:
         ("tavily", "Tavily", "https://app.tavily.com/", tavily.search, tavily.scrape),
         ("firecrawl", "Firecrawl", "https://www.firecrawl.dev/app", firecrawl.search, firecrawl.scrape),
         ("jina", "Jina", "https://jina.ai/reader/", jina.search, jina.scrape),
-        ("olostep", "Olostep", "https://www.olostep.com/dashboard/api-keys", olostep.search, olostep.scrape),
+        ("olostep", "Olostep", "https://www.olostep.com/dashboard/api-keys", olostep.search, None),
         ("perplexity", "Perplexity", "https://www.perplexity.ai/settings/api", perplexity.search, None),
         ("searchapi", "SearchApi", "https://www.searchapi.io/api_tokens", searchapi.search, None),
         ("serpapi", "SerpApi", "https://serpapi.com/manage-api-key", serpapi.search, None),
