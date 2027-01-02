@@ -1,0 +1,9 @@
+{
+  "key": "sumlator",
+  "name": "Sumlator",
+  "description": "20 read-only web intelligence tools covering 19.3M ranked sites, 7,119 technologies, DNS/TLS/DMARC headers, 6,800 web CVEs, and 126.1M backlinks.",
+  "url": "https://sumlator.com/mcp",
+  "auth": "none",
+  "documentation_url": "https://sumlator.com/developers",
+  "requirements": "Read-only public Streamable HTTP endpoint with no account, signup, or API key required. All 20 tools only read public web telemetry and aggregate vulnerability metadata."
+}
